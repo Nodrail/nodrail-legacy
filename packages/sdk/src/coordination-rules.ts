@@ -385,11 +385,16 @@ function holderReason(limit: FullRunLimit) {
   if (!holder) return { oldest, free: "" };
   const lapse = `else its lease runs out ${within(holder.expires_in_seconds)} from now if it stays quiet.`;
   // Counted by the control plane: no lease on this machine to release.
-  if (limit.connected && count === "calls")
+  if (limit.connected && count === "calls") {
+    // Said once: retryReason gives the time, if the control plane told it.
+    const end = limit.retry_after
+      ? ", else when its lease runs out."
+      : `; else its lease runs out ${within(holder.expires_in_seconds)} from now.`;
     return {
       oldest,
-      free: `It is given back when that call finishes or, on Claude Code, its session's turn ends; else its lease runs out ${within(holder.expires_in_seconds)} from now. A person who stops that run in the console frees it now; all the run's calls are then denied until it is resumed, and the command already running goes on.`,
+      free: `It is given back when that call finishes or, on Claude Code, its session's turn ends${end} A person who stops that run in the console frees it now; all the run's calls are then denied until it is resumed, and the command already running goes on.`,
     };
+  }
   if (limit.connected)
     return {
       oldest,

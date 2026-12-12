@@ -42,6 +42,8 @@ describe("a call that finds a shared limit full", () => {
     expect(denied.stdout).toContain("the oldest is run feat/a's");
     expect(denied.stdout).toMatch(/This call waited [12] s for a slot/);
     expect(denied.stdout).toContain("retry after at most 8 min");
+    // One time for the lease's end, not a second one rounded otherwise.
+    expect(denied.stdout).toContain("turn ends, else when its lease runs out.");
     expect(denied.stdout).toContain("an estimate");
     expect(hook.waits()).toMatchObject([
       { limits: ["heavy"], wait: 2, outcome: "denied" },
