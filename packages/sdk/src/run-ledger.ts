@@ -35,7 +35,14 @@ export { callDurations, median, type CallDuration } from "./lease-durations.ts";
 export { releaseAttempt, startRefusal } from "./job-limits.ts";
 export { sameAttempt } from "./run-lifecycle.ts";
 export { attemptGuard } from "./job-guard.ts";
-export { currentKeys, reportedKeys } from "./hook-keys.ts";
+export {
+  currentKeys,
+  currentPins,
+  keyProblems,
+  reportedKeys,
+} from "./hook-keys.ts";
+export { keyMismatch } from "./key-mismatch.ts";
+export { stepKeys } from "./step-keys.ts";
 export {
   lifecycleItem,
   lifecycleReporter,

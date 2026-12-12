@@ -2,7 +2,9 @@
 // reporting about each event once the ledger has it.
 import { readRun, record } from "./ledger.ts";
 import { reportedKeys } from "./hook-keys.ts";
-import type { KeyValues } from "./keys.ts";
+import { sharedKeys, type KeyValues } from "./keys.ts";
+import { keysOf } from "./policies.ts";
+import { stepKeys } from "./step-keys.ts";
 import type { LocalHookOptions, StepReport } from "./local-hook.ts";
 import type { Step } from "./run-steps.ts";
 import type { RunEvent } from "./runs.ts";
@@ -26,6 +28,25 @@ export function reported(
   } catch {
     // Telemetry never changes a decision.
   }
+}
+
+/** A step finishing, recorded and reported with the keys it counts for. */
+export function finishStep(
+  entry: Extract<RunEvent, { type: "step.finished" }>,
+  said: Pick<StepReport, "message" | "via">,
+  options: LocalHookOptions,
+  at: Placed,
+) {
+  record(at.directory, at.run, entry);
+  const events = readRun(at.directory, at.run);
+  const { document } = options;
+  reported(options, at.run, entry, {
+    step: {
+      ...said,
+      counts: sharedKeys(stepKeys(events, entry.step), keysOf(document)),
+    },
+    keys: reportedKeys(events, document),
+  });
 }
 
 /** A step starting, if any, recorded and reported. */

@@ -458,7 +458,7 @@ describe("what the hook queues", () => {
         findings: [],
         usage: { tokens: 12 },
       },
-      { message: `Internal notes\n\n${receipt}`, via: "stop" },
+      { message: `Internal notes\n\n${receipt}`, via: "stop", counts: {} },
       { issue: "ENG-7" },
     );
     sink.observe({

@@ -247,6 +247,10 @@ export type QueryRow = {
   values: Record<string, MeasureValue>;
 };
 
+/** How many steps of the key's own runs an answer leaves out, and why. */
+export const uncountedSteps = (count: number, key: string) =>
+  `${count} ${count === 1 ? "step" : "steps"} of this ${key}'s runs ${count === 1 ? "isn't" : "aren't"} counted: a step counts for the ${key} its run had when it started, and for none if it had none yet or its brief named another`;
+
 export type QueryAnswer = {
   source: "local" | "cloud";
   since: string;
@@ -255,6 +259,11 @@ export type QueryAnswer = {
   rows: QueryRow[];
   /** More groups than MAX_QUERY_GROUPS: the rest are left out. */
   truncated: boolean;
+  /**
+   * Steps the query matches but for its keys, in runs whose value it is:
+   * they count for no value of the key (see `uncountedSteps`).
+   */
+  uncounted?: number;
   /** With `list`: the newest matching steps. */
   steps?: ListedStep[];
   /** Why a measure is null or narrower here, when it is. */

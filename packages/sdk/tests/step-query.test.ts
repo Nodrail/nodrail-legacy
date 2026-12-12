@@ -35,6 +35,17 @@ const finished = (
   ...extra,
 });
 
+/** The same step with its start, which says the key it counts for. */
+const whole = (...of: Parameters<typeof finished>): RunEvent[] => {
+  const end = finished(...of);
+  return end.type === "step.finished"
+    ? [
+        { type: "step.started", step: end.step, agent: end.agent, at: end.at },
+        end,
+      ]
+    : [end];
+};
+
 const action = (
   agent: string,
   step: string | null,
@@ -88,11 +99,11 @@ describe("the query", () => {
         run: "a",
         events: [
           pinned("ENG-1"),
-          finished("dev", "done", { usage: { usd: 0.25, tokens: 900 } }),
-          finished("qa", "pass", { usage: { usd: 0.1 } }),
+          ...whole("dev", "done", { usage: { usd: 0.25, tokens: 900 } }),
+          ...whole("qa", "pass", { usage: { usd: 0.1 } }),
         ],
       },
-      { run: "b", events: [finished("dev", "done", { usage: { usd: 1 } })] },
+      { run: "b", events: whole("dev", "done", { usage: { usd: 1 } }) },
     ];
     expect(
       ask(runs, { group_by: "agent", measures: ["count", "sum(usage.usd)"] }),

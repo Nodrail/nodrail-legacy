@@ -14,7 +14,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { hookCommand } from "../src/hook-command.ts";
 import { QUERY_TIMEOUT_MS } from "../src/hook-history-remote.ts";
 import { record } from "../src/ledger.ts";
-import { GATE_QUERY_FEATURE } from "../src/protocol.ts";
+import { GATE_QUERY_FEATURE, STEP_KEYS_FEATURE } from "../src/protocol.ts";
 import { compilePolicies } from "../src/yaml.ts";
 import { homeAt } from "./run-cli.ts";
 import { hookAnswer } from "./support/hook-answers.ts";
@@ -66,7 +66,8 @@ const askedOf = (url: URL) => ({
 });
 const answered = (body: object) => (url: URL) =>
   Response.json({ asked: askedOf(url), ...body });
-const counted = (count: number) => answered({ values: { count } });
+const counted = (count: number, uncounted = 0) =>
+  answered({ values: { count }, uncounted });
 const apiError = (status: number, code: string, message?: string) => () =>
   Response.json(
     { error: { code, request_id: "r", ...(message ? { message } : {}) } },
@@ -393,6 +394,11 @@ describe("with no count the gate holds, and says why", () => {
       `it doesn't list ${GATE_QUERY_FEATURE}`,
     ],
     [
+      "a server that counts a step for its run's key",
+      answered({ values: { count: 5 } }),
+      `it doesn't list ${STEP_KEYS_FEATURE}`,
+    ],
+    [
       "a requirement it doesn't have",
       apiError(404, "NOT_FOUND"),
       "no such requirement for this project's locked policy",
@@ -465,6 +471,13 @@ describe("with no count the gate holds, and says why", () => {
     expect(denied).toBe(true);
     expect(reason).toContain("shipped can't be read");
     expect(reason).toContain(words);
+  });
+
+  test("steps of the key's runs that count for none are said", async () => {
+    const { run } = setup(counted(0, 2));
+    expect((await run("git push")).reason).toContain(
+      "2 steps of this issue's runs aren't counted",
+    );
   });
 
   test("an answer without the measure is no count", async () => {

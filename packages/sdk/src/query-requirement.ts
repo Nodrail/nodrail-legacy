@@ -15,6 +15,7 @@ import {
   stepQuery,
   type QueryAnswer,
   type StepQuery,
+  uncountedSteps,
 } from "./step-query.ts";
 
 /** Measures a gate can read: those every step adds to, here and in Cloud. */
@@ -126,6 +127,7 @@ export function fetchedHistory(
 export const countedAnswer = (
   query: StepQuery,
   values: Record<string, number | null>,
+  uncounted = 0,
 ): QueryAnswer => ({
   source: "cloud",
   since: query.since,
@@ -133,6 +135,7 @@ export const countedAnswer = (
   measures: query.measures,
   rows: [{ group: null, values }],
   truncated: false,
+  ...(uncounted ? { uncounted } : {}),
 });
 
 /**
@@ -190,32 +193,58 @@ const remedy = (need: QueryNeed) =>
     ? `${need.read.agent} must finish a step the query counts`
     : "a step the query counts must finish";
 
+/** What a requirement on a query is judged with. */
+export type QueryReading = {
+  run: RunContext | null;
+  history: HistoryReader | null;
+  now: Date;
+  /** Why the run's value of a key can't be relied on now (key-mismatch.ts). */
+  keyProblem?: ((name: string) => string | null) | null;
+};
+
 /**
  * Why a query requirement is unmet, or null when it is met. The reason
  * names the query, the key and its value, what was measured against the
- * minimum, and the command that shows the steps it counted.
+ * minimum, and the command that shows the steps it counted; or how the
+ * key and what its sources give now disagree.
  */
 export function queryShortfall(
   need: QueryNeed,
-  run: RunContext | null,
-  history: HistoryReader | null,
-  now: Date,
+  { run, history, now, keyProblem }: QueryReading,
 ): string | null {
   if (!run) return `there is no run, so ${need.query} can't be read for it`;
   if (!history) return `${need.query} can't be read here`;
   const bound = boundQuery(need, run);
   if (typeof bound === "string") return bound;
+  const problem = need.per === null ? null : keyProblem?.(need.per);
+  if (problem) return problem;
   let answer: QueryAnswer;
   try {
     answer = history.answer(bound.query, now);
   } catch (error) {
     return `${need.query} can't be read: ${(error as Error).message}`;
   }
-  const about = `${need.query}${need.per ? ` for ${need.per} ${bound.value}` : ""}`;
+  return belowMinimum(need, bound.value, answer);
+}
+
+/** Steps of the key's own runs the answer left out, as a deny says it. */
+const leftOut = ({ uncounted }: QueryAnswer, need: QueryNeed) =>
+  uncounted
+    ? `; ${uncountedSteps(uncounted, need.per ?? Object.keys(need.read.keys ?? {}).join(" and "))}`
+    : "";
+
+/** The first measure below its minimum, in words, or null. */
+function belowMinimum(
+  need: QueryNeed,
+  value: string | null,
+  answer: QueryAnswer,
+): string | null {
+  const about = `${need.query}${need.per ? ` for ${need.per} ${value}` : ""}`;
+  const lag = answer.source === "cloud" ? LAG : "";
   for (const [measure, least] of Object.entries(need.min)) {
     const got = measured(answer, measure);
     if (got !== null && got >= least) continue;
-    return `${about} has ${measure} ${got ?? "with no value"} in the last ${need.read.since}, below ${least}; ${remedy(need)}${answer.source === "cloud" ? LAG : ""} (${inspect(need, bound.value, answer.source)} shows them)`;
+    return `${about} has ${measure} ${got ?? "with no value"} in the last ${need.read.since}, below ${least}; ${remedy(need)}${lag}${leftOut(answer, need)} (${inspect(need, value, answer.source)} shows them)`;
   }
   return null;
 }

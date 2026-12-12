@@ -11,7 +11,6 @@ import {
   keyValueOf,
   matchesPattern,
   sharedKeys,
-  sourceRank,
   type ExtractedKey,
   type KeyDeclaration,
   type KeyDeclarations,
@@ -22,7 +21,13 @@ import {
 import { readRun, record, runFile } from "./ledger.ts";
 import { hasContracts, keysOf, type PolicyDocument } from "./policies.ts";
 import { ignoredKey, pinKey, pinnedKey, pinnedKeys } from "./run-keys.ts";
-import { currentBranch, ledgerDirectory, type Environment } from "./run-key.ts";
+import { keyMismatch } from "./key-mismatch.ts";
+import {
+  currentBranch,
+  git,
+  ledgerDirectory,
+  type Environment,
+} from "./run-key.ts";
 import type { RunEvent } from "./runs.ts";
 
 export type KeyPlace = {
@@ -143,34 +148,25 @@ function branchReader(place: KeyPlace) {
   };
 }
 
-/**
- * One key's value as a call finds it before it is judged: from the sources
- * it can read now, the environment and the branch. Once a value is pinned,
- * only sources ranked before the pin's are tried; the branch is read only
- * while the run may still take its value, and never again once it gave
- * none, until its expressions change. `quiet` sets no mark.
- */
 type Declared = { name: string; declaration: KeyDeclaration };
 
+/**
+ * A key's value as a call of a run that has none yet finds it, from the
+ * sources it can read now: the environment and the branch. A branch that
+ * gave none isn't read again until its expressions change. `quiet` sets no
+ * mark.
+ */
 function foundBeforeCall(
   place: KeyPlace,
-  events: readonly RunEvent[],
   { name, declaration }: Declared,
   { quiet = false }: { quiet?: boolean } = {},
 ): ExtractedKey | null {
-  const pinned = pinnedKey(events, name);
-  const rank = pinned ? sourceRank(declaration, pinned.source) : Infinity;
-  const stronger: KeyDeclaration = {
-    ...declaration,
-    from: declaration.from.slice(0, Math.min(rank, declaration.from.length)),
-  };
-  if (!stronger.from.length) return null;
   const mark = branchMark(declaration);
   const skipBranch = marked(place, `no-branch-${name}`, mark);
   const reader = branchReader(place);
   const only: KeySourceKind[] = skipBranch ? ["env"] : ["env", "branch"];
   const found = extractKey(
-    stronger,
+    declaration,
     { env: place.env, branch: reader.branch },
     { only },
   );
@@ -188,25 +184,39 @@ function foundBeforeCall(
 }
 
 /**
- * A pinned key's value as the environment gives it now, from the pin's own
- * source or a later one: a value that differs is recorded as ignored and
- * said. The branch isn't read again for it: a session that switches branch
- * keeps its run, quietly, and git stays off the hook's path.
+ * A pinned key's value as the environment gives it now: one that differs is
+ * recorded as ignored and said. The branch is read again only for a gate
+ * that reads the key (`keyProblems`), so git stays off every other call.
  */
-function changedSincePin(
-  place: KeyPlace,
+const changedSincePin = (place: KeyPlace, { declaration }: Declared) =>
+  extractKey(declaration, { env: place.env }, { only: ["env"] });
+
+/**
+ * For one decision: why a requirement can't rely on the run's value of a
+ * key now, or null (key-mismatch.ts). The environment and the branch are
+ * read when first asked, and the branch once.
+ */
+export function keyProblems(
+  place: Pick<KeyPlace, "cwd" | "env">,
   events: readonly RunEvent[],
-  { name, declaration }: Declared,
-): ExtractedKey | null {
-  const pinned = pinnedKey(events, name);
-  if (!pinned) return null;
-  const from = declaration.from.slice(sourceRank(declaration, pinned.source));
-  if (!from.length) return null;
-  return extractKey(
-    { ...declaration, from },
-    { env: place.env, branch: () => null },
-    { only: ["env"] },
-  );
+  document: PolicyDocument,
+): (name: string) => string | null {
+  let branch: string | null | undefined;
+  return (name) => {
+    const pinned = pinnedKey(events, name);
+    const declaration = keysOf(document)[name];
+    if (!pinned || !declaration) return null;
+    try {
+      return keyMismatch({ name, declaration }, pinned, {
+        env: place.env,
+        // Never a branch read earlier in this process.
+        branch: () =>
+          (branch ??= git(place.cwd, ["branch", "--show-current"])) || null,
+      });
+    } catch (error) {
+      return `this run's ${name} can't be checked: ${(error as Error).message}`;
+    }
+  };
 }
 
 function pinAll(
@@ -224,12 +234,7 @@ function pinAll(
   let current = events;
   let notes = "";
   for (const [name, declaration] of Object.entries(keys)) {
-    const entry = pinKey(
-      current,
-      { name, declaration },
-      find(name, declaration),
-      at,
-    );
+    const entry = pinKey(current, name, find(name, declaration), at);
     if (!entry) continue;
     const was = pinnedKey(current, name);
     record(place.directory, place.run, entry);
@@ -255,8 +260,9 @@ export function keysBeforeCall(
     warnings += badEnvironment(place, name, declaration);
   const done = pinAll(place, events, keys, {
     find: (name, declaration) =>
-      foundBeforeCall(place, events, { name, declaration }) ??
-      changedSincePin(place, events, { name, declaration }),
+      pinnedKey(events, name)
+        ? changedSincePin(place, { name, declaration })
+        : foundBeforeCall(place, { name, declaration }),
     at: options.now.toISOString(),
   });
   return { ...done, notes: warnings + done.notes };
@@ -284,8 +290,10 @@ export function briefReader(
 }
 
 /**
- * After a dispatch that goes ahead: each key with a `brief:` source read
- * again with the brief, in the key's own order. Throws when it can't be
+ * After a dispatch that goes ahead: each key with a `brief:` source and no
+ * value yet is read with the brief, in the key's own order. Then what the
+ * brief itself gives: another value than the run's is recorded as ignored,
+ * and the dispatch's step counts for neither. Throws when it can't be
  * recorded.
  */
 export function keysOfDispatch(
@@ -301,14 +309,26 @@ export function keysOfDispatch(
       kindsOf(declaration).has("brief"),
     ),
   );
+  const at = options.now.toISOString();
+  const pinned = pinAll(place, events, keys, {
+    find: (name, declaration) =>
+      pinnedKey(events, name)
+        ? null
+        : extractKey(declaration, {
+            env: place.env,
+            brief: reader,
+            branch: () => currentBranch(place.cwd) || null,
+          }),
+    at,
+  });
   let notes = "";
-  const done = pinAll(place, events, keys, {
+  const done = pinAll(place, pinned.events, keys, {
     find: (name, declaration) => {
-      const found = extractKey(declaration, {
-        env: place.env,
-        brief: reader,
-        branch: () => currentBranch(place.cwd) || null,
-      });
+      const found = extractKey(
+        declaration,
+        { env: {}, brief: reader },
+        { only: ["brief"] },
+      );
       if (found) return found;
       // A brief that gives the field, but no value for the key, is said.
       const given = declaration.from.some((text) => {
@@ -321,7 +341,7 @@ export function keysOfDispatch(
         notes += `Nodrail: the brief's value for key ${name} isn't one it can have, so it is ignored.\n`;
       return null;
     },
-    at: options.now.toISOString(),
+    at,
   });
   return { ...done, notes: notes + done.notes };
 }
@@ -335,16 +355,16 @@ export const reportedKeys = (
 
 /**
  * Each declared key's value for a call's run now, as the call will find it
- * pinned: the ledger's, unless a stronger source the call can read now
- * gives another; else what the environment or the branch gives, unless an
- * earlier call found the branch gives none. Never records anything.
+ * pinned, and where it came from: the ledger's; else what the environment
+ * or the branch gives, unless an earlier call found the branch gives none.
+ * Never records anything.
  */
-export function currentKeys(
+export function currentPins(
   cwd: string,
   run: string,
   env: Environment,
   keys: Readonly<KeyDeclarations>,
-): KeyValues {
+): Record<string, ExtractedKey> {
   if (!Object.keys(keys).length) return {};
   const directory = ledgerDirectory(cwd, env);
   let events: RunEvent[] = [];
@@ -354,17 +374,21 @@ export function currentKeys(
     // Unreadable here; the run's own call refuses it with the reason.
   }
   const place = { directory, run, cwd, env };
-  const found: KeyValues = {};
+  const found: Record<string, ExtractedKey> = {};
   for (const [name, declaration] of Object.entries(keys)) {
-    const now = foundBeforeCall(
-      place,
-      events,
-      { name, declaration },
-      { quiet: true },
-    );
-    const pinned = pinnedKey(events, name);
-    const value = now?.value ?? pinned?.value;
-    if (value) found[name] = value;
+    const key =
+      pinnedKey(events, name) ??
+      foundBeforeCall(place, { name, declaration }, { quiet: true });
+    if (key) found[name] = key;
   }
   return found;
 }
+
+/** The same, the values alone. */
+export const currentKeys = (...of: Parameters<typeof currentPins>): KeyValues =>
+  Object.fromEntries(
+    Object.entries(currentPins(...of)).map(([name, { value }]) => [
+      name,
+      value,
+    ]),
+  );

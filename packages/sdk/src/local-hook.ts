@@ -58,6 +58,8 @@ export const toDescriptor = (
 export type StepReport = {
   message: string | null;
   via: "stop" | "handback";
+  /** The shared key values the step counts for (step-keys.ts). */
+  counts: KeyValues;
 };
 
 export type LocalHookOptions = Identity & {
@@ -121,6 +123,8 @@ export type LocalHookOptions = Identity & {
   evidence?: EvidenceReader | null;
   /** Answers saved queries for requirements on them (engine level 10). */
   history?: HistoryReader | null;
+  /** Why the run's value of a key can't be relied on now (key-mismatch.ts). */
+  keyProblem?: ((name: string) => string | null) | null;
   /** Who counts numeric budgets (version 4): `local` is the run ledger. */
   budgets?: BudgetAuthority;
   /**
@@ -454,6 +458,7 @@ function judgeCall(stdin: string, options: LocalHookOptions): Judged {
         subject: options.subject,
         evidence: options.evidence,
         history: options.history,
+        keyProblem: options.keyProblem,
         budgets: options.budgets,
         // A read a shell call also is has no declared input.
         values: view === action ? values : null,

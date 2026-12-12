@@ -90,6 +90,8 @@ export function stepItem(
       event: "finished",
       via: details?.via,
       ...(receipt ? { receipt } : {}),
+      // Sent even when empty: it counts for no value, which isn't unknown.
+      step_keys: details?.counts ?? {},
       // A digest of the agent's definition: no value of the work in it.
       ...(event.revision ? { revision: event.revision } : {}),
     },

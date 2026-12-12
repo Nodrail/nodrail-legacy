@@ -90,6 +90,12 @@ export type SimulationInput = {
    */
   history?: HistoryReader | null;
   /**
+   * Why the run's value of a key can't be relied on now, or null: read only
+   * for a requirement on the key of a gate that covers the call. Without
+   * it, the run's value stands.
+   */
+  keyProblem?: ((name: string) => string | null) | null;
+  /**
    * Who counts numeric budgets (version 4): `local` is this run's ledger.
    * Without one, a numeric budget that covers the call holds it.
    */
@@ -209,6 +215,7 @@ type Checked = ReturnType<typeof checkInput> & {
   values: ContractValues | null;
   evidence: EvidenceReader | null;
   history: HistoryReader | null;
+  keyProblem: ((name: string) => string | null) | null;
 };
 
 const queriesOf = (gate: PolicyGate): QueryNeed[] =>
@@ -219,12 +226,7 @@ function unmetQueries(gate: PolicyGate, checked: Checked, applies: boolean) {
   // A gate that doesn't cover the action never costs a read of the ledger.
   if (!applies) return [];
   return queriesOf(gate).flatMap((need, index) => {
-    const reason = queryShortfall(
-      need,
-      checked.run,
-      checked.history,
-      checked.now,
-    );
+    const reason = queryShortfall(need, checked);
     return reason === null ? [] : [{ need, index, reason }];
   });
 }
@@ -367,6 +369,7 @@ export function simulate(input: SimulationInput): SimulationResult {
     values: input.values ?? null,
     evidence: input.evidence ?? null,
     history: input.history ?? null,
+    keyProblem: input.keyProblem ?? null,
   };
   const { document, descriptor, now, run, values } = checked;
   const gates = judgeGates(checked);

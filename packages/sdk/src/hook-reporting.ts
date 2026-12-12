@@ -112,7 +112,8 @@ export function reporterOf(
     reporter || sink
       ? (run, event, step, keys) => {
           // Only keys declared `share: cloud` are handed here, to either.
-          reporter?.report(run, event, session, keys);
+          // A finished step is reported under the keys it counts for.
+          reporter?.report(run, event, session, step?.counts ?? keys);
           sink?.step(run, event, step, keys);
         }
       : null;
