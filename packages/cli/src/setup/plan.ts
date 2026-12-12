@@ -31,7 +31,6 @@ import { versionCheck } from "./tools.ts";
 export { atLeast, findOnPath } from "./tools.ts";
 import {
   claudeCodeSetup,
-  EFFECTIVE_FILE,
   MIN_CLAUDE,
   type DesiredFile,
   type DesiredSettings,
@@ -59,12 +58,7 @@ import {
 } from "./plugins.ts";
 import { accountableHere, type Accountable } from "./accountable.ts";
 import { policyNotes } from "./tiers.ts";
-import {
-  lockedRevision,
-  missingStateNote,
-  otherHostNotes,
-  type Revision,
-} from "./status.ts";
+import { lockedRevision, stateNotes, type Revision } from "./status.ts";
 import {
   hostState,
   readState,
@@ -343,27 +337,6 @@ function profileCheck(setup: ProjectSetup, runtime: Runtime, host: Check) {
   const running = runningHere(runtime, host.ok ? host.detail : null);
   const tested = testedCheck(setup.tested, runtime, running);
   return tested ? [tested] : [];
-}
-
-/** What the plan says about the other host here, and a missing state. */
-function stateNotes(
-  base: { runtime: Runtime; state: SetupState | null; revision: Revision },
-  steps: Step[],
-) {
-  return [
-    ...otherHostNotes({
-      ...base,
-      policyChanges: steps.some(
-        (step) => step.path === EFFECTIVE_FILE && step.action === "update",
-      ),
-    }),
-    ...missingStateNote(
-      base.state,
-      steps
-        .filter((step) => step.action === "conflict")
-        .map((step) => step.path),
-    ),
-  ];
 }
 
 /** What the plan says beside its steps: who is left out, and telemetry. */
