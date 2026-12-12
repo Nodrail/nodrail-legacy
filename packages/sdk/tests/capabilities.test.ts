@@ -28,7 +28,11 @@ import {
   decisionFolder,
 } from "../src/decision-destination";
 import { sendDecisionQueue } from "../src/decision-sender";
-import { CONTROL_PLANE_FEATURES } from "../src/protocol";
+import {
+  CONTROL_PLANE_FEATURES,
+  GATE_QUERY_FEATURE,
+  MAX_STEP_AGE,
+} from "../src/protocol";
 import { enqueue, readStatus } from "../src/telemetry";
 import { lifecycleItem } from "../src/lifecycle-report";
 import { compilePolicies } from "../src/yaml";
@@ -93,6 +97,19 @@ function setup() {
     );
     decide();
   };
+  /** A step that finished at a time, and has waited in the queue since. */
+  const finish = (at: Date) => {
+    next += 1;
+    sink.step("acme/feat/ENG-7", {
+      type: "step.finished",
+      step: `s${next}`,
+      agent: "qa",
+      at: at.toISOString(),
+      verdict: "pass",
+      findings: [],
+      usage: {},
+    });
+  };
   const decide = () => {
     next += 1;
     sink.observe({
@@ -132,10 +149,15 @@ function setup() {
       run: "acme/feat/ENG-7",
     });
   };
-  return { file, folder, work, decide, refuse };
+  return { file, folder, work, finish, decide, refuse };
 }
 
-type Seen = { path: string; issue: unknown; recorded?: unknown };
+type Seen = {
+  path: string;
+  issue: unknown;
+  recorded?: unknown;
+  age?: unknown;
+};
 
 type Run = { keys?: { issue?: string } };
 
@@ -175,8 +197,15 @@ function controlPlane(features: string[] | null, status = 200) {
         ),
       });
     if (path.endsWith("/steps")) {
-      seen.push({ path, issue: (body.run as Run | undefined)?.keys?.issue });
-      if (!keys && body.run?.keys)
+      seen.push({
+        path,
+        issue: (body.run as Run | undefined)?.keys?.issue,
+        ...("age" in body ? { age: body.age } : {}),
+      });
+      if (
+        (!keys && body.run?.keys) ||
+        (!features?.includes("gate.query") && "age" in body)
+      )
         return Response.json(
           { error: { code: "INVALID_INPUT", message: "Unrecognized key" } },
           { status: 422 },
@@ -186,6 +215,56 @@ function controlPlane(features: string[] | null, status = 200) {
   }) as unknown as typeof fetch;
   return { seen, send, asked: () => asked };
 }
+
+describe("how long ago a step finished", () => {
+  const HOUR = 60 * 60 * 1000;
+  const ages = async (
+    { file, folder }: ReturnType<typeof setup>,
+    features: string[] = [...CONTROL_PLANE_FEATURES, GATE_QUERY_FEATURE],
+  ) => {
+    const plane = controlPlane(features);
+    await sendDecisionQueue(folder, file, env, plane.send);
+    expect(readStatus(folder)).toMatchObject({ rejected: 0 });
+    return plane.seen.map((s) => ("age" in s ? s.age : "none"));
+  };
+
+  test("is said when it is sent, not when it was queued", async () => {
+    const project = setup();
+    project.finish(new Date(Date.now() - 60 * HOUR));
+    const [age] = await ages(project);
+    expect(age).toBeGreaterThanOrEqual(60 * 60 * 60);
+    expect(age).toBeLessThan(60 * 60 * 60 + 60);
+  });
+
+  test("is never said to a control plane without gate.query", async () => {
+    const project = setup();
+    project.finish(new Date(Date.now() - HOUR));
+    expect(await ages(project, [...CONTROL_PLANE_FEATURES])).toEqual(["none"]);
+  });
+
+  test("is only a finish's, never a start's", async () => {
+    const project = setup();
+    project.work();
+    expect(await ages(project)).toEqual(["none", "none"]);
+  });
+
+  test("is the most there is when it can't be told: a clock set back since", async () => {
+    const project = setup();
+    project.finish(new Date(Date.now() + HOUR));
+    project.finish(new Date(Date.now() - 400 * 24 * HOUR));
+    expect(await ages(project)).toEqual([MAX_STEP_AGE, MAX_STEP_AGE]);
+  });
+
+  test("is the most there is for a step an older hook queued without its time", async () => {
+    const project = setup();
+    project.finish(new Date());
+    const queue = join(project.folder, "spool.jsonl");
+    const { finished, ...older } = JSON.parse(readFileSync(queue, "utf8"));
+    expect(finished).toBeTypeOf("string");
+    writeFileSync(queue, `${JSON.stringify(older)}\n`);
+    expect(await ages(project)).toEqual([MAX_STEP_AGE]);
+  });
+});
 
 describe("the sender and what the control plane reads", () => {
   test.each([

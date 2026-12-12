@@ -66,6 +66,8 @@ export type QueuedStep = {
    * what goes to a control plane without `receipt.checked`.
    */
   reading?: Record<string, unknown>;
+  /** When a finished step finished, by this machine's clock (`stepAge`). */
+  finished?: string;
 };
 export type QueuedInventory = {
   type: "inventory";

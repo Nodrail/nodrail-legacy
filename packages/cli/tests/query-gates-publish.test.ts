@@ -5,6 +5,7 @@
 import { describe, expect, test } from "vitest";
 import { queriesSource } from "../src/contracts/sources.ts";
 import { unservedFeature } from "../src/setup/connect-features.ts";
+import { locked, RESOURCES } from "./support/setup-project.ts";
 
 const GATED = `- required_engine_version: 10
 - contracts:
@@ -98,6 +99,39 @@ describe("publishing a gate on a saved query", () => {
       }),
     ).toBeNull();
     expect(asked).toBe(false);
+  });
+});
+
+describe("a hook from before the control plane counted", () => {
+  const CONNECTED = `id: 0b8e0a53-7a3e-4a53-9d0b-5a6f6f3f1f10
+connect:
+  decide: cloud
+  url: https://example.test
+  workspace: example
+  environment: development
+`;
+  const noted = async (policy: string, connect: string) => {
+    const p = await locked({
+      ...RESOURCES,
+      "nodrail.yaml": `${RESOURCES["nodrail.yaml"]}${connect}`,
+      "policies/base.yaml": policy,
+    });
+    return p.plan().notes.filter((note) => note.includes("version: 13"));
+  };
+
+  test("plan says which gate it would decide itself, and how to stop it", async () => {
+    const [note, ...more] = await noted(GATED, CONNECTED);
+    expect(more).toEqual([]);
+    expect(note).toContain("Gate Shipped");
+    expect(note).toContain("from its own machine's runs");
+  });
+
+  test.each([
+    ["the file asks for level 13", GATED.replace("10", "13"), CONNECTED],
+    ["no gate reads a query", PLAIN, CONNECTED],
+    ["the project isn't connected", GATED, ""],
+  ])("plan says nothing when %s", async (_name, policy, connect) => {
+    expect(await noted(policy, connect)).toEqual([]);
   });
 });
 

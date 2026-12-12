@@ -5,6 +5,7 @@ import type { QueuedStep } from "./decision-report.ts";
 import type { StepReport } from "./local-hook.ts";
 import { hasContracts, type PolicyDocument } from "./policies.ts";
 import { withKeys, type KeyValues } from "./keys.ts";
+import { MAX_STEP_AGE } from "./protocol.ts";
 import type { RunEvent } from "./runs.ts";
 import { checkedReceipt, sharedRoles } from "./shapes/receipt.ts";
 import type { ResolvedShape } from "./shapes/types.ts";
@@ -67,7 +68,7 @@ export function stepItem(
     keys?: Readonly<KeyValues> | null;
   },
   details?: StepReport,
-): Pick<QueuedStep, "item" | "reading"> | null {
+): Omit<QueuedStep, "type"> | null {
   if (event.type !== "step.started" && event.type !== "step.finished")
     return null;
   const item = {
@@ -83,6 +84,7 @@ export function stepItem(
     ? input.document.receipts[event.agent]?.shape
     : undefined;
   return {
+    finished: event.at,
     item: {
       ...item,
       event: "finished",
@@ -95,4 +97,20 @@ export function stepItem(
       ? { reading: readingOf(event, shape) }
       : {}),
   };
+}
+
+/** How far this machine's clock may be set back before an age isn't known. */
+const CLOCK_SLACK_MS = 60_000;
+
+/**
+ * How many seconds ago a queued step finished, for a server that counts
+ * steps for gates (`gate.query`): the queue may have waited for days.
+ * Rounded up, and the most there is when it isn't known, so it never makes
+ * a step newer: a step queued without its time (by an older hook), or one
+ * from the future, since this machine's clock was set back.
+ */
+export function stepAge({ finished }: QueuedStep, now: number) {
+  const age = now - Date.parse(finished ?? "");
+  if (!(age >= -CLOCK_SLACK_MS)) return MAX_STEP_AGE;
+  return Math.min(Math.ceil(Math.max(age, 0) / 1000), MAX_STEP_AGE);
 }

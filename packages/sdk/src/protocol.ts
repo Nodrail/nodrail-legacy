@@ -42,6 +42,13 @@ export type ControlPlaneFeature = (typeof CONTROL_PLANE_FEATURES)[number];
  */
 export const GATE_QUERY_FEATURE = "gate.query";
 
+/**
+ * The most seconds ago a finished step is said to have finished: past the
+ * longest window a query has (90 days), so a step this old, or one whose age
+ * isn't known, counts in none.
+ */
+export const MAX_STEP_AGE = 91 * 24 * 60 * 60;
+
 /** Counts run limits that count calls (engine level 12). */
 export const LIMIT_CALLS_FEATURE = "limit.calls";
 

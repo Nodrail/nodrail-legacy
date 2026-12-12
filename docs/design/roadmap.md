@@ -259,6 +259,7 @@ Two PRs, either order.
 - Authority is fixed at `agent-reported`: the query reads receipts. The docs and `contracts explain` say so.
 - Engine level 10.
 - Protocol: feature `gate.query`. In a connected project the control plane counts the query over the project's steps, and without its count the gate holds. `apply` refuses to publish to a server without it.
+- Not yet: the impact preview (what a policy would have decided on past calls) doesn't read the count.
 - Declare-anything: Gate gains one more thing it can require, and that thing is the existing Read primitive. No field name or verdict word is built in.
 
 **Files.** `packages/sdk/src/policy-schema.ts`, `compile-runs.ts`, `step-query.ts` (a bounded, indexed read), `simulator.ts`, `run-hook.ts`; `hook-history-remote.ts`; `apps/web/src/server/modules/steps/gate-query.ts` for the server side; `packages/cli/src/contracts/explain.ts`.

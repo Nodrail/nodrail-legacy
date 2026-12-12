@@ -30,14 +30,29 @@ import {
 import { runPlacement, type Environment } from "./run-key.ts";
 import type { RunEvent } from "./runs.ts";
 import type { QueryAnswer, StepQuery } from "./step-query.ts";
+import { BodyTimeout, jsonWithin } from "./timed-body.ts";
 
 /** With evidence, which is asked at the same time, inside the hook's deadline. */
 export const QUERY_TIMEOUT_MS = 3_000;
 
-/** `GET /api/v1/runtime/queries/status`, as the control plane answers it. */
+/** The requirement an answer says it is of. */
+const asked = z.strictObject({
+  policy_digest: z.string(),
+  gate: z.string(),
+  requirement: z.number(),
+  value: z.string().nullable(),
+});
+
+/**
+ * `GET /api/v1/runtime/queries/status`, as the control plane answers it: a
+ * count or a problem, never both.
+ */
 const reply = z.union([
-  z.object({ values: z.record(z.string(), z.number().nullable()) }),
-  z.object({ values: z.null(), problem: z.string() }),
+  z.strictObject({
+    asked,
+    values: z.record(z.string(), z.number().nullable()),
+  }),
+  z.strictObject({ asked, values: z.null(), problem: z.string() }),
 ]);
 
 const refusal = z.object({
@@ -60,8 +75,10 @@ type Asked = {
 type Config = RemoteConfig & { policyDigest: string };
 
 /** Why a refusal isn't an answer, in words for the agent. */
-async function refused(response: Response) {
-  const parsed = refusal.safeParse(await response.json().catch(() => null));
+async function refused(response: Response, left: number) {
+  const parsed = refusal.safeParse(
+    await jsonWithin(response, left).catch(() => null),
+  );
   if (response.status === 401 || response.status === 403)
     return "the control plane refused this machine's credential; run nodrail apply";
   // A server without the route answers 404 in its own words, not the API's.
@@ -81,13 +98,16 @@ async function fetchAnswer(
   config: Config,
   reach: Reach | null,
 ): Promise<QueryAnswer | string> {
+  const of = { policy_digest: config.policyDigest, gate, requirement: index };
   const query = new URLSearchParams({
-    policy_digest: config.policyDigest,
-    workspace_revision: config.workspaceRevision,
-    gate,
+    ...of,
     requirement: String(index),
+    workspace_revision: config.workspaceRevision,
     ...(value === null ? {} : { value }),
   });
+  const timeoutMs = config.timeoutMs ?? QUERY_TIMEOUT_MS;
+  const until = performance.now() + timeoutMs;
+  const left = () => until - performance.now();
   try {
     const response = await ask(
       reach,
@@ -101,10 +121,12 @@ async function fetchAnswer(
             signal,
           },
         ),
-      { timeoutMs: config.timeoutMs ?? QUERY_TIMEOUT_MS },
+      { timeoutMs },
     );
-    if (!response.ok) return await refused(response);
-    const answer = reply.parse(await response.json());
+    if (!response.ok) return await refused(response, left());
+    const answer = reply.parse(await jsonWithin(response, left()));
+    if (!isDeepStrictEqual(answer.asked, { ...of, value }))
+      return "the control plane answered another question; retry";
     if (answer.values === null)
       return (
         uncountedReasons[answer.problem as Uncounted] ??
@@ -112,6 +134,8 @@ async function fetchAnswer(
       );
     return countedAnswer(need.read, answer.values);
   } catch (error) {
+    if (error instanceof BodyTimeout)
+      return new Unanswered("it timed out").message;
     return error instanceof Unanswered
       ? error.message
       : "the control plane's answer couldn't be read";

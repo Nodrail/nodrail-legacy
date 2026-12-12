@@ -1,4 +1,8 @@
-import { isPlainJson, type JsonValue } from "@nodrail/sdk/protocol";
+import {
+  isPlainJson,
+  MAX_STEP_AGE,
+  type JsonValue,
+} from "@nodrail/sdk/protocol";
 import { keyValues, runContext, runEvent } from "@nodrail/sdk";
 import { checkedReceiptInput } from "./shapes-engine";
 import { z } from "zod";
@@ -104,8 +108,24 @@ export const stepInput = z
       .string()
       .regex(/^sha256:[0-9a-f]{64}$/)
       .optional(),
+    /**
+     * How long ago the step finished, in seconds, when the hook sent it
+     * (`gate.query`): it may have waited for a connection. It only makes a
+     * step older. One that can't be read makes it too old for any window,
+     * and the step is still kept.
+     */
+    age: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_STEP_AGE)
+      .optional()
+      .catch(MAX_STEP_AGE),
   })
   .strict()
+  .refine((input) => input.event === "finished" || input.age === undefined, {
+    path: ["age"],
+  })
   .refine((input) => input.event === "finished" || !input.receipt, {
     path: ["receipt"],
   })

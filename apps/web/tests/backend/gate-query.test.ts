@@ -3,6 +3,8 @@
 // hosts of that workspace, environment and project sent, whatever the caller
 // names. A count past its bounds is never given in part.
 import { createHash, randomUUID } from "node:crypto";
+import { isAccountable } from "@nodrail/sdk";
+import { compilePolicies } from "@nodrail/sdk/yaml";
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { GET as capabilities } from "@/app/api/v1/runtime/capabilities/route";
@@ -16,6 +18,7 @@ import { recordStep } from "@/server/modules/runs/steps";
 import {
   GATE_COUNT_BOUNDS,
   countSteps,
+  gateHistory,
 } from "@/server/modules/steps/gate-query";
 import { ENV, publish } from "./runs-world";
 import {
@@ -99,7 +102,11 @@ async function enroll(
 async function reviewed(
   token: string,
   issue: string | null,
-  { verdict = "ship", usd }: { verdict?: string; usd?: number } = {},
+  {
+    verdict = "ship",
+    usd,
+    ...sent
+  }: { verdict?: string; usd?: number; age?: unknown } = {},
 ) {
   const run = {
     key: `run-${randomUUID()}`,
@@ -119,6 +126,7 @@ async function reviewed(
   await send({ event: "started" });
   await send({
     event: "finished",
+    ...sent,
     receipt: {
       text: `\`\`\`nodrail-receipt\nverdict: ${verdict}${usd === undefined ? "" : `\nusd: ${usd}\ntokens: 1`}\n\`\`\``,
     },
@@ -149,7 +157,16 @@ async function status(
     { params: Promise.resolve({}) },
   );
   const body = await response.json();
-  return response.ok ? body : `${response.status} ${body.error.code}`;
+  if (!response.ok) return `${response.status} ${body.error.code}`;
+  // Every answer says which requirement it is of.
+  const { asked: of, ...count } = body;
+  const { workspace_revision: _revision, value, ...named } = asked(overrides);
+  expect(of).toEqual({
+    ...named,
+    requirement: Number(named.requirement),
+    value: value ?? null,
+  });
+  return count;
 }
 
 const bounds = { ...GATE_COUNT_BOUNDS };
@@ -196,7 +213,86 @@ describe("what a project's count holds", () => {
   });
 });
 
+describe("a step that arrives late", () => {
+  const DAY = 24 * 60 * 60;
+  const times = async (w: TestWorkspace) => {
+    const [step] = await admin.query(
+      `SELECT started_at <= finished_at AS ordered,
+              extract(epoch FROM now() - finished_at)::int AS age
+       FROM nodrail.run_steps WHERE workspace_id = $1`,
+      [w.id],
+    );
+    return step as { ordered: boolean; age: number };
+  };
+
+  test("counts from when it finished, not from when it arrived", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    await reviewed(token, "ENG-1", { age: 8 * DAY });
+    expect(await status(token)).toEqual({ values: { count: 0 } });
+    const { ordered, age } = await times(w);
+    expect(ordered).toBe(true);
+    expect(Math.abs(age - 8 * DAY)).toBeLessThan(60);
+    await reviewed(token, "ENG-1", { age: 6 * DAY });
+    expect(await status(token)).toEqual({ values: { count: 1 } });
+  });
+
+  test("without an age, from an older hook, counts from its arrival", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    await reviewed(token, "ENG-1");
+    expect(await status(token)).toEqual({ values: { count: 1 } });
+    expect((await times(w)).age).toBeLessThan(60);
+  });
+
+  test.each([
+    -1,
+    -8 * DAY,
+    0.5,
+    1e300,
+    "60",
+    null,
+    { seconds: 1 },
+    Number.MAX_SAFE_INTEGER,
+  ])(
+    "with an age that can't be read (%j) is kept, and is in no window",
+    async (age) => {
+      const w = await createWorkspace();
+      const { token } = await enroll(w);
+      await reviewed(token, "ENG-1", { age });
+      expect(await status(token)).toEqual({ values: { count: 0 } });
+      // Past the longest window a query has.
+      expect((await times(w)).age).toBeGreaterThan(90 * DAY);
+    },
+  );
+
+  test("the window is the database's, whatever this server's clock says", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    await reviewed(token, "ENG-1");
+    await reviewed(token, "ENG-1", { age: 8 * DAY });
+    const now = Date.now.bind(Date);
+    for (const off of [30, -30]) {
+      vi.spyOn(Date, "now").mockImplementation(() => now() + off * DAY * 1000);
+      expect(await status(token)).toEqual({ values: { count: 1 } });
+      vi.restoreAllMocks();
+    }
+  });
+});
+
 describe("whose steps count", () => {
+  test("a revoked host's, until they leave the window", async () => {
+    const w = await createWorkspace();
+    const a = await enroll(w);
+    const b = await enroll(w, a.projectId);
+    await reviewed(a.token, "ENG-1");
+    await admin.query(
+      `UPDATE nodrail.installation_credentials SET revoked_at = now() WHERE installation_id = $1`,
+      [a.installationId],
+    );
+    expect(await status(b.token)).toEqual({ values: { count: 1 } });
+  });
+
   test("never another workspace's, with the same project and key", async () => {
     const [one, two] = [await createWorkspace(), await createWorkspace()];
     const a = await enroll(one);
@@ -277,6 +373,28 @@ describe("whose steps count", () => {
       [w.id, randomUUID()],
     );
     expect(await status(a.token)).toBe("409 RULE_CHANGED");
+  });
+});
+
+describe("a preview of such a gate", () => {
+  const warned = async (yaml: string) => {
+    const w = await createWorkspace();
+    const { warnings } = await withWorkspace(w.owner, w.id, (context) =>
+      previewPolicyFile(context, ENV, yaml),
+    );
+    return warnings.filter(({ message }) => message.includes("version: 13"));
+  };
+
+  test("warns that an older hook would decide it, until the file asks for level 13", async () => {
+    const [warning, ...more] = await warned(RULES);
+    expect(more).toEqual([]);
+    expect(warning).toMatchObject({
+      line: RULES.split("\n").indexOf("- gate: Shipped before a push") + 1,
+      message: expect.stringContaining("from its own machine's runs"),
+    });
+    expect(await warned(RULES.replace("version: 10", "version: 13"))).toEqual(
+      [],
+    );
   });
 });
 
@@ -377,6 +495,79 @@ describe("a count past its bounds", () => {
 });
 
 describe("a call this server decides itself", () => {
+  test("counts an enrolled host's project", async () => {
+    const w = await createWorkspace();
+    const a = await enroll(w);
+    const b = await enroll(w, a.projectId);
+    // A host's own credential doesn't submit calls unless it is given that.
+    await admin.query(
+      `UPDATE nodrail.installation_credentials
+       SET scopes = array_append(scopes, 'actions:submit') WHERE installation_id = $1`,
+      [b.installationId],
+    );
+    const pushed = (issue: string) =>
+      withRuntime(b.token, "actions:submit", (context) =>
+        submitAction(context, randomUUID(), {
+          agent: "support",
+          tool: "shell",
+          operation: "command.run",
+          resource: { kind: "command", id: "git push" },
+          params: {},
+          run: { key: `push-${randomUUID()}`, keys: { issue } },
+        }),
+      );
+    expect((await pushed("ENG-1")).code).toBe("DENIED");
+    await reviewed(a.token, "ENG-1", { usd: 2 });
+    expect((await pushed("ENG-1")).code).toBe("READY");
+    expect((await pushed("ENG-2")).code).toBe("DENIED");
+  });
+
+  test("counts all its gates' queries within one time", async () => {
+    const compiled = compilePolicies([{ name: "rules.yaml", text: RULES }]);
+    if (!compiled.ok || !isAccountable(compiled.document))
+      throw new Error("the test's rules don't compile");
+    const { document } = compiled;
+    const needs = document.gates[0]!.queries!;
+    expect(needs).toHaveLength(2);
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const limits: string[] = [];
+    let counts = 0;
+    // A database where each count takes 1.5 of the 2 seconds.
+    const query = async (sql: string, values: unknown[] = []) => {
+      if (sql.includes("statement_timeout")) limits.push(String(values[0]));
+      if (!sql.includes("FROM matched")) return [];
+      counts += 1;
+      clock += 1_500;
+      return [{ steps: 0, m0: 0 }];
+    };
+    const history = await gateHistory(
+      {
+        manager: { query } as never,
+        workspaceId: randomUUID(),
+        environmentId: randomUUID(),
+        projectId: null,
+      },
+      document,
+      (reader) => {
+        for (const read of [
+          ...needs.map((need) => need.read),
+          { ...needs[0]!.read, since: "1d" },
+        ])
+          try {
+            reader.answer(read, new Date(clock));
+          } catch {
+            // Only noted: nothing is counted yet.
+          }
+      },
+    );
+    expect(limits).toEqual(["2000ms", "500ms"]);
+    expect(counts).toBe(2);
+    expect(() =>
+      history!.answer({ ...needs[0]!.read, since: "1d" }, new Date(clock)),
+    ).toThrow("couldn't count it in time");
+  });
+
   const push = (token: string, issue: string) =>
     withRuntime(token, "actions:submit", (context) =>
       submitAction(context, randomUUID(), {

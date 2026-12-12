@@ -9,4 +9,7 @@ In a project connected with `decide: cloud`, the control plane now counts the sa
 - The hook asks by the gate's id, the requirement's position and the run's value of the key. It sends nothing about the command.
 - `plan`, `apply`, `rules push` and the MCP `publish_rules` tool refuse a gate whose query reads a key that isn't `share: cloud`, or a receipt field that stays on the machine, and name it.
 
-The control plane must list `gate.query`; `apply` refuses to publish the gate to one that doesn't. An older hook still decides such a gate from its own ledger, so update every machine.
+- A finished step is sent with how long ago it finished, so one that waited for a connection counts from when it finished, not from when it arrived.
+- The hook takes a count only when the answer names the policy, gate, requirement and key value it asked about.
+
+The control plane must list `gate.query`; `apply` refuses to publish the gate to one that doesn't. A hook from `@nodrail/sdk` 0.17.0 or earlier decides such a gate from its own ledger and doesn't say so: put `required_engine_version: 13` in the file with the gate, so that such a hook blocks until it is updated. `plan` and the control plane's preview warn while the file asks for less.

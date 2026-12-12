@@ -396,7 +396,9 @@ is now, require `{ agent: reviewer, verdict: ship }` instead, which the next
 change closes again, or require both. A receipt is what the agent reported,
 and only this machine's runs are read. In a project connected with
 `decide: cloud`, give the key `share: cloud`: the control plane then counts
-the runs of every machine of the project. See
+the runs of every machine of the project. Put `required_engine_version: 13` in
+the rule file too, so a hook too old to ask the control plane blocks instead
+of reading its own machine's runs. See
 [A gate on a saved query](objects/gates.md#a-gate-on-a-saved-query).
 
 ## A gate on a fresh approval

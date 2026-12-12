@@ -35,6 +35,19 @@ export const queryStatusQuery = z
  * Each of the query's measures (null: no step has a value to sum), or why it
  * wasn't counted. Never a part of the count: the hook holds the gate.
  */
-export type QueryStatusDto =
+export type QueryCount =
   | { values: Record<string, number | null> }
   | { values: null; problem: Uncounted };
+
+/**
+ * The count, and what it is of, as the server read the question: the hook
+ * takes no answer to another one.
+ */
+export type QueryStatusDto = QueryCount & {
+  asked: {
+    policy_digest: string;
+    gate: string;
+    requirement: number;
+    value: string | null;
+  };
+};

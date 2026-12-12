@@ -20,6 +20,7 @@ import {
 import type { EntityManager } from "typeorm";
 import {
   queryStatusQuery,
+  type QueryCount,
   type QueryStatusDto,
 } from "@/contracts/v1/gate-query";
 import { AppError, parseInput } from "@/server/db/context";
@@ -90,14 +91,14 @@ export async function countSteps(
   scope: CountScope,
   query: StepQuery,
   deadline = Date.now() + GATE_COUNT_BOUNDS.ms,
-): Promise<QueryStatusDto> {
+): Promise<QueryCount> {
   const left = deadline - Date.now();
   if (left <= 0) return { values: null, problem: "timeout" };
   const { steps: most } = GATE_COUNT_BOUNDS;
   const params = new Params([
     scope.workspaceId,
     scope.environmentId,
-    new Date(Date.now() - sinceMs(query.since)),
+    sinceMs(query.since) / 1000,
     scope.projectId,
   ]);
   const measures = measuresOf(query);
@@ -116,7 +117,7 @@ export async function countSteps(
            JOIN nodrail.installations i
              ON i.workspace_id = r.workspace_id AND i.id = r.installation_id
            WHERE s.workspace_id = $1 AND r.environment_id = $2
-             AND s.finished_at >= $3
+             AND s.finished_at >= now() - make_interval(secs => $3)
              AND i.enrollment_project_id IS NOT DISTINCT FROM $4::uuid),
          matched AS (SELECT rec FROM steps WHERE ${where} LIMIT ${most + 1})
          SELECT count(*)::int AS steps, ${columns.join(", ")} FROM matched`,
@@ -163,10 +164,14 @@ export async function runtimeQueryStatus(
   if (!need) throw new AppError("NOT_FOUND");
   if ((need.per === null) !== (asked.value === undefined))
     throw new AppError("INVALID_INPUT");
-  return countSteps(
-    { ...context, projectId: context.enrollmentProjectId ?? null },
-    bindQuery(need, asked.value ?? null),
-  );
+  const { policy_digest, gate, requirement, value = null } = asked;
+  return {
+    asked: { policy_digest, gate, requirement, value },
+    ...(await countSteps(
+      { ...context, projectId: context.enrollmentProjectId ?? null },
+      bindQuery(need, value),
+    )),
+  };
 }
 
 /** The run's keys as its ledger would hold them: what `per` is bound to. */

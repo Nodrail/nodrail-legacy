@@ -90,10 +90,26 @@ the gate, and the hook's own run ledger no longer does.
 | --------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | This revision         | This revision        | The server counts. Without its answer the gate holds, and the deny says why.                                                     |
 | This revision         | Without `gate.query` | `apply`, `rules push` and the MCP `publish_rules` tool refuse to publish the policy. If it is already published, the gate holds. |
-| `@nodrail/sdk` 0.17.0 | This revision        | The hook still decides it from its own clone's ledger, so it sees only that machine's runs. Update the CLI and the hook.         |
+| `@nodrail/sdk` 0.17.0 | This revision        | The hook decides it from its own clone's ledger and doesn't say so, unless the file asks for engine level 13: then it blocks.    |
 
+- **Put `required_engine_version: 13` in the file with the gate.** A hook
+  from `@nodrail/sdk` 0.17.0 reads up to level 12, so it refuses the file and
+  blocks every call until it is updated, instead of deciding the gate from its
+  own machine's runs. `plan` and this server's preview warn while the file
+  asks for less.
 - **Update every machine's hook before you publish such a gate.** An older
   CLI publishes it to this server, since the server lists the feature.
+- **A step that arrives late counts from when it finished.** To a server that
+  lists `gate.query`, the hook sends how many seconds ago a step finished
+  (`age` on `POST /api/v1/runtime/steps`), as it sends it. The server takes
+  that from its own database's clock, so a step can only become older; an age
+  it can't read puts the step outside every window, and the step is kept. An
+  older hook sends no age: its steps count from when they arrive. Runs and
+  reports show the same earlier time.
+- **The answer names its question.** It repeats the policy digest, gate,
+  requirement and key value, and the hook takes no count that names another.
+- **Revoked machines' steps still count** until they leave the query's window:
+  a credential is also revoked when it is rotated.
 - **The key must be `share: cloud`.** The CLI from this revision refuses to
   publish a gate whose query reads a key or a receipt field that stays on
   each machine: the server never has it, so the gate could never be met.
@@ -289,6 +305,7 @@ features) says nothing, so the queue waits for the next sender:
 | `run.keys`          | Decisions and steps without the run's `keys`.                                                                   |
 | `receipt.checked`   | A declared receipt's step with its verdict, findings and usage, which such a server shows as a refused reading. |
 | `decision.recorded` | Decisions without `recorded: false`, which such a server doesn't read.                                          |
+| `gate.query`        | Finished steps without how long ago they finished (`age`).                                                      |
 
 A request the server refuses for its input (`INVALID_INPUT`) makes the
 sender forget the kept answer and ask again, once a send: when the server

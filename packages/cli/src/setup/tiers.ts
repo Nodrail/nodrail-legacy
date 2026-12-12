@@ -7,10 +7,15 @@ import {
   telemetryBudgetsOf,
   type PolicyDocument,
 } from "@nodrail/sdk";
-import { compilePolicies, type ProjectSetup } from "@nodrail/sdk/yaml";
+import {
+  compilePolicies,
+  ownLedgerGates,
+  type ProjectSetup,
+} from "@nodrail/sdk/yaml";
 import { parse } from "yaml";
 import { readProject, type ProposedProject } from "../project/project.ts";
 import { keyNeedNotes } from "../contracts/check-subjects.ts";
+import { effectiveDocument } from "./accountable.ts";
 import { checkGateNotes } from "./check-gates.ts";
 import type { Runtime } from "./state.ts";
 
@@ -119,6 +124,18 @@ export function tierNotes(input: {
   ];
 }
 
+/** The gates on a saved query an older hook of a connected project decides alone. */
+function connectedQueryNotes(policy: {
+  setup: ProjectSetup;
+  text: string | null;
+}) {
+  if (policy.setup.connect?.decide !== "cloud" || !policy.text) return [];
+  const document = effectiveDocument(policy.text);
+  return document
+    ? ownLedgerGates(policy.text, document).map(({ message }) => message)
+    : [];
+}
+
 /** What the plan notes about the policy: gates checks open, and tiers. */
 export function policyNotes(
   input: Parameters<typeof checkGateNotes>[0] & {
@@ -131,6 +148,7 @@ export function policyNotes(
   return [
     ...checkGateNotes(input, policy.text ?? ""),
     ...keyNeedNotes(policy.text),
+    ...connectedQueryNotes(policy),
     ...tierNotes({
       manifest: (input.proposed ?? readProject(input.root)).manifest,
       setup: policy.setup,

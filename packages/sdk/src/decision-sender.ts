@@ -4,7 +4,7 @@
 // in or refused, so a failure retries it whole, with the same keys: the
 // control plane answers a retried key with the same row. Each item goes in
 // the form the control plane reads, as it says itself (capabilities.ts).
-import { REDACTED_RESOURCE } from "./protocol.ts";
+import { GATE_QUERY_FEATURE, REDACTED_RESOURCE } from "./protocol.ts";
 import { readHookConnection } from "./hook-connection.ts";
 import { hookCredential } from "./hook-credential.ts";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -24,6 +24,7 @@ import {
   type Features,
 } from "./capabilities.ts";
 import { decisionDestination } from "./decision-destination.ts";
+import { stepAge } from "./decision-steps.ts";
 import {
   batches,
   countsOf,
@@ -223,8 +224,17 @@ async function sendRunEvent(
       sender.server.features,
       lifecycle ? undefined : entry.reading,
     );
-    if (lifecycle && !("lifecycle" in item)) return null;
-    return post(sender, lifecycle ? "/runs/lifecycle" : "/steps", item);
+    if (lifecycle)
+      return "lifecycle" in item ? post(sender, "/runs/lifecycle", item) : null;
+    // Read as it is sent, each time: the queue may have waited.
+    const aged =
+      item.event === "finished" &&
+      sender.server.features.has(GATE_QUERY_FEATURE);
+    return post(
+      sender,
+      "/steps",
+      aged ? { ...item, age: stepAge(entry, Date.now()) } : item,
+    );
   };
   let answer = await send();
   if (answer && !answer.ok && (await renewed(sender.server, answer.code)))
