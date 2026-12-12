@@ -12,6 +12,7 @@ import {
 } from "./claude-code.ts";
 import { missingHooks } from "./hook-drift.ts";
 import { nodrailCodexHooks, type HookInfo } from "./codex.ts";
+import { SKILL_FOLDERS } from "../import/places.ts";
 import { readBytes } from "./steps.ts";
 import type { HostState, Runtime } from "./state.ts";
 
@@ -161,7 +162,10 @@ export function definitions(
     scope,
   }: { base: string; shown: string; scope: Unmanaged["scope"] },
   owned: (path: string) => boolean,
-  places: { agents?: { folder: string; ending: string }; skills: string[] },
+  places: {
+    agents?: { folder: string; ending: string };
+    skills: readonly string[];
+  },
 ): Unmanaged[] {
   const found: Unmanaged[] = [];
   if (places.agents) {
@@ -232,7 +236,7 @@ export function claudeUnmanaged(input: {
   return [
     ...definitions(places.project, places.owned, {
       agents: { folder: ".claude/agents", ending: ".md" },
-      skills: [".claude/skills"],
+      skills: SKILL_FOLDERS["claude-code"],
     }),
     ...userDefinitions(places.user),
     ...claudeServers(input, ours, { user, shownUser }),
@@ -354,7 +358,7 @@ export function codexUnmanaged(input: {
   const found: Unmanaged[] = [
     ...definitions({ base: root, shown: ".", scope: "project" }, owned, {
       agents: { folder: ".codex/agents", ending: ".toml" },
-      skills: [".agents/skills"],
+      skills: SKILL_FOLDERS.codex,
     }),
     ...definitions(
       { base: user, shown: shownUser, scope: "user" },

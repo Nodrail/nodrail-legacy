@@ -32,6 +32,10 @@ The hook on an enrolled host is part of the trusted data plane, like the kubelet
 
 **Running the project's code trusts the agent with it.** Allowing `npm test` or `make` runs whatever the project's scripts say, and an agent that may edit files may also edit those scripts or the tests. Deny rules stop the agent doing something directly, not through code it wrote and then ran. The `repo-work` pack makes this trade; `read-only` doesn't.
 
+**What the host runs by itself isn't a tool call.** The hook judges the tool calls agents make. Another hook, one in a skill's frontmatter included, and the commands a Claude Code skill runs when it loads never reach it, so no rule decides them. Read a skill or plugin before you add it.
+
+**A command is judged by what it names.** The setup guard refuses a command that names the setup or `~/.nodrail`, by `$HOME`, a wildcard or a joined path too. Code the agent wrote and then ran, or a command that finds files by itself (`find ~ -exec`), can reach them without naming them.
+
 **Declared facts are declared.** Conditions compare what the caller says. Agent names are not authenticated, and an allow doesn't prove that the action ran or what it did.
 
 **Runs are reported, not proven.** Run keys, steps and receipts are what the integration and the agents report. A receipt is what an agent said, and the local run ledger is a file that an agent able to write there can change. With `repo-work`, tests the agent writes and runs can write the local ledger, so local gates guard against mistakes, not against a determined agent; the control plane keeps the history on its server. See the [limits of runs (preview)](runs.md#limits) and protect the ledger as [described there](runs.md#claude-code).

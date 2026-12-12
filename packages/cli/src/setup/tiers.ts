@@ -129,7 +129,7 @@ export function policyNotes(
   runtime: Runtime,
 ) {
   return [
-    ...checkGateNotes(input, policy.text ?? ""),
+    ...checkGateNotes(input, policy.text ?? "", runtime),
     ...keyNeedNotes(policy.text),
     ...tierNotes({
       manifest: (input.proposed ?? readProject(input.root)).manifest,

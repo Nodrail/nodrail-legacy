@@ -130,7 +130,7 @@ A Skill's own `SKILL.md` frontmatter (`name`, `description`) is the host's forma
 - `plan` checks each folder exists, holds a `SKILL.md` and no links, and isn't in a folder `apply` writes (`.claude`, `.codex`, `.agents`, `.nodrail`).
 - The lock pins every file of every Skill, so an edit is a change `nodrail policy lock` shows and the next `apply` writes out.
 - The setup guard denies agents' file tools and shell commands that name a Skill's files. A job's `changes` is the one exception, in that job's own verified session.
-- A Skill an agent loads is guidance, not permission: the rules decide each call it leads to.
+- A Skill an agent loads is guidance, not permission: the rules decide each tool call the agent makes with it. They don't decide what Claude Code runs for the Skill itself: `hooks` in its frontmatter, and commands in its text (`` !`command` ``). Read a Skill you didn't write before you add it; `nodrail import` [holds back](../import.md#skills-that-run-commands-by-themselves) one that has any.
 
 ## Commands
 

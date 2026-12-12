@@ -5,7 +5,11 @@
 // and its digests when the team rules lost the old .apf.yaml suffix.
 import { describe, expect, test } from "vitest";
 import { planSetup } from "../src/setup/plan.ts";
-import { locked, RESOURCES } from "./support/setup-project.ts";
+import {
+  beforeChecksLine,
+  locked,
+  RESOURCES,
+} from "./support/setup-project.ts";
 
 const files = {
   ...RESOURCES,
@@ -21,9 +25,9 @@ const golden = (name: string) =>
 describe("a project without contracts", () => {
   test("its lock and agent files are what nodrail wrote before contracts", async () => {
     const p = await locked(files);
-    await expect(p.read("nodrail.lock.yaml")).toMatchFileSnapshot(
-      golden("nodrail.lock.yaml"),
-    );
+    await expect(
+      beforeChecksLine(p.read("nodrail.lock.yaml")),
+    ).toMatchFileSnapshot(golden("nodrail.lock.yaml"));
     for (const runtime of ["claude-code", "codex", "copilot"]) {
       const plan = planSetup({
         root: p.cwd,

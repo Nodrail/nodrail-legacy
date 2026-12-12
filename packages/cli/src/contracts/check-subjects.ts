@@ -6,6 +6,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { declaredChecks } from "@nodrail/sdk/yaml";
 import { parse } from "yaml";
+import { manifestChecks } from "../project/check-result.ts";
 import { effectiveDocument, evidenceNeeds } from "../setup/accountable.ts";
 import { projectFile } from "../setup/team-files.ts";
 import { CliError } from "../io.ts";
@@ -85,16 +86,9 @@ export function keyCheckNotes(manifest: string | null): string[] {
 
 /** The `subject: none` checks nodrail.yaml declares, or none when it can't be read. */
 function keyChecks(manifest: string | null) {
-  try {
-    const checks = declaredChecks.safeParse(
-      (parse(manifest ?? "") as { checks?: unknown } | null)?.checks ?? {},
-    );
-    return checks.success
-      ? Object.entries(checks.data).filter(([, c]) => c.subject === "none")
-      : [];
-  } catch {
-    return [];
-  }
+  return [...manifestChecks(manifest)].filter(
+    ([, check]) => check.subject === "none",
+  );
 }
 
 /**
