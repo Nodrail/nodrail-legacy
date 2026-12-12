@@ -125,8 +125,8 @@ Order: M0 in parallel with everything. M1 → M2 → M3 → M4 are independent e
 
 - Surface: `connections.<name>.url` (https only) as the alternative to `command`, and `connections.<name>.headers.<name>` taking the same secret references as `env`. Extends the connection adapter (rule 3); no new primitive.
 - Files: `packages/sdk/src/connections.ts`, `packages/cli/src/setup/connections.ts`, the Claude Code and Codex writers, `packages/cli/src/import/` (stop listing remote servers under "Can't carry over").
-- Security: the URL is locked. Header values are references, never written. `plan` shows a new remote server as a permission change. The hook judges calls by server and operation as today. OAuth stays with the host.
-- Compatibility: additive; a file using `url` needs the new engine level.
+- Security: the URL is locked. Header values are references, never written. `plan` shows a new remote server as a permission change. The hook judges calls by server and operation as today. OAuth stays with the host: `sign_in: host` has the host connect and sign in itself, on Claude Code and Codex (not on Copilot yet). Nodrail then neither holds the host to the URL nor checks the server's tools, and `policy lock` says so.
+- Compatibility: additive; a file using `url` needs engine level 9, and one using `sign_in` level 13.
 - Tests and e2e: Claude Code on a scratch repo calls a declared operation of a local HTTPS MCP stub (allowed), then an undeclared one (denied). Same on Codex.
 - Docs: `objects/connections.md`, `import.md`.
 - Open question: Copilot's support for remote servers.

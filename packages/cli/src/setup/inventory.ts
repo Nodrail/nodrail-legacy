@@ -1,5 +1,11 @@
 import { hooksIn, json, object, textOf, type Json } from "./hook-settings.ts";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync } from "node:fs";
+import {
+  claudeOwnServers,
+  codexEntries,
+  codexOwnConfig,
+  codexOwnServers,
+} from "./own-servers.ts";
 import { join } from "node:path";
 import type { Env } from "../config.ts";
 import { sha256 } from "../project/lockfile.ts";
@@ -239,7 +245,7 @@ export function claudeUnmanaged(input: {
       skills: SKILL_FOLDERS["claude-code"],
     }),
     ...userDefinitions(places.user),
-    ...claudeServers(input, ours, { user, shownUser }),
+    ...claudeServers(input, ours),
     ...claudeSettingsItems(root, ours, { user, shownUser }),
   ];
 }
@@ -248,7 +254,6 @@ export function claudeUnmanaged(input: {
 function claudeServers(
   input: { root: string; home: string; env: Env },
   ours: HostState["settings"],
-  { user, shownUser }: { user: string; shownUser: string },
 ) {
   const found: Unmanaged[] = [];
   const servers = (
@@ -267,19 +272,13 @@ function claudeServers(
     json(join(input.root, MCP_FILE))?.mcpServers,
     ours.mcpServers,
   );
-  // ~/.claude.json, or .claude.json in CLAUDE_CONFIG_DIR: the user's
-  // servers, and the ones added for this folder alone.
-  const custom = input.env.CLAUDE_CONFIG_DIR !== undefined;
-  const state = json(
-    custom ? join(user, ".claude.json") : join(input.home, ".claude.json"),
-  );
-  const shown = custom ? `${shownUser}/.claude.json` : "~/.claude.json";
-  servers(shown, "user", state?.mcpServers);
-  servers(
-    `${shown} (this folder)`,
-    "project",
-    object(object(state?.projects)?.[realpathSync(input.root)])?.mcpServers,
-  );
+  for (const { name, file, here } of claudeOwnServers(input))
+    found.push({
+      kind: "MCP server",
+      name,
+      scope: here ? "project" : "user",
+      where: here ? `${file} (this folder)` : file,
+    });
   return found;
 }
 
@@ -325,24 +324,6 @@ const short = (command: string) =>
 const codexHome = (env: Env, home: string) =>
   env.CODEX_HOME ?? join(home, ".codex");
 
-/**
- * TOML tables such as `mcp_servers.docs`, read without a TOML parser, and
- * whether each is switched off (`enabled = false`).
- */
-function tables(text: string) {
-  const heads = [...text.matchAll(/^[ \t]*\[([^\]]+)\][ \t]*$/gm)];
-  return heads.map((head, index) => {
-    const body = text.slice(
-      head.index + head[0].length,
-      heads[index + 1]?.index ?? text.length,
-    );
-    return {
-      name: head[1]!.trim().replace(/"/g, ""),
-      off: /^[ \t]*enabled[ \t]*=[ \t]*false\b/m.test(body),
-    };
-  });
-}
-
 /** What Codex loads here that nodrail didn't set up; its hooks as Codex listed them. */
 export function codexUnmanaged(input: {
   root: string;
@@ -371,29 +352,22 @@ export function codexUnmanaged(input: {
       { skills: [".agents/skills"] },
     ),
   ];
-  let config = "";
-  try {
-    config = readFileSync(join(user, "config.toml"), "utf8");
-  } catch {
-    config = "";
-  }
-  for (const { name: table, off } of tables(config)) {
-    if (off) continue;
-    const server = /^mcp_servers\.([^.]+)$/.exec(table);
-    if (server)
+  const config = codexOwnConfig(input);
+  for (const { name, off } of codexOwnServers(input))
+    if (!off)
       found.push({
         kind: "MCP server",
-        name: server[1]!,
+        name,
         scope: "user",
-        where: `${shownUser}/config.toml`,
+        where: config.file,
       });
-    const plugin = /^plugins\.([^.]+@[^.]+)$/.exec(table);
-    if (plugin)
+  for (const { name, off } of codexEntries(config.settings, "plugins")) {
+    if (!off && name.includes("@"))
       found.push({
         kind: "plugin",
-        name: plugin[1]!,
+        name,
         scope: "user",
-        where: `${shownUser}/config.toml`,
+        where: config.file,
       });
   }
   const ours = new Set(nodrailCodexHooks(root).map(({ command }) => command));

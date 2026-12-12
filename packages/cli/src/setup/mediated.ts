@@ -1,6 +1,10 @@
 // Which connections Nodrail mediates: those whose operations declare an
 // `input` or `output` contract, with what each is checked against.
-import { isRemote, type ProjectSetup } from "@nodrail/sdk/yaml";
+import {
+  isRemote,
+  usesHostRunConnection,
+  type ProjectSetup,
+} from "@nodrail/sdk/yaml";
 import type { CompiledContracts } from "../contracts/engine.ts";
 
 /**
@@ -47,12 +51,37 @@ export function remoteMediationProblems(
   return connections
     .filter(
       ({ name, spec }) =>
-        isRemote(spec) && mediatedContracts([name], contracts) !== null,
+        isRemote(spec) &&
+        !usesHostRunConnection(spec) &&
+        mediatedContracts([name], contracts) !== null,
     )
     .map(
       ({ name }) =>
         `connection ${name}: a remote server's calls can't be mediated yet, so its operations can't declare input or output. Remove them, or declare them on a local connection`,
     );
+}
+
+/**
+ * A connection the host runs itself whose operations declare `input` or
+ * `output`: Nodrail isn't between the agent and that server, so it can hold
+ * back no result. Refused when the project is read, `policy lock` included,
+ * so no lock ever records a check nothing makes.
+ */
+export function hostRunContractProblems(
+  connections: ProjectSetup["connections"],
+  contracts: CompiledContracts | null,
+) {
+  return connections.flatMap(({ name, spec }) =>
+    usesHostRunConnection(spec) && mediatedContracts([name], contracts) !== null
+      ? [
+          {
+            ref: `connections.${name}`,
+            message:
+              "with sign_in: host, the host talks to the server itself, so Nodrail can't check a declared input or output there. Remove them, or declare them on a local connection",
+          },
+        ]
+      : [],
+  );
 }
 
 /** A connection's slice of the compiled contracts: enough to mediate it. */
