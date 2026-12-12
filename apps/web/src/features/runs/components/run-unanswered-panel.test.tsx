@@ -10,7 +10,15 @@ const call = {
   receivedAt: "2026-12-12T10:00:00.000Z",
 };
 
-test("a run whose machine told none shows no panel", () => {
+test("says quietly that none was told, where the policy lets some by", () => {
+  render(<RunUnansweredPanel unanswered={{ total: 0, calls: [] }} />);
+  expect(
+    screen.getByText("None reported. One whose report was lost isn't listed."),
+  ).toHaveClass("text-muted-foreground");
+  expect(screen.queryByRole("list")).toBeNull();
+});
+
+test("a run whose policy lets none by shows no panel", () => {
   const { container } = render(<RunUnansweredPanel unanswered={null} />);
   expect(container).toBeEmptyDOMElement();
 });

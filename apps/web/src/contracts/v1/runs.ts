@@ -167,7 +167,7 @@ export type RunEntryDto =
 
 export type RunDetailDto = RunSummaryDto & {
   timeline: RunEntryDto[];
-  /** Calls its machine says went ahead unanswered; null when it told none. */
+  /** Calls its machine says went ahead unanswered; null when none may. */
   unanswered: RunUnansweredDto | null;
 };
 

@@ -32,9 +32,11 @@ const unansweredCall = z
         "The run limits and budgets it went past; none when only its run's stop and pause went unconfirmed",
       ),
     // Whatever the machine's clock says, even a wrong one: the server's own
-    // receipt time orders the list. Only a time no clock starts at is refused.
+    // receipt time orders the list. Only a time no clock starts at is
+    // refused, and one not in UTC: a hook writes none, and the database
+    // doesn't read every offset.
     at: z.iso
-      .datetime({ offset: true })
+      .datetime()
       .refine((at) => Date.parse(at) >= 0, "Before 1970")
       .describe("When it went ahead, by the machine's clock"),
   })
@@ -68,5 +70,8 @@ export type UnansweredCallDto = {
   receivedAt: string;
 };
 
-/** A run's, the last received first: all of them counted, some listed. */
+/**
+ * A run's, the last received first: all of them counted, some listed. None
+ * at all when the live policy lets such calls by and none was reported.
+ */
 export type RunUnansweredDto = { total: number; calls: UnansweredCallDto[] };

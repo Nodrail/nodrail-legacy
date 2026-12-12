@@ -61,6 +61,60 @@ async function host() {
   return made;
 }
 
+/** A machine with room for `left` more calls today. */
+async function nearlyFull(left: number) {
+  const made = await host();
+  const { w, agent, token } = made;
+  await work(token, "feat/a", "qa", "pass");
+  await admin.query(
+    `INSERT INTO nodrail.unanswered_calls
+       (workspace_id, environment_id, installation_id, agent_id, run_ref,
+        event_digest, tool, operation, occurred_at)
+     SELECT $1, $2, $3, $4, $5, encode(sha256(n::text::bytea), 'hex'),
+            'shell', 'command.run', now()
+     FROM generate_series(1, $6::int) n`,
+    [
+      w.id,
+      w.environmentId,
+      agent.installationId,
+      agent.id,
+      ref("feat/a"),
+      UNANSWERED_CALLS_PER_DAY - left,
+    ],
+  );
+  const fill = async (workspace: string) => {
+    const [row]: { kept: number }[] = await admin.query(
+      "SELECT count(*)::int AS kept FROM nodrail.unanswered_calls WHERE workspace_id = $1",
+      [workspace],
+    );
+    return row!.kept;
+  };
+  return { ...made, fill };
+}
+
+test("a run whose policy lets calls go ahead unanswered says when none was told", async () => {
+  const { w, token } = await host();
+  await work(token, "feat/a", "qa", "pass");
+  expect((await page(w.owner, w, "feat/a"))?.unanswered).toBeNull();
+  await publish(
+    w,
+    `- required_engine_version: 11
+- rule: Push
+  command: { prefix: git push }
+  effect: allow
+- run_limit: Two runs
+  id: two-runs
+  max_active_runs: 2
+  across: environment
+  unreachable: allow
+`,
+  );
+  expect((await page(w.owner, w, "feat/a"))?.unanswered).toEqual({
+    total: 0,
+    calls: [],
+  });
+});
+
 test("the server lists the feature, so a hook tells them", async () => {
   const { token } = await host();
   const answer = await capabilities(
@@ -141,6 +195,15 @@ test("only the credential says whose they are: another workspace, machine or per
     ),
   ).toEqual({ bot: null, second: 1 });
   expect(await page(viewer, mine.w, "feat/same")).toBeNull();
+
+  // Another machine's report of the same digest hides none of this one's.
+  expect((await tell(mine.token, "feat/same", [same])).json.recorded).toBe(1);
+  expect(
+    await admin.query(
+      "SELECT installation_id FROM nodrail.unanswered_calls WHERE workspace_id = $1",
+      [mine.w.id],
+    ),
+  ).toHaveLength(2);
 });
 
 test("a revoked credential tells nothing, and one for something else neither", async () => {
@@ -160,6 +223,50 @@ test("a revoked credential tells nothing, and one for something else neither", a
   ).toEqual([]);
 });
 
+test("a credential that may report neither decisions nor calls is refused", async () => {
+  const { agent, token } = await host();
+  const scoped = (removed: string[]) =>
+    admin.query(
+      `UPDATE nodrail.installation_credentials
+       SET scopes = ARRAY(SELECT unnest(scopes) EXCEPT SELECT unnest($2::text[]))
+       WHERE installation_id = $1`,
+      [agent.installationId, removed],
+    );
+  await scoped(["decisions:write"]);
+  expect((await tell(token, "feat/a", [call()])).status).toBe(200);
+  await scoped(["actions:submit"]);
+  expect((await tell(token, "feat/a", [call()])).status).toBe(403);
+});
+
+test("requests at the same time keep to the day's room, and each is told what is kept", async () => {
+  const { w, token, fill } = await nearlyFull(10);
+  const told = await Promise.all(
+    Array.from({ length: 6 }, () =>
+      tell(
+        token,
+        "feat/a",
+        Array.from({ length: 5 }, () => call()),
+      ),
+    ),
+  );
+  expect(told.map(({ status }) => status)).toEqual(Array(6).fill(200));
+  expect(
+    told.reduce((sum, { json }) => sum + (json.recorded as number), 0),
+  ).toBe(10);
+  expect(await fill(w.id)).toBe(UNANSWERED_CALLS_PER_DAY);
+});
+
+test("the same calls told at the same time, in another order, are kept once and known to each", async () => {
+  const { token } = await host();
+  const calls = Array.from({ length: 100 }, () => call());
+  const told = await Promise.all(
+    Array.from({ length: 8 }, (_, index) =>
+      tell(token, "feat/a", index % 2 ? calls : [...calls].reverse()),
+    ),
+  );
+  expect(told).toEqual(Array(8).fill({ status: 200, json: { recorded: 100 } }));
+});
+
 test.each([
   ["a command for a tool", { tool: "git push origin main" }],
   ["an argument in the operation", { operation: "command.run --token x" }],
@@ -169,6 +276,8 @@ test.each([
   ["a digest that isn't one", { digest: "toolu_01" }],
   ["no time", { at: "yesterday" }],
   ["a time before any clock", { at: "0000-01-01T00:00:00Z" }],
+  ["a time with an offset", { at: "2026-12-12T10:00:00+02:00" }],
+  ["an offset Postgres can't read", { at: "2026-12-12T10:00:00+20:00" }],
 ])("refuses %s, and keeps none of the request", async (_label, more) => {
   const { w, token } = await host();
   const answer = await tell(token, "feat/a", [call(), call(more)]);
@@ -189,24 +298,7 @@ test("refuses a request of no calls or too many", async () => {
 });
 
 test("a flood fills only its own machine's day, and holds up nothing else it reports", async () => {
-  const { w, agent, token } = await host();
-  await work(token, "feat/a", "qa", "pass");
-  await admin.query(
-    `INSERT INTO nodrail.unanswered_calls
-       (workspace_id, environment_id, installation_id, agent_id, run_ref,
-        event_digest, tool, operation, occurred_at)
-     SELECT $1, $2, $3, $4, $5, encode(sha256(n::text::bytea), 'hex'),
-            'shell', 'command.run', now()
-     FROM generate_series(1, $6::int) n`,
-    [
-      w.id,
-      w.environmentId,
-      agent.installationId,
-      agent.id,
-      ref("feat/a"),
-      UNANSWERED_CALLS_PER_DAY - 2,
-    ],
-  );
+  const { w, agent, token } = await nearlyFull(2);
   const calls = [call(), call(), call(), call()];
   const answer = await tell(token, "feat/a", calls);
   // An answer, not an error: a hook would wait and send the same again.

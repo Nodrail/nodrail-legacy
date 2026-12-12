@@ -21,7 +21,8 @@ import { touch } from "@/server/modules/runtime/touch";
  * and when each arrived from the database. A call told again is the same
  * row. Past the day's room (`UNANSWERED_CALLS_PER_DAY`) new ones aren't
  * kept, and the answer counts only what is: refusing the request instead
- * would hold up everything the hook reports after it.
+ * would hold up everything the hook reports after it. One request of a
+ * machine at a time: each then sees what the one before it kept.
  */
 export async function recordUnanswered(
   context: RuntimeContext,
@@ -30,6 +31,11 @@ export async function recordUnanswered(
   const input = parseInput(unansweredInput, rawInput);
   await touch(context);
   const { manager, workspaceId, environmentId, installationId } = context;
+  // A statement of its own: the next one then sees what was kept meanwhile.
+  await manager.query(
+    "SELECT pg_advisory_xact_lock(hashtextextended('unanswered-calls:' || $1::text, 0))",
+    [installationId],
+  );
   const [row]: { recorded: number }[] = await manager.query(
     `WITH told AS (
        SELECT DISTINCT ON (call->>'digest') call, place
@@ -83,8 +89,8 @@ const callRow = z.object({
 
 /**
  * What a run's machine told of its calls that went ahead unanswered, or
- * null when it told none. In the order they arrived, by this server's
- * clock: a machine whose clock is wrong moves none of them.
+ * null when it told none. The last received first, by this server's clock:
+ * a machine whose clock is wrong moves none of them.
  */
 export async function runUnansweredCalls(
   context: WorkspaceContext,

@@ -13,6 +13,18 @@ export async function storedRunPolicy(
   return (await liveVersion(context, environmentId)).runPolicy;
 }
 
+/** Whether the live version lets any call go ahead unanswered (`unreachable: allow`). */
+export async function allowsUnanswered(
+  context: WorkspaceContext,
+  environmentSlug: string,
+) {
+  const { id } = await findEnvironment(context, environmentSlug);
+  const { limits = [], run_limits = [] } = await storedRunPolicy(context, id);
+  return [...limits, ...run_limits].some(
+    (entry) => "unreachable" in entry && entry.unreachable === "allow",
+  );
+}
+
 async function liveVersion(
   { manager, workspaceId }: WorkspaceContext,
   environmentId: string,
