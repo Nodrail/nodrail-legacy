@@ -36,11 +36,21 @@ type Work<T> = {
   limit?: number;
 };
 
+/**
+ * Text as one piece. V8 joins what `repeat` or a template made only when it is
+ * first read, which would be timed as the work's own, and takes it far longer
+ * for a large one than its size says.
+ */
+const whole = <T>(input: T) =>
+  typeof input === "string" ? (Buffer.from(input).toString() as T) : input;
+
 /** How many times longer the large input takes than the small one. */
 export function growth<T>({ size, input, run, limit = LIMIT }: Work<T>) {
   let turn = 0;
   const timed = (of: number, repeats: number) => {
-    const inputs = Array.from({ length: repeats }, () => input(of, ++turn));
+    const inputs = Array.from({ length: repeats }, () =>
+      whole(input(of, ++turn)),
+    );
     const started = performance.now();
     for (const each of inputs) run(each);
     return performance.now() - started;
