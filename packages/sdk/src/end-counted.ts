@@ -22,7 +22,10 @@ export async function endDispatch(
   stdin: string,
   input: {
     document: PolicyDocument;
-    access: (stdin: string, timeoutMs?: number) => Promise<unknown>;
+    access: (
+      stdin: string,
+      options?: { timeoutMs: number },
+    ) => Promise<unknown>;
     host: string;
     now: Date;
     denied?: { held: boolean };
@@ -47,7 +50,7 @@ export async function endDispatch(
     await input.access(
       JSON.stringify(ended),
       // A denied call waits for this: only as long as it is worth.
-      input.denied ? GIVE_BACK_TIMEOUT_MS : undefined,
+      input.denied ? { timeoutMs: GIVE_BACK_TIMEOUT_MS } : undefined,
     );
   } catch {
     // Not given back now, its place ends with its turn or its lease.
@@ -58,7 +61,7 @@ type Counting = {
   document: PolicyDocument;
   host: string;
   now: Date;
-  access: (stdin: string, timeoutMs?: number) => Promise<unknown>;
+  access: (stdin: string, options?: { timeoutMs: number }) => Promise<unknown>;
 };
 
 /**

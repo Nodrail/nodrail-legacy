@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
 import {
-  accessReply,
-  accessResult,
-  unanswered,
-  unavailable,
-  type Asked,
-} from "./access-reply.ts";
+  ACCESS_TIMEOUT_MS,
+  checkAccess,
+  type Accessed,
+  type Checked,
+  type Place,
+} from "./access-check.ts";
+import type { Asked } from "./access-reply.ts";
 import { nonEmptyText } from "./actions.ts";
-import { SESSION_HEARTBEAT_EVENTS } from "./coordination-rules.ts";
+import {
+  countedByServer,
+  SESSION_HEARTBEAT_EVENTS,
+} from "./coordination-rules.ts";
 import { callKey } from "./decision-report.ts";
 import { callerCandidate } from "./hook-caller.ts";
 import { MAIN_AGENT as SESSION_AGENT } from "./runs.ts";
@@ -15,18 +19,19 @@ import { dispatchEnd } from "./host-dispatch.ts";
 import { dispatchValues, fullOnMachine } from "./hook-run-limit.ts";
 import { combined } from "./limit-values.ts";
 import { sharedCalls, type SharedCallsSent } from "./shared-calls.ts";
-import type { PolicyDocument } from "./policies.ts";
+import { runLimitsOf, type PolicyDocument } from "./policies.ts";
+import { recordWait } from "./record-wait.ts";
+import { ledgerDirectory } from "./ledger.ts";
+import { askWaiting } from "./shared-wait.ts";
+import type { LimitWait } from "./run-waited.ts";
 import type { RemoteConfig } from "./evidence-remote.ts";
 import type { HookConnection } from "./hook-connection.ts";
-import { policyRefusal } from "./hook-policy-error.ts";
 import { parseEvent } from "./local-hook.ts";
 import { runKey, type Environment } from "./run-key.ts";
 import { currentKeys } from "./hook-keys.ts";
 import { sharedKeys, type KeyDeclarations } from "./keys.ts";
 import { sessionRef } from "./session-ref.ts";
-import type { WatchedDenial } from "./run-watched.ts";
-import type { HostDenial } from "./host-denial.ts";
-import { ask, reachRef, Unanswered, type Reach } from "./hook-unreachable.ts";
+import type { Reach } from "./hook-unreachable.ts";
 
 /**
  * Which host asks, the environment its run key is read from, and whether
@@ -57,43 +62,6 @@ const HEARTBEATS = new Set<unknown>([
 const unplaced =
   "Nodrail: this policy limits active runs, but this call's run can't be told (it has no session id or working folder, or git didn't answer), so it is blocked.";
 
-/**
- * Where a call is: its run, its session's hash, the heartbeat event and the
- * run's keys declared `share: cloud`, each as `key.<name>`.
- */
-type Place = {
-  run?: string;
-  session?: string;
-  event?: string;
-  [key: `key.${string}`]: string;
-  /** Digests of a dispatch's brief fields that limits count by. */
-  [field: `brief.${string}`]: string;
-  /** "1" on a call that starts a dispatch a limit counts. */
-  dispatch?: "1";
-  /** "1" on a SessionStart that resumes the session in a new process. */
-  resume?: "1";
-} & SharedCallsSent;
-
-/** What the access check lets a call do, and what it says of it. */
-type Accessed = {
-  caller?: string;
-  accessRefusal?: string;
-  accessDenial?: HostDenial;
-  /** A run limit that only warns is full: said, never refused. */
-  accessWarning?: string;
-  /** Watched: the full run limit the call goes ahead past. */
-  watchedDenial?: WatchedDenial;
-  pausedAgents?: string[];
-  admission?: { id: string; call: string };
-  /**
-   * Unanswered, the call goes ahead past these entries marked
-   * `unreachable: allow`: present (maybe empty) only then.
-   */
-  unanswered?: string[];
-  /** The control plane may hold a place for this call's limits. */
-  mayHold?: true;
-};
-
 export function accessChecks(
   config: RemoteConfig | null | undefined,
   settings: HookConnection | null,
@@ -111,7 +79,14 @@ export function accessChecks(
 ) {
   return async (
     stdin: string,
-    timeoutMs = ACCESS_TIMEOUT_MS,
+    {
+      timeoutMs = ACCESS_TIMEOUT_MS,
+      waits,
+    }: {
+      timeoutMs?: number;
+      /** A call starting: a full limit's `wait` may hold it. */
+      waits?: boolean;
+    } = {},
   ): Promise<Accessed> => {
     if (!config || settings?.decide !== "cloud") return {};
     const event = parseEvent(stdin) ?? {};
@@ -137,15 +112,65 @@ export function accessChecks(
     }
     // A run is counted by its session: without one it can't take a slot.
     if (runLimited && !place.session) return { accessRefusal: unplaced };
-    return checkAccess(config, settings, {
-      call,
-      agent,
-      place,
-      reach,
-      watch,
-      calls,
-      timeoutMs,
+    const asking = { call, agent, place, reach, watch, calls };
+    return settled(
+      await askWaiting(
+        (within = timeoutMs) =>
+          checkAccess(config, settings, { ...asking, timeoutMs: within }),
+        // Watched, nothing is refused, so nothing waits.
+        waits && !watch ? sharedLimits(document) : [],
+      ),
+      event,
+      { place, env, host, now },
+    );
+  };
+}
+
+/** The limits whose slots the control plane counts. */
+const sharedLimits = (document: PolicyDocument | undefined) =>
+  document ? runLimitsOf(document).filter(countedByServer) : [];
+
+/** What the last answer lets the call do, its wait recorded, if it waited. */
+function settled(
+  { tried, wait, cut }: Awaited<ReturnType<typeof askWaiting<Checked>>>,
+  event: Record<string, unknown>,
+  by: Parameters<typeof noteWait>[2],
+): Accessed {
+  const accessed = {
+    ...tried.say(wait),
+    // The look that was cut short may have taken a place.
+    ...(cut ? { mayHold: true as const } : {}),
+  };
+  const note = wait && noteWait(event, wait, by);
+  return note ? withNote(accessed, note) : accessed;
+}
+
+/** Records the wait in the call's run; what kept it from being, or null. */
+function noteWait(
+  event: Record<string, unknown>,
+  wait: LimitWait,
+  by: { place: Place; env: Environment; host: string; now?: Date },
+) {
+  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
+  try {
+    return recordWait(event, wait, {
+      ledger: ledgerDirectory(cwd, by.env),
+      run: by.place.run!,
+      host: by.host,
+      at: new Date((by.now ?? new Date()).getTime() + wait.waited_ms),
     });
+  } catch {
+    // No ledger to keep it in: the call's decision says so itself.
+    return null;
+  }
+}
+
+/** The decision, and beside it what wasn't recorded. */
+function withNote(accessed: Accessed, note: string): Accessed {
+  const said = accessed.accessRefusal ? "accessRefusal" : "accessWarning";
+  return {
+    ...accessed,
+    [said]: [accessed[said], note].filter(Boolean).join("\n"),
   };
 }
 
@@ -158,9 +183,6 @@ export function accessChecks(
 const agentOf = (event: Record<string, unknown>, entry: string | undefined) =>
   callerCandidate(event) ??
   (event.agent_id ? undefined : (entry ?? SESSION_AGENT));
-
-/** How long the access check may take. */
-const ACCESS_TIMEOUT_MS = 3_000;
 
 /** The place with what its limits count the event by: a dispatch, and its calls. */
 function countedBy(
@@ -254,86 +276,4 @@ function runOf(
       ? { resume: "1" as const }
       : {}),
   };
-}
-
-/**
- * Asks, and reads the answer. `mayHold`: the control plane said it counted
- * the call, or may have before its answer was lost.
- */
-async function checkAccess(
-  config: RemoteConfig,
-  settings: Extract<HookConnection, { decide: "cloud" }>,
-  {
-    call,
-    agent,
-    place,
-    reach,
-    watch,
-    calls,
-    timeoutMs,
-  }: {
-    call: string;
-    agent?: string;
-    place: Place;
-    reach: Reach | null;
-    watch: boolean;
-    calls: Asked;
-    timeoutMs: number;
-  },
-): Promise<Accessed> {
-  const query = new URLSearchParams({
-    call,
-    policy_digest: settings.policy_digest,
-    workspace_revision: settings.workspace_revision,
-    ...(agent ? { agent } : {}),
-    ...place,
-  });
-  const held = { mayHold: true as const };
-  const lost = calls.limits.length ? held : {};
-  let response: Response;
-  try {
-    response = await ask(
-      reach,
-      (signal) =>
-        (config.fetch ?? fetch)(
-          `${config.url}/api/v1/runtime/access?${query}`,
-          {
-            headers: { authorization: `Bearer ${config.token}` },
-            cache: "no-store",
-            redirect: "error",
-            signal,
-          },
-        ),
-      {
-        timeoutMs,
-        // Giving a place back waits too little to say it can't be reached.
-        timeoutOpens: timeoutMs === ACCESS_TIMEOUT_MS,
-      },
-    );
-  } catch (error) {
-    return error instanceof Unanswered
-      ? { ...unanswered(reach, { agent, run: place.run, calls }), ...lost }
-      : { accessRefusal: unavailable, ...lost };
-  }
-  try {
-    if (!response.ok)
-      return { accessRefusal: (await policyRefusal(response)) ?? unavailable };
-    const reply = accessReply.parse(await response.json());
-    const result = accessResult(reply, settings, {
-      call,
-      run: place.run ?? null,
-      watch,
-      calls,
-    });
-    // A full run limit stops neither the run nor its agent; another
-    // project's credential says nothing about either.
-    if (reach && agent)
-      reach.told(
-        reachRef(place.run, agent),
-        !reply.run_stopped && !reply.paused && "caller" in result,
-      );
-    return reply.calls_counted?.length ? { ...result, ...held } : result;
-  } catch {
-    return { accessRefusal: unavailable, ...lost };
-  }
 }

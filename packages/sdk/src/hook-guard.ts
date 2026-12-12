@@ -10,8 +10,11 @@
 /** Under Copilot's 20 s (the shortest limit a setup gives) and Claude Code's 60 s default. */
 export const HOOK_DEADLINE_MS = 15_000;
 
-/** What failing means for the event in hand: blocked (2) until it is known to be a step. */
-const current = { failure: 2 };
+/** What failing means for the event in hand: blocked (2) until it is known to be a step; and when the hook ends. */
+const current = { failure: 2, ends: Infinity };
+
+/** Milliseconds until the deadline ends the hook; Infinity outside one. */
+export const hookTimeLeft = () => current.ends - performance.now();
 
 /** The event read is a step's, not a tool call's. */
 export function hookIsStep() {
@@ -36,6 +39,7 @@ export async function guardHook(
   deadline = HOOK_DEADLINE_MS,
 ): Promise<number> {
   current.failure = 2;
+  current.ends = performance.now() + deadline;
   const fail = (why: string) => {
     report(
       current.failure
@@ -56,6 +60,7 @@ export async function guardHook(
     return await work();
   } finally {
     clearTimeout(timer);
+    current.ends = Infinity;
     process.off("uncaughtException", crashed);
     process.off("unhandledRejection", crashed);
   }

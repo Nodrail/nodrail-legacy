@@ -50,6 +50,7 @@ type Full = {
   across: string;
   count?: string;
   holder?: { run: string | null; expires_in_seconds: number };
+  retry_after?: { seconds: number; lease: true };
 };
 type Answer = {
   status: number;
@@ -138,6 +139,51 @@ describe("a run limit that counts calls", () => {
       ).toEqual(["heavy"]);
     },
   );
+
+  test("a full one says when a place frees at the latest, never past a lease's end", async () => {
+    const { w, token, second } = await published(limit("heavy", "", 2));
+    const a = at("feat/a");
+    await starts(token, a, "claude-code:c1");
+    await starts(token, a, "claude-code:c2");
+    // The later of the two has the shorter lease left: it frees first.
+    await admin.query(
+      `UPDATE nodrail.active_calls
+       SET lease_expires_at = clock_timestamp() + interval '90 seconds'
+       WHERE workspace_id = $1 AND call_digest = $2`,
+      [w.id, sha(`claude-code:c2\n${a.session}`)],
+    );
+    const { run_limit } = (await starts(second, at("feat/b"), "claude-code:c3"))
+      .json;
+    expect(run_limit!.holder!.expires_in_seconds).toBeGreaterThan(500);
+    expect(run_limit!.retry_after).toEqual({
+      seconds: expect.any(Number),
+      lease: true,
+    });
+    expect(run_limit!.retry_after!.seconds).toBeLessThanOrEqual(90);
+    expect(run_limit!.retry_after!.seconds).toBeGreaterThan(80);
+  });
+
+  test("a call that asks again and again while it is full leaves nothing", async () => {
+    const { w, token, second } = await published(limit("heavy"));
+    const a = at("feat/a");
+    const b = at("feat/b");
+    await starts(token, a, "claude-code:c1");
+    for (let i = 0; i < 4; i++)
+      expect(
+        (await starts(second, b, "claude-code:c2")).json.run_limit,
+      ).toMatchObject({ id: "heavy", active: 1 });
+    expect(await held(w)).toBe(1);
+    const sessions = await admin.query(
+      `SELECT session_ref FROM nodrail.active_sessions WHERE workspace_id = $1`,
+      [w.id],
+    );
+    expect(sessions).toEqual([{ session_ref: a.session }]);
+    await ends(token, a, "call", { call: "claude-code:c1" });
+    expect(
+      (await starts(second, b, "claude-code:c2")).json.calls_counted,
+    ).toEqual(["heavy"]);
+    expect(await held(w)).toBe(1);
+  });
 
   test("many calls at the same moment never pass the limit", async () => {
     const { w, token, second } = await published(limit("heavy", "", 3));

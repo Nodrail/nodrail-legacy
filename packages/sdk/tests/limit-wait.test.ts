@@ -79,7 +79,7 @@ ${fields}`);
     expect(JSON.stringify(compiled)).toContain(said);
   });
 
-  test("it needs engine level 12, and a limit the hook counts", () => {
+  test("it needs engine level 12 on a limit the hook counts, 13 on another", () => {
     const old = compile(`- required_engine_version: 11
 - run_limit: Two sessions
   max_active_runs: 2
@@ -97,14 +97,14 @@ ${fields}`);
   across: environment
   wait: 5`);
     expect(JSON.stringify(shared)).toContain(
-      "the control plane doesn't hold a call",
+      "on a limit only a control plane counts needs required_engine_version: 13",
     );
     const runs = compile(`- required_engine_version: 12
 - run_limit: Two runs here
   max_active_runs: 2
   wait: 5`);
     expect(JSON.stringify(runs)).toContain(
-      "the control plane doesn't hold a call",
+      "on a limit only a control plane counts needs required_engine_version: 13",
     );
   });
 });

@@ -1,3 +1,4 @@
+import { withinHook } from "./hook-requests.ts";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -188,7 +189,7 @@ export async function loadHookPolicy(
     token,
     workspaceRevision: settings.workspace_revision,
     runtime: true,
-    fetch: fetcher,
+    fetch: withinHook(fetcher),
   };
   const { policy_digest: pin } = settings;
   const cached = await loadPinnedSource(file, pin, evidence, io.home);

@@ -11,5 +11,3 @@ Run limits with `count: calls` work in a project connected with `decide: cloud`:
 - A limit `across: machine` works in a connected project too. The hook counts it on the machine, also for a call that goes ahead while the control plane can't answer.
 - The server must list the feature `limit.calls`. `apply` refuses to publish such a limit to one that doesn't, and the hook denies a matching call that the server doesn't say it counted.
 - `count: calls` with `across: environment` now compiles. Without a control plane, the hook denies the calls it matches, and `plan` says so.
-
-`wait` still works only without a control plane: `plan` refuses it in a connected project.

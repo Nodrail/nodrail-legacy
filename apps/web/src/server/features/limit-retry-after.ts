@@ -3,5 +3,5 @@ import type { PendingFeature } from "./pending-feature";
 
 export const limitRetryAfter: PendingFeature = {
   name: LIMIT_RETRY_AFTER_FEATURE,
-  served: false,
+  served: true,
 };

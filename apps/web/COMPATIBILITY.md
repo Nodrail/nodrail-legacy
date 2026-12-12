@@ -227,7 +227,7 @@ sessions | dispatches` says what it counts, implied by `per` when left
 This server lists the feature `limit.calls`: it counts `count: calls` across
 a project or an environment, and takes a policy with a limit
 `across: machine`, which the hook counts. It needs no migration beyond
-`SharedLimitsAndSignedAnswers`. It still refuses `wait`.
+`SharedLimitsAndSignedAnswers`.
 
 - The access check reads three more parameters. `calls` is the ids of the
   limits a call matches, comma-separated and empty for none; `subagent` is
@@ -251,6 +251,31 @@ a project or an environment, and takes a policy with a limit
   answers no `calls_counted`, so the hook denies each call the limit matches.
 - **To roll back the server,** publish a policy without such limits first.
   The rows left run out within 10 minutes.
+
+## Waiting for a slot this server counts
+
+This server lists the feature `limit.retry_after`: it takes a policy whose
+run limits across a project or an environment say `wait`. It needs no
+migration and no new parameter. It still refuses `wait` with
+`across: machine`.
+
+- A full limit that counts calls (`run_limit`, `run_limit_warning`) carries
+  `retry_after: { seconds, lease: true }`: when a place frees at the latest,
+  the end of the first lease to run out that gives the call room. Limits that
+  count runs, sessions or dispatches carry none, as their leases are renewed.
+- `run_limit.holder.run` is null when the holder is in another project than
+  the one the host is enrolled for. It used to name that project's run.
+- The hook does the waiting, with one access check every 1 to 2 seconds. No
+  request is held open, and a refused one takes no place.
+- **An older hook with this server** ignores `retry_after`. It refuses a
+  policy of engine level 13, which `wait` needs on a limit only a server can
+  count, and denies every call until it is updated. Update the hooks first.
+- **This hook with an older server:** `apply` and `rules push` refuse to
+  publish a shared `wait` to a server that doesn't list
+  `limit.retry_after`. If the server is rolled back under a published one,
+  the hook still waits, and its refusal says no time.
+- **To roll back the server,** publish a policy without such a `wait` first:
+  the older one refuses to import it.
 
 ## The step query
 

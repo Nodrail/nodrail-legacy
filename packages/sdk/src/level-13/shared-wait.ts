@@ -1,7 +1,13 @@
-import type { PolicyDocument } from "../policies.ts";
+import { countedLocally } from "../coordination-rules.ts";
+import { runLimitsOf, type PolicyDocument } from "../policies.ts";
 
 /**
- * Whether a run limit the control plane counts holds a call for a slot
- * (`wait`). Not read yet: the compiler refuses it.
+ * Whether a run limit only a control plane counts holds a call for a slot
+ * (`wait`): an older engine refuses the policy, which says so. A limit a
+ * hook can count itself had its `wait` from engine level 12 on, and an
+ * older hook in a connected project denies its calls without waiting.
  */
-export const usesSharedWait = (_document: PolicyDocument): boolean => false;
+export const usesSharedWait = (document: PolicyDocument): boolean =>
+  runLimitsOf(document).some(
+    (limit) => limit.wait !== undefined && !countedLocally(limit),
+  );

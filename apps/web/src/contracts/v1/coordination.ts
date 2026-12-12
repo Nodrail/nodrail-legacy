@@ -125,13 +125,22 @@ export const fullRunLimit = z.object({
       run: runKeyText
         .nullable()
         .describe(
-          "Its key when that names a branch or a set run, else its digest; null when it isn't known",
+          "Its key when that names a branch or a set run, else its digest; null when it isn't known, or is in another project than the host's",
         ),
       idle_seconds: z.number().int().nonnegative(),
       expires_in_seconds: z.number().int().nonnegative(),
     })
     .optional()
     .describe("The oldest of what fills it"),
+  retry_after: z
+    .object({
+      seconds: z.number().int().nonnegative(),
+      lease: z.literal(true),
+    })
+    .optional()
+    .describe(
+      "For a limit that counts calls: the seconds until a place frees at the latest, when a lease that nothing renews ends. Sooner if its call finishes",
+    ),
   missing_value: z
     .literal(true)
     .optional()

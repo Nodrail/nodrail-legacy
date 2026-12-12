@@ -33,6 +33,14 @@ const fullLimit = z.object({
     })
     .optional(),
   missing_value: z.boolean().optional(),
+  /** When a place frees at the latest: the end of a lease nothing renews. */
+  retry_after: z
+    .object({
+      seconds: z.number().nonnegative(),
+      calls: z.number().int().positive().optional(),
+      lease: z.boolean().optional(),
+    })
+    .optional(),
 });
 
 export const accessReply = z.object({
@@ -113,11 +121,15 @@ function warningOf(access: AccessReply, here: RunLimitAnswer) {
 }
 
 /** The run limit the control plane found full for the call, and how it says so. */
-function fullRunLimit({ run_limit: full }: AccessReply) {
+function fullRunLimit({ run_limit: full }: AccessReply, waited?: number) {
   if (!full) return null;
   const { id, active, max } = full;
   return {
-    refusal: runLimitReason({ ...full, connected: true }),
+    refusal: runLimitReason({
+      ...full,
+      connected: true,
+      ...(waited === undefined ? {} : { waited_seconds: waited }),
+    }),
     denial: { kind: "run_limit", id, active, max } as HostDenial,
   };
 }
@@ -128,8 +140,12 @@ function fullRunLimit({ run_limit: full }: AccessReply) {
  * Watched, a limit holds nothing back, and a pause, which a person decided,
  * still does.
  */
-function refusalOf(access: AccessReply, watch: boolean, here: RunLimitAnswer) {
-  const full = fullRunLimit(access);
+function refusalOf(
+  access: AccessReply,
+  { watch, waited }: { watch: boolean; waited?: number },
+  here: RunLimitAnswer,
+) {
+  const full = fullRunLimit(access, waited);
   if (full && !watch)
     return { accessRefusal: full.refusal, accessDenial: full.denial };
   if (!access.paused) {
@@ -155,7 +171,15 @@ export function accessResult(
     run,
     watch,
     calls,
-  }: { call: string; run: string | null; watch: boolean; calls: Asked },
+    waited,
+  }: {
+    call: string;
+    run: string | null;
+    watch: boolean;
+    calls: Asked;
+    /** How many seconds the call waited for the limit that refuses it. */
+    waited?: number;
+  },
 ) {
   if (
     access.workspace !== settings.workspace ||
@@ -191,6 +215,6 @@ export function accessResult(
     caller: access.agent,
     ...admission,
     ...warningOf(access, here),
-    ...refusalOf(access, watch, here),
+    ...refusalOf(access, { watch, waited }, here),
   };
 }

@@ -1,7 +1,6 @@
 // What a policy needs of the control plane it is published to: one feature
 // per file, and a server that doesn't list one isn't given the policy. The
-// level 13 ones aren't read from any policy yet, so each is said to be
-// needed here.
+// level 13 ones not read from any policy yet are said to be needed here.
 import { afterEach, expect, test, vi } from "vitest";
 import { CONTROL_PLANE_FEATURES } from "@nodrail/sdk/protocol";
 import { unservedFeature } from "../src/setup/connect-features.ts";
@@ -33,33 +32,47 @@ const PLAIN = `- required_engine_version: 13
   effect: allow
 `;
 
+/** A limit a control plane counts, whose full calls wait. */
+const WAITS = `${PLAIN}- run_limit: Suites
+  id: suites
+  max_active_runs: 1
+  count: calls
+  command: { prefix: pnpm test }
+  wait: 5
+`;
+
 /** What a server from before this one says: today's list, or none at all. */
 const OLDER = [{ features: [...CONTROL_PLANE_FEATURES] }, {}];
 
 test.each([
-  ["evidence.keyed", "verified"],
-  ["limit.retry_after", "wait"],
+  ["evidence.keyed", PLAIN, "verified"],
+  ["limit.retry_after", WAITS, null],
 ] as const)(
   "a policy that needs %s isn't published to a server without it",
-  async (feature, use) => {
+  async (feature, policy, use) => {
     for (const live of OLDER)
       expect(await unservedFeature(PLAIN, async () => live)).toBeNull();
-    uses[use] = true;
-    for (const live of OLDER)
-      expect(await unservedFeature(PLAIN, async () => live)).toContain(
+    if (use) uses[use] = true;
+    const without = OLDER.map((live) => ({
+      features: [...(live.features ?? []), "limit.calls"],
+    }));
+    for (const live of without)
+      expect(await unservedFeature(policy, async () => live)).toContain(
         `it doesn't list ${feature}`,
       );
     expect(
-      await unservedFeature(PLAIN, async () => ({ features: [feature] })),
+      await unservedFeature(policy, async () => ({
+        features: [feature, "limit.calls"],
+      })),
     ).toBeNull();
   },
 );
 
 test("a server that lists some of what a policy needs is refused for the rest", async () => {
-  Object.assign(uses, { verified: true, wait: true });
+  uses.verified = true;
   expect(
-    await unservedFeature(PLAIN, async () => ({
-      features: ["evidence.keyed"],
+    await unservedFeature(WAITS, async () => ({
+      features: ["evidence.keyed", "limit.calls"],
     })),
   ).toContain("it doesn't list limit.retry_after");
 });

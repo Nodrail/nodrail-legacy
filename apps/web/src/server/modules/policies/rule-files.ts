@@ -7,7 +7,7 @@ import { projectPinsCurrent } from "./project-pin-status";
 import { validateProjectBindings } from "./project-bindings";
 import { policyOwner, takeoverHosts } from "./project-owner";
 import { projectAgentTargets } from "@/server/modules/agents/project-agents";
-import { runLimitsOf } from "@nodrail/sdk";
+import { countedByServer, runLimitsOf } from "@nodrail/sdk";
 import { fingerprint } from "@nodrail/sdk/protocol";
 import {
   compilePolicies,
@@ -104,7 +104,7 @@ const WAITING_LIMIT = {
   line: 1,
   column: 1,
   message:
-    "A run limit here waits for a slot (wait): in a project connected with decide: cloud no limit waits yet. Take wait off it, or keep it in a project without a control plane.",
+    "A run limit across this machine (across: machine) waits for a slot (wait): in a project connected with decide: cloud only a limit the control plane counts does. Take wait off it, or count it across the project or the environment.",
 };
 
 /** The compiled file, or every reason it can't be imported. */
@@ -113,9 +113,13 @@ function compileFile(rawText: string) {
   const warnings = result.warnings.map(toIssue);
   if (!result.ok)
     return { warnings, refused: result.issues.map(toIssue), compiled: null };
-  // No hook waits for a slot the server counts, so it never takes a policy
-  // that says one does.
-  if (runLimitsOf(result.document).some(({ wait }) => wait !== undefined))
+  // A connected hook waits only for a slot the server counts, so it never
+  // takes a policy that says another does.
+  if (
+    runLimitsOf(result.document).some(
+      (limit) => limit.wait !== undefined && !countedByServer(limit),
+    )
+  )
     return { warnings, refused: [WAITING_LIMIT], compiled: null };
   return { warnings, refused: [], compiled: result };
 }

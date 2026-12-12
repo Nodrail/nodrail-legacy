@@ -45,6 +45,8 @@ export type RunLimitRefusal = {
     idle_seconds: number;
     expires_in_seconds: number;
   };
+  /** When a place frees at the latest: a lease that nothing renews ends. */
+  retry_after?: { seconds: number; lease: true };
   /** With `missing: deny`: the call has no value for `per`. */
   missing_value?: true;
 };
@@ -101,6 +103,7 @@ type Holder = {
   unit: string;
   run_key: string | null;
   run_ref: string;
+  project_id: string | null;
   idle_seconds: number;
   expires_in_seconds: number;
 };
@@ -147,7 +150,7 @@ async function holders(
         : (["active_dispatches", "call_key"] as const);
     return manager.query(
       `SELECT d.installation_id || ':' || d.${call} AS unit, r.key AS run_key,
-              d.run_ref,
+              d.run_ref, d.project_id,
               ${timing("d", "COALESCE(s.last_seen_at, d.started_at)")}
        FROM nodrail.${table} d
        LEFT JOIN nodrail.active_sessions s
@@ -182,6 +185,7 @@ async function holders(
     `SELECT ${unit} AS unit,
             (array_agg(r.key ORDER BY s.started_at, s.id))[1] AS run_key,
             (array_agg(s.run_ref ORDER BY s.started_at, s.id))[1] AS run_ref,
+            (array_agg(s.project_id ORDER BY s.started_at, s.id))[1] AS project_id,
             min(EXTRACT(EPOCH FROM clock_timestamp() - s.last_seen_at))::float8 AS idle_seconds,
             max(EXTRACT(EPOCH FROM s.lease_expires_at - clock_timestamp()))::float8 AS expires_in_seconds
      FROM nodrail.active_sessions s
@@ -217,6 +221,37 @@ async function queue(context: RuntimeContext, limit: RunLimit, value: string) {
 }
 
 /**
+ * How a holder's run is named to the host: not at all when it is another
+ * project's, whose runs a host enrolled for one project can't see.
+ */
+const namedTo = (context: RuntimeContext, holder: Holder) =>
+  context.enrollmentProjectId &&
+  holder.project_id !== context.enrollmentProjectId
+    ? null
+    : shownRun(holder.run_key, holder.run_ref);
+
+/**
+ * When a place frees at the latest, for a limit that counts calls: a call's
+ * lease is never renewed, so as many of `ahead` as must end for this call to
+ * have room have ended by then. No estimate from how long calls take: an
+ * ended call leaves no record here. Other leases are renewed while their
+ * session works, so nothing is said of them.
+ */
+function retryAfter(limit: RunLimit, ahead: readonly Holder[]) {
+  if (!countsCalls(limit)) return {};
+  const ends = ahead.map((each) => each.expires_in_seconds);
+  const enough = ends.sort((a, b) => a - b)[ahead.length - limit.max];
+  return enough === undefined
+    ? {}
+    : {
+        retry_after: {
+          seconds: Math.max(0, Math.floor(enough)),
+          lease: true as const,
+        },
+      };
+}
+
+/**
  * Null when the call has room under the limit, else the limit full, with
  * the oldest of what fills it. A holder among the first `max` keeps its
  * place without queueing; a new one queues first.
@@ -246,7 +281,7 @@ async function standing(
     ...(oldest
       ? {
           holder: {
-            run: shownRun(oldest.run_key, oldest.run_ref),
+            run: namedTo(context, oldest),
             idle_seconds: Math.max(0, Math.round(oldest.idle_seconds)),
             expires_in_seconds: Math.max(
               0,
@@ -255,6 +290,7 @@ async function standing(
           },
         }
       : {}),
+    ...retryAfter(limit, found.ahead),
   };
 }
 

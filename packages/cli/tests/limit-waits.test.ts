@@ -174,6 +174,16 @@ test("every wait that got in is said so", async () => {
   expect(out).toContain("400 ms");
 });
 
+test("a wait the control plane stopped answering is said to have got nothing", async () => {
+  const p = folder();
+  p.waits(waited("admitted", 0.4), waited("unanswered", 2));
+  const { out } = await p.run("runs", "audit");
+  expect(out).not.toContain("every call that waited got a slot");
+  expect(out).toContain(
+    "heavy: 1 of 2 waits ended without an answer from the control plane.",
+  );
+});
+
 test("with no waits, neither says anything of them", async () => {
   const p = folder();
   expect((await p.run("runs", "audit")).out).not.toContain("waited");

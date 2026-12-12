@@ -41,10 +41,21 @@ const REWRITE_MS = 1_000;
 
 /** A request the control plane didn't answer: it was unreachable or failed. */
 export class Unanswered extends Error {
-  constructor(why: string) {
+  /** It ran out of time, or the server was busy with the same limit. */
+  readonly because?: "timeout" | "busy";
+  constructor(why: string, because?: "timeout" | "busy") {
     super(`the control plane didn't answer (${why})`);
     this.name = "Unanswered";
+    this.because = because;
   }
+}
+
+/** Whether a server error says another change was in the way: it is up. */
+async function saysBusy(response: Response) {
+  const body = (await response.json().catch(() => null)) as {
+    error?: { code?: unknown };
+  } | null;
+  return body?.error?.code === "BUSY";
 }
 
 const stored = z.object({
@@ -281,9 +292,15 @@ export async function ask(
     const why = unansweredBy(error);
     if (!why) throw error;
     if (why === "connection" || timeoutOpens) reach?.unanswered();
-    throw new Unanswered(why === "timeout" ? "it timed out" : "no connection");
+    throw why === "timeout"
+      ? new Unanswered("it timed out", why)
+      : new Unanswered("no connection");
   }
-  if (response.status >= 500) throw new Unanswered(`HTTP ${response.status}`);
+  if (response.status >= 500)
+    throw new Unanswered(
+      `HTTP ${response.status}`,
+      (await saysBusy(response)) ? "busy" : undefined,
+    );
   reach?.answered();
   return response;
 }
