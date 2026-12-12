@@ -3,6 +3,7 @@ import {
   forgetToken,
   looksLikeSession,
   looksLikeToken,
+  recordExpiry,
   resolveToken,
   saveToken,
 } from "../config.ts";
@@ -40,6 +41,7 @@ export async function login(command: Command) {
     token,
     scripted ? me?.workspace.slug : undefined,
   );
+  if (me) await recordExpiry(io.home, token, me.token.expires_at);
   if (previous && looksLikeSession(previous))
     await new NodrailApi({ token: previous, url, fetch: io.fetch }).logout();
   command.print(me ?? { origin: url }, () =>
@@ -74,6 +76,15 @@ export async function showWhoami(command: Command) {
   noArgs(command);
   const me = await (await command.api()).me();
   command.print(me, () => whoami(me, command.url));
+  const { token } = await command.login();
+  try {
+    if (token) await recordExpiry(command.io.home, token, me.token.expires_at);
+  } catch (error) {
+    // The answer above stands; only status can't show the expiry offline.
+    command.io.err(
+      `Note: couldn't save when this token expires: ${(error as Error).message}`,
+    );
+  }
   for (const warning of tokenWarnings(me)) command.io.err(warning);
 }
 

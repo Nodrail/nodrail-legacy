@@ -81,9 +81,11 @@ The runner observes `exit_code`, `started_at`, `finished_at` and `definition` (t
 - Only the check runner's own events count for a check's evidence.
 - A `subject: none` check still runs in a copy of the work. Its result outlives the run, so the project files its command and setup name as arguments are on the protect list, and `plan` refuses an argument that is a link or a folder. A script named only inside a shell string (`sh -c "./x.sh"`) isn't found: name it as its own argument. Its key value is the run's, read where the key is declared (the hook's pin, a variable, the branch), never an argument from the agent.
 
+- `nodrail policy lock` lists a `subject: none` check that is new, runs something else or is gone under **Checks** in the permission changes, with its command: it runs as you, to look at something outside the work, and the policy judges only the call that starts it. It is compared with the last committed lock (outside git, the lock on disk), which records these checks in a comment line, `# checks:`, that other versions of nodrail skip. It is `# checks: {}` when there are none. A lock without that line, written by an older nodrail or with the line taken out, gives nothing to compare with: `policy lock` says so, and adds the line. It says the same when the line can't be read or there are several, and shows each check as added. In git it also names the checks that match the committed lock when that lock wasn't made from the `nodrail.yaml` committed with it: someone may have edited the line.
+
 ## Commands
 
-- `nodrail mcp --allow-checks`: expose `nodrail_run_check` to an MCP client.
+- `nodrail mcp --allow-checks`: expose `nodrail_run_check` to an MCP client. `apply` doesn't set it up: you do, once. When a gate waits for a declared check, `nodrail plan` prints the command for the host, such as `claude mcp add checks -- npx -y @nodrail/cli mcp --allow-checks`.
 - `nodrail evidence show <name>`: the latest results and whether each gate is met.
 
 ## See also

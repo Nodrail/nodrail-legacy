@@ -2,13 +2,16 @@
 // and MCP servers, read as the project's own would be. What a plugin brings
 // that an Agent or a connection has no place for, such as its hooks and
 // commands, is named, never dropped quietly.
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { FoundSkill } from "./found.ts";
 import type { Runtime } from "../setup/state.ts";
 import { CliError } from "../io.ts";
 import { jsonServers, type FoundAgent, type FoundServer } from "./hosts.ts";
 import {
   realRoot,
   walk,
+  within,
   type Roots,
   type Skipped,
   type SourceFile,
@@ -19,11 +22,11 @@ export type PluginDiscovery = {
   readonly found: {
     agents: FoundAgent[];
     servers: FoundServer[];
+    skills: FoundSkill[];
     unreadable: string[];
     notes: string[];
     pluginLosses: string[];
   };
-  readonly roots: Roots;
   readonly skip: (skipped: Skipped) => void;
   kind(full: string, roots?: Roots): "file" | "folder" | null;
   source(full: string, roots: Roots): SourceFile;
@@ -55,6 +58,71 @@ const PLUGIN_META = new Set([
 ]);
 
 type Manifest = Record<string, unknown>;
+
+/** Where each part is when the manifest doesn't say. */
+const PLACES = [
+  "agents",
+  "skills",
+  "commands",
+  "hooks/hooks.json",
+  ".mcp.json",
+] as const;
+/** The fields that are only said, never a path. */
+const SAID = new Set([
+  "$schema",
+  "name",
+  "version",
+  "description",
+  "author",
+  "homepage",
+  "repository",
+  "license",
+  "keywords",
+]);
+/** The fields that, written out in the manifest, hold commands, not paths. */
+const INLINE = new Set(["hooks", "mcpServers", "lspServers"]);
+
+/**
+ * Every path a manifest can hold, whichever part it is for and also for one
+ * nodrail doesn't know: a string, a list of them, one `source` each
+ * (`commands`), or a group of parts (`experimental`).
+ */
+function manifestPaths(manifest: Manifest): string[] {
+  const strings = (value: unknown): string[] =>
+    typeof value === "string"
+      ? [value]
+      : Array.isArray(value)
+        ? value.filter((each): each is string => typeof each === "string")
+        : [];
+  return Object.entries(manifest).flatMap(([key, value]) => {
+    if (SAID.has(key)) return [];
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+      return strings(value);
+    if (INLINE.has(key)) return [];
+    return Object.values(value).flatMap((each: unknown) =>
+      typeof each === "object" && each !== null && !Array.isArray(each)
+        ? strings((each as { source?: unknown }).source)
+        : strings(each),
+    );
+  });
+}
+
+/**
+ * The paths that lead out of the plugin's folder, as written or by a link:
+ * a manifest could name any file the person can read.
+ */
+function pathsOutside(folder: string, manifest: Manifest) {
+  const real = realRoot(folder);
+  return [...new Set([...manifestPaths(manifest), ...PLACES])].filter(
+    (path) => {
+      const full = resolve(folder, path);
+      return (
+        !within(full, [resolve(folder)]) ||
+        (existsSync(full) && !within(realpathSync(full), [real]))
+      );
+    },
+  );
+}
 
 /** One plugin being read: its folder, manifest, and what isn't carried. */
 type Plugin = {
@@ -102,6 +170,27 @@ function readAgents(d: PluginDiscovery, plugin: Plugin) {
   }
 }
 
+/**
+ * Its skills, wherever the manifest puts them, marked as the plugin's. One
+ * that names the plugin's own folder is said: no copy of it can.
+ */
+function readSkills(d: PluginDiscovery, plugin: Plugin) {
+  const before = d.found.skills.length;
+  for (const skills of partPaths(plugin, "skills"))
+    if (d.kind(skills, plugin.roots) === "folder")
+      d.skillsIn(skills, plugin.roots);
+  for (const skill of d.found.skills.slice(before)) {
+    skill.plugin = true;
+    const naming = skill.files.filter(({ content }) =>
+      content.includes("CLAUDE_PLUGIN_ROOT"),
+    );
+    if (naming.length > 0)
+      plugin.losses.push(
+        `${plugin.at}: skill ${skill.name} names ${PLUGIN_ROOT} in ${naming.map(({ path }) => path).join(", ")}, which only an installed plugin has: change it to a path in the project`,
+      );
+  }
+}
+
 /** What it brings that nothing in nodrail.yaml carries, each named. */
 function notCarried(d: PluginDiscovery, plugin: Plugin) {
   const { at, losses, manifest, roots } = plugin;
@@ -118,7 +207,7 @@ function notCarried(d: PluginDiscovery, plugin: Plugin) {
   const hooks = join(plugin.folder, "hooks", "hooks.json");
   if (manifest.hooks !== undefined || d.kind(hooks, roots) === "file")
     losses.push(
-      `${at}: its hooks aren't carried. While the plugin stays installed they keep running beside Nodrail's hook, which still judges every call; put what they check in rules or checks to have Nodrail enforce it`,
+      `${at}: its hooks aren't carried. While the plugin stays installed they keep running beside Nodrail's hook, which judges agents' tool calls, not what another hook runs; put what they check in rules or checks to have Nodrail enforce it`,
     );
 }
 
@@ -189,9 +278,13 @@ function renameTools(agents: FoundAgent[], name: string) {
 
 /** Reads the plugin at `folder`, as `given` on the command line. */
 export function readPlugin(d: PluginDiscovery, folder: string, given: string) {
-  const roots: Roots = [...d.roots, realRoot(folder)];
+  // Nothing beside the plugin, the project's other files included: a link in
+  // it could lead to any of them, such as .env.
+  const roots: Roots = Object.assign([realRoot(folder)], {
+    only: "the plugin's folder",
+  });
   const path = join(folder, ".claude-plugin", "plugin.json");
-  if (d.kind(path, roots) !== "file")
+  if (d.kind(path, roots) !== "file" || !within(realpathSync(path), roots))
     throw new CliError(
       `${given}: not a Claude Code plugin (no .claude-plugin/plugin.json there).`,
     );
@@ -206,10 +299,19 @@ export function readPlugin(d: PluginDiscovery, folder: string, given: string) {
     at: `plugin ${name}`,
     losses: [],
   };
+  const outside = pathsOutside(folder, manifest);
+  if (outside.length > 0) {
+    d.found.unreadable.push(
+      ...outside.map(
+        (path) =>
+          `${plugin.at} names ${path}, which is outside the plugin's folder (or a link out of it): nothing of the plugin is read. Put it in the plugin, or point import at it yourself`,
+      ),
+    );
+    return;
+  }
   const before = d.found.agents.length;
   readAgents(d, plugin);
-  for (const skills of partPaths(plugin, "skills"))
-    if (d.kind(skills, roots) === "folder") d.skillsIn(skills, roots);
+  readSkills(d, plugin);
   notCarried(d, plugin);
   readServers(d, plugin);
   renameTools(d.found.agents.slice(before), name);

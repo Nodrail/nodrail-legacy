@@ -1,6 +1,7 @@
 # Written by `nodrail add` and `nodrail policy lock`. Commit it with
 # nodrail.yaml. `nodrail policy export --frozen` checks every file below
 # against it and refuses to export anything that differs.
+# checks: {}
 lock: 2
 engine: 5
 manifest:

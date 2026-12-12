@@ -4,13 +4,18 @@ import { ApiError, DEFAULT_URL } from "../api.ts";
 import { looksLikeSession, normalizeUrl, resolveToken } from "../config.ts";
 import { commandFor, type Command, type Values } from "../context.ts";
 import { CliError, UsageError } from "../io.ts";
-import { LOCK_FILE, lockText, MANIFEST_FILE } from "../project/lockfile.ts";
+import {
+  LOCK_FILE,
+  lockText,
+  MANIFEST_FILE,
+  sameLock,
+} from "../project/lockfile.ts";
 import {
   checkIntegrity,
   planProject,
   readProject,
 } from "../project/project.ts";
-import { reviewText } from "../project/review.ts";
+import { checksIn, reviewText } from "../project/review.ts";
 import { writeInProgress, writeProject } from "../project/store.ts";
 import { login, requireArg } from "./auth.ts";
 import { plan } from "./setup.ts";
@@ -72,13 +77,14 @@ function reviewedConnectionProject(root: string) {
     );
   const current = planProject({ root, manifest, previous: lock });
   checkIntegrity(lock, current.lock);
-  if (!lock || lockText(current.lock) !== lockText(lock))
+  if (!lock || !sameLock(current.lock, lock))
     throw new CliError(
       [
         reviewText(
           {
             text: lock?.baseline ?? "",
             source: lock ? LOCK_FILE : "an empty policy",
+            ...(lock ? checksIn(lock, LOCK_FILE) : {}),
           },
           current,
         ),

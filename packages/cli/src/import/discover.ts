@@ -1,5 +1,13 @@
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { HOST_NAMES, type Runtime } from "../setup/state.ts";
 import { CliError } from "../io.ts";
 import {
@@ -27,6 +35,7 @@ import {
 } from "./sources.ts";
 import type { Found, ImportSources } from "./found.ts";
 import { readPlugin } from "./plugin.ts";
+import { isSkillFile } from "./skill-runs.ts";
 import {
   AGENT_SUFFIX,
   agentHost,
@@ -252,7 +261,11 @@ class Discovery {
   skill(folder: string, roots: Roots = this.roots) {
     if (!this.once(folder)) return;
     const losses: string[] = [];
-    const files = walk(folder, roots, this.skillSkip).flatMap((path) => {
+    const git: string[] = [];
+    const walked = walk(folder, roots, this.skillSkip, (path) =>
+      git.push(path),
+    );
+    const files = walked.flatMap((path) => {
       const full = join(folder, path);
       const source = skipping(
         () => this.source(full, roots),
@@ -294,6 +307,7 @@ class Discovery {
       real: this.realIn(folder),
       files,
       losses,
+      git,
     });
   }
 
@@ -317,11 +331,14 @@ class Discovery {
 
   /** A skill folder itself, or a folder of skill folders. */
   skillsIn(folder: string, roots: Roots = this.roots) {
-    if (this.kind(join(folder, "SKILL.md"), roots) === "file")
+    const own = readdirSync(folder).filter(isSkillFile);
+    if (own.some((file) => this.kind(join(folder, file), roots) === "file"))
       return this.skill(folder, roots);
-    for (const file of walk(folder, roots, this.skillSkip))
-      if (/^[^/]+\/SKILL\.md$/.test(file))
-        this.skill(join(folder, file.split("/")[0]!), roots);
+    for (const file of walk(folder, roots, this.skillSkip)) {
+      const [name = "", inside = "", ...deeper] = file.split("/");
+      if (isSkillFile(inside) && deeper.length === 0)
+        this.skill(join(folder, name), roots);
+    }
   }
 
   servers(file: SourceFile, as: Runtime) {
@@ -418,8 +435,8 @@ class Discovery {
     const pointed = pointedFiles(path, this.input.root, this.roots, this.skip);
     const folders = new Set(
       pointed.files
-        .filter((file) => /(^|[/\\])SKILL\.md$/.test(file))
-        .map((file) => file.replace(/[/\\]SKILL\.md$/, "")),
+        .filter((file) => isSkillFile(basename(file)))
+        .map((file) => dirname(file)),
     );
     if (folders.size === 0)
       throw new CliError(
@@ -446,10 +463,11 @@ export function discover(input: ImportSources): Found {
   const discovery = new Discovery(input);
   for (const host of ORDER) discovery.project(host);
   if (input.user) discovery.user();
+  // A plugin first: what it brings is the plugin's, also when pointed at.
+  for (const path of input.plugins ?? []) discovery.plugin(path);
   for (const path of input.agents) discovery.pointedAgents(path);
   for (const path of input.skills) discovery.pointedSkills(path);
   for (const path of input.mcp) discovery.pointedServers(path);
-  for (const path of input.plugins ?? []) discovery.plugin(path);
   const { found } = discovery;
   found.hosts.sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
   return found;

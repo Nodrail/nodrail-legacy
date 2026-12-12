@@ -5,6 +5,7 @@ import {
   withEnrollmentLock,
   type EnrollmentRecord,
 } from "../setup/applied-enrollment.ts";
+import { hasOriginals, keepOriginals } from "../setup/originals.ts";
 import { HOST_NAMES } from "../setup/state.ts";
 import { relative, resolve } from "node:path";
 import type { Command } from "../context.ts";
@@ -114,8 +115,19 @@ export async function destroy(command: Command) {
       rememberEnrollment(place, legacy);
       return Promise.resolve();
     });
-  if (reviewed.hosts.length > 0) destroySetup(place, reviewed, again);
+  takeOut(place, reviewed, again);
   await finishDestroy(command, place, reviewed, bindings);
+}
+
+/** The reviewed changes; with none, what a destroy that stopped left kept. */
+function takeOut(
+  place: Parameters<typeof destroySetup>[0],
+  reviewed: DestroyPlan,
+  again: string,
+) {
+  if (reviewed.hosts.length > 0) destroySetup(place, reviewed, again);
+  else if (hasOriginals(place))
+    holdProject(place, () => keepOriginals(place, []));
 }
 
 async function finishDestroy(

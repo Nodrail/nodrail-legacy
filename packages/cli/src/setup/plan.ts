@@ -42,6 +42,7 @@ import { managedChecks } from "./managed.ts";
 import { pinChecks } from "./connection-pins.ts";
 import { goneDataNotes, telemetryNote } from "./connections.ts";
 import { planProblems } from "./mediated.ts";
+import { keeping } from "./originals.ts";
 import { connectNotes } from "./connect.ts";
 import { setupFiles } from "./project-files.ts";
 import {
@@ -200,11 +201,12 @@ export function planSetup(input: SetupInput): SetupPlan {
   const reviewed = reviewFiles(root, owner, files, settings);
   const sources = agentSources(root, setup, base.state, input.strict === true);
   const losses = hostLosses(runtime, setup, policy.text ?? "");
+  const parts = [sources, host, level5, losses, keeping(input, host)];
   return {
     ...base,
     sources: sources.sources,
     steps: sourceSteps(reviewed.steps, sources.sources, runtime),
-    problems: planProblems([sources, host, level5, losses], setup, policy),
+    problems: planProblems(parts, setup, policy),
     notes: [
       ...sources.notes,
       ...notesFor(input, { setup, files }, host.skipped),

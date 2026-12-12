@@ -125,6 +125,9 @@ const POWERFUL = [
   "workspace:settings",
 ];
 
+const REPLACE_TOKEN =
+  "Create one that does under your account → API tokens, and revoke this one.";
+
 /**
  * What a person should know about the token they hold: one that never
  * expires, and one that can change the workspace, which an agent must
@@ -133,15 +136,32 @@ const POWERFUL = [
 export function tokenWarnings(me: Me): string[] {
   const warnings: string[] = [];
   if (me.token.expires_at === null)
-    warnings.push(
-      "Warning: this token never expires. Create one that does under your account → API tokens, and revoke this one.",
-    );
+    warnings.push(`Warning: this token never expires. ${REPLACE_TOKEN}`);
   const powerful = me.token.scopes.filter((scope) => POWERFUL.includes(scope));
   if (powerful.length > 0)
     warnings.push(
       `Warning: this token can ${powerful.join(", ")}. Never give it to an agent Nodrail governs; for CI, pass a token with only read as NODRAIL_TOKEN from a secret.`,
     );
   return warnings;
+}
+
+/** The saved login's expiry, as `nodrail status` knows it offline. */
+export type LoginExpiry = {
+  url: string;
+  /** `unknown`: no login or whoami recorded it here. */
+  expiry: "known" | "never" | "unknown";
+  expires_at: string | null;
+};
+
+export function loginLine({ url, expiry, expires_at: at }: LoginExpiry) {
+  const token = `your token for ${url}`;
+  if (expiry === "never")
+    return `Login: ${token} never expires. ${REPLACE_TOKEN}`;
+  if (at === null)
+    return `Login: when ${token} expires isn't recorded here; run \`nodrail whoami --url ${url}\` to see it.`;
+  return Date.parse(at) > Date.now()
+    ? `Login: ${token} expires ${at}.`
+    : `Login: ${token} expired ${at}: run \`nodrail login --url ${url}\`.`;
 }
 
 export function whoami(me: Me, url: string) {

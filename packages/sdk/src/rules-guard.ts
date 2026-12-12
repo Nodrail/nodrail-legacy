@@ -16,8 +16,8 @@ import { dataGlob, dataGlobReaches } from "./data-globs.ts";
 import { COPILOT_PLACES, SETUP_PLACES } from "./project-team.ts";
 import type { ActionDescriptor } from "./protocol.ts";
 import { classifyCommand, plainWords, shellWords } from "./commands.ts";
-import { globSegment } from "./secrets.ts";
-import { GLOB, wildcardParts } from "./shell-globs.ts";
+import { guardedState, homeWord, unplacedState } from "./home-state.ts";
+import { GLOB, segmentMatches, wildcardParts } from "./shell-globs.ts";
 import { gitConfigWrite } from "./git-config-write.ts";
 import { shellDirectories } from "./shell-directories.ts";
 import { shellPath } from "./shell-path.ts";
@@ -159,17 +159,6 @@ export function setupGuard(list: string): SetupGuard {
     roots: guardedState(homedir()),
   };
 }
-
-/**
- * What the hook keeps at home that decides calls, out of every command's
- * reach, by any wildcard too: what it knows of the control plane being
- * reachable (hook-unreachable.ts), and this machine's run limit leases
- * (lease-stores.ts), which a forged file would empty.
- */
-const guardedState = (home: string) => [
-  canonicalPath(join(home, ".nodrail", "reach")),
-  canonicalPath(join(home, ".nodrail", "leases")),
-];
 
 /** The installed hook's own files remain protected even without the list. */
 export function connectedSetup(file: string, home = homedir()): SetupGuard {
@@ -354,19 +343,10 @@ const NODRAIL_PROGRAMS = new Set([
 
 /** Every word a line names: read leniently, and as the shell joins quotes. */
 function namedWords(command: string) {
-  const joined = (shellWords(command) ?? []).flatMap((word) => [
-    word,
-    ...word.split("="),
-    ...word.split(/[=:]/),
-  ]);
+  const joined = (shellWords(command) ?? [])
+    .flatMap((word) => [word, ...word.split("="), ...word.split(/[=:]/)])
+    .map(homeWord);
   return [...new Set([...words(command), ...joined])].filter(Boolean);
-}
-
-/** Whether a segment as written could name `name`; a wildcard skips dotfiles. */
-function segmentMatches(segment: string, name: string) {
-  if (!GLOB.test(segment)) return segment.toLowerCase() === name.toLowerCase();
-  if (name.startsWith(".") && !segment.startsWith(".")) return false;
-  return globSegment(segment)(name);
 }
 
 /** At most this many paths a wildcard is expanded to; more could be anything. */
@@ -486,6 +466,8 @@ export function touchedSetup(
       /@nodrail\/(?:cli|sdk|policy-engine)/.test(word),
   );
   if (program !== undefined) return program;
+  const unplaced = unplacedState(command);
+  if (unplaced !== undefined) return unplaced;
   for (const folder of where.folders) {
     const found = setupWordFrom(command, folder, guard, { words, roots });
     if (found !== null) return found;

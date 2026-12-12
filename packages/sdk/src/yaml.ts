@@ -17,7 +17,9 @@ export {
   usesVerifiedHistory,
 } from "./level-13/index.ts";
 export {
+  checkChanges,
   permissionChanges,
+  type DeclaredCheck,
   type PermissionChange,
   type PermissionImpact,
 } from "./permission-changes.ts";
