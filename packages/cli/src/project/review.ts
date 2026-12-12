@@ -92,7 +92,7 @@ export const checksIn = (
     : {
         noChecks: unreadChecks
           ? `${where} has a \`# checks:\` line that can't be read, or more than one`
-          : `${where} records none with subject: none (an older nodrail never does)`,
+          : `${where} has no \`# checks:\` line (an older nodrail writes none)`,
       };
 
 /** Says a lock wasn't made from the nodrail.yaml it was committed with. */

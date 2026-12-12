@@ -433,6 +433,11 @@ describe("nodrail import --plugin", () => {
         "commands run when it loads (uname -a)",
       ],
       [
+        "a command block with nothing in it",
+        skill("", "```!\n```\n"),
+        "commands run when it loads",
+      ],
+      [
         "two command blocks, the last not closed",
         skill("", "```!\nuname -a\n```!\nid"),
         "commands run when it loads (uname -a, id)",

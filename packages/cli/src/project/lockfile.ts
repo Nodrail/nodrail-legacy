@@ -135,8 +135,8 @@ const lockShape = z
 export type Lock = z.infer<typeof lockShape> & {
   /**
    * The checks with `subject: none` as last locked, whole, for the next
-   * permission review: they run as the person, outside the work. Absent
-   * when there are none, or an older nodrail wrote the lock.
+   * permission review: they run as the person, outside the work. Empty
+   * when there are none; absent when an older nodrail wrote the lock.
    */
   checks?: Record<string, CheckConfig>;
   /** Its checks line can't be read, or there are several: `checks` is absent. */
@@ -179,13 +179,14 @@ function checksIn(text: string): Pick<Lock, "checks" | "unreadChecks"> {
   }
 }
 
-/** The checks a lock records: those about nothing in the work. */
-function checksFor(checks: Record<string, CheckConfig>): Pick<Lock, "checks"> {
-  const outside = Object.entries(checks).filter(
-    ([, check]) => check.subject === "none",
+/**
+ * The checks a lock records: those about nothing in the work. None is said
+ * too (`{}`), so a line taken out isn't read as a project that had none.
+ */
+const checksFor = (checks: Record<string, CheckConfig>) =>
+  Object.fromEntries(
+    Object.entries(checks).filter(([, check]) => check.subject === "none"),
   );
-  return outside.length > 0 ? { checks: Object.fromEntries(outside) } : {};
-}
 
 /**
  * The engine level a lock asks for, so a nodrail that can't read its policy
@@ -279,7 +280,7 @@ export function lockFor(input: {
     order: resolution.sources.map((source) => source.name),
     effective: effective === null ? null : { sha256: sha256(effective) },
     baseline: effective ?? input.previous?.baseline ?? "",
-    ...checksFor(input.checks ?? {}),
+    checks: checksFor(input.checks ?? {}),
   };
   // Contracts and the workspace go before the baseline, which is long.
   const { baseline, ...rest } = lock;

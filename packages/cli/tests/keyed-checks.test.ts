@@ -76,10 +76,14 @@ const POLICY = `- required_engine_version: 10
     - { evidence: signoff, authority: runtime-observed, subject: key.issue }
 `;
 
-async function lockedOn(branch: string, manifest = MANIFEST()) {
+async function lockedOn(
+  branch: string,
+  manifest = MANIFEST(),
+  policy = POLICY,
+) {
   const project = projectFolder({
     "nodrail.yaml": manifest,
-    "policy.yaml": POLICY,
+    "policy.yaml": policy,
   });
   onTestFinished(() => {
     rmSync(project.cwd, { recursive: true, force: true });
@@ -339,7 +343,7 @@ test("a lock that records no checks says there is nothing to compare them with",
   const { code, out } = await project.run("policy", "lock");
   expect(code).toBe(0);
   expect(out).toContain(
-    "Checks: nothing to compare with: the last committed nodrail.lock.yaml records none with subject: none (an older nodrail never does). Each is shown as added.",
+    "Checks: nothing to compare with: the last committed nodrail.lock.yaml has no `# checks:` line (an older nodrail writes none). Each is shown as added.",
   );
   expect(out).toMatch(/granted\s+check approval/);
 });
@@ -362,7 +366,7 @@ test("it says so too when the check went from nodrail.yaml with the line", async
   const { code, out, err } = await project.run("policy", "lock");
   expect(code, err).toBe(0);
   expect(out).toContain(
-    "Checks: nothing to compare with: the last committed nodrail.lock.yaml records none with subject: none (an older nodrail never does).",
+    "Checks: nothing to compare with: the last committed nodrail.lock.yaml has no `# checks:` line (an older nodrail writes none).",
   );
   expect(out).not.toContain("shown as added");
 });
@@ -415,6 +419,27 @@ test("a stale lock whose line was made to match the changed check is said", asyn
   committed(project.cwd);
   project.write("nodrail.yaml", `${project.read("nodrail.yaml")}# a note\n`);
   expect((await project.run("policy", "lock")).out).not.toContain(said);
+});
+
+test("with no subject: none check, the lock's line is empty, and is compared with", async () => {
+  const { project, lock } = await lockedOn(
+    "ENG-9",
+    MANIFEST().slice(0, MANIFEST().indexOf("keys:")),
+    "- rule: Push\n  command: { prefix: git push }\n  effect: allow\n",
+  );
+  expect(lock.code, lock.err).toBe(0);
+  expect(project.read("nodrail.lock.yaml")).toMatch(/^# checks: \{\}$/m);
+  project.write("nodrail.yaml", `${project.read("nodrail.yaml")}# a note\n`);
+  const noted = await project.run("policy", "lock");
+  expect(noted.out).toContain("Updated nodrail.lock.yaml");
+  expect(noted.out).not.toContain("Checks:");
+  // One added after it is a change from none, not one nothing is known of.
+  project.write("nodrail.yaml", MANIFEST());
+  project.write("policy.yaml", POLICY);
+  const added = await project.run("policy", "lock");
+  expect(added.code, added.err).toBe(0);
+  expect(added.out).toMatch(/granted\s+check approval/);
+  expect(added.out).not.toContain("nothing to compare with");
 });
 
 test("the lock records the checks in a line other versions skip, and only then", async () => {

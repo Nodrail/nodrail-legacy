@@ -88,7 +88,9 @@ function runsIn(text: string): string[] {
     // A quoted block's `>` isn't part of its command.
     ([, command]) => command!.replace(/^[ \t]*>/gm, ""),
   );
-  if (commands.length > 0)
-    runs.push(`commands run when it loads (${shown(commands)})`);
+  if (commands.length > 0) {
+    const said = shown(commands.filter((command) => command.trim() !== ""));
+    runs.push(`commands run when it loads${said ? ` (${said})` : ""}`);
+  }
   return runs;
 }
