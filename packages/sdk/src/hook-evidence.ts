@@ -11,6 +11,7 @@ import {
   type RemoteAsk,
   type RemoteConfig,
 } from "./evidence-remote.ts";
+import { DEFAULT_CONTROL_PLANE_URL } from "./connect-schema.ts";
 import { currentKeys } from "./hook-keys.ts";
 import { sharedKeys, sourceKind, type KeyValues } from "./keys.ts";
 import { ledgerDirectory, runKey, type Environment } from "./ledger.ts";
@@ -43,6 +44,8 @@ const submitTo = (
   document: PolicyDocument,
   config: RemoteConfig | null,
 ): SubmitTo => ({
+  url:
+    config && config.url !== DEFAULT_CONTROL_PLANE_URL ? config.url : undefined,
   workspaceId: config?.workspaceId,
   environment: config?.environment,
   branchKeys: new Set(

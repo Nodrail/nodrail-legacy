@@ -51,8 +51,12 @@ export type EvidenceReader = {
   submitTo?: SubmitTo;
 };
 
-/** The workspace's id and the environment, and the keys a branch gives. */
+/**
+ * The workspace's id and the environment, the control plane's address when it
+ * isn't the one a job sends to by default, and the keys a branch gives.
+ */
 export type SubmitTo = {
+  url?: string;
   workspaceId?: string;
   environment?: string;
   branchKeys?: ReadonlySet<string>;
@@ -268,7 +272,7 @@ const NO_ANSWER = new Set(["offline", "error", "unauthorized"]);
  * a branch, on that branch, the only one that may speak for the value.
  */
 function submitRemedy(need: EvidenceNeed, subject: Subject, to: SubmitTo) {
-  const { workspaceId, environment, branchKeys } = to;
+  const { url, workspaceId, environment, branchKeys } = to;
   const about = subject.kind === "key" ? ` --for ${subject.value}` : "";
   const on =
     subject.kind !== "key"
@@ -280,7 +284,7 @@ function submitRemedy(need: EvidenceNeed, subject: Subject, to: SubmitTo) {
       ? []
       : ["the environment is the one the policy is published to"]),
   ].join("; ");
-  return `a person starts the verifier's workflow ${on}, which runs: nodrail evidence submit ${need.evidence}${about} --result <file> --workspace ${workspaceId ?? "<id>"} -e ${environment ?? "<environment>"}${find ? ` (${find})` : ""}`;
+  return `a person starts the verifier's workflow ${on}, which runs: nodrail evidence submit ${need.evidence}${about} --result <file> --workspace ${workspaceId ?? "<id>"} -e ${environment ?? "<environment>"}${url ? ` --url ${url}` : ""}${find ? ` (${find})` : ""}`;
 }
 
 /** What to do about an externally-verified requirement, by Cloud's answer. */

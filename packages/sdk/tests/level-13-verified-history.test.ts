@@ -200,6 +200,7 @@ async function pushing(
     ledger = folder(),
     history = AGE,
     from,
+    url = "https://app.nodrail.com",
     place = { workspaceId: WORKSPACE, environment: "development" },
     document = documentOf({ history, from }),
   }: {
@@ -208,6 +209,7 @@ async function pushing(
     ledger?: string;
     history?: string;
     from?: string;
+    url?: string;
     place?: { workspaceId?: string; environment?: string };
     document?: ReturnType<typeof documentOf>;
   } = {},
@@ -230,7 +232,7 @@ async function pushing(
         ...(issue ? { ISSUE: issue } : {}),
       },
       config: {
-        url: "https://nodrail.example",
+        url,
         token: "t",
         workspaceRevision: "rev-1",
         ...place,
@@ -370,6 +372,12 @@ describe("asking the control plane", () => {
     expect(said).toContain(
       `a person starts the verifier's workflow on the branch of issue ENG-1, which runs: ${COMMAND}`,
     );
+  });
+
+  test("a control plane of one's own is named, so the job doesn't send to Cloud", async () => {
+    const { said } = await pushing(none, { url: "https://nodrail.example" });
+    expect(said).toContain(`${COMMAND} --url https://nodrail.example`);
+    expect((await pushing(none)).said).not.toContain("--url");
   });
 
   test("without the workspace's id here, it says where the id is", async () => {
