@@ -149,8 +149,8 @@ function write(file: string, value: Stored, readAt: string) {
  * Changes the file under its lock, so a change another hook makes at the
  * same time is never overwritten. False when it couldn't be made, and nothing
  * was written: the lock stayed busy past its wait, or the file can't be read
- * or replaced. A change dropped that way only ever fails
- * closed (an answer not kept is a call blocked in an outage).
+ * or replaced. A change dropped that way only ever fails closed (an answer
+ * not kept is a call blocked in an outage).
  */
 function change(file: string, edit: (known: Stored) => Stored | null) {
   try {

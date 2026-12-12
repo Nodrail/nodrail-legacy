@@ -162,9 +162,11 @@ const sameLease = (one: Lease, other: Lease) =>
   one.started_at === other.started_at;
 
 /**
- * The leases an earlier nodrail kept that aren't in the store (`own`), and `remove`, which deletes them from
- * where it kept them: call it once they are in the store. Key leases need the limits per key to know whose they are: without them
- * (`keyLimits` left out) they wait for a call that names them.
+ * The leases an earlier nodrail kept that the store (`own`) doesn't hold yet,
+ * and `remove`, which deletes them from where it kept them: call it once they
+ * are in the store. Key leases need the limits per key to know whose they
+ * are: without them (`keyLimits` left out) they wait for a call that names
+ * them.
  */
 export function carryOver(
   directory: string,
