@@ -37,6 +37,19 @@ import {
   writeHookConnection,
 } from "./support/hook-connection.ts";
 
+/** The runs' locks taken, in order. */
+const locks = vi.hoisted(() => [] as string[]);
+vi.mock("../src/local-lock.ts", async (original) => {
+  const real = await original<typeof import("../src/local-lock.ts")>();
+  return {
+    ...real,
+    withProcessLock: ((path: string, ...rest: [never]) => {
+      if (path.endsWith(".jsonl.lock")) locks.push(path);
+      return real.withProcessLock(path, ...rest);
+    }) as typeof real.withProcessLock,
+  };
+});
+
 const rule = `- rule: Publish
   tool: outbox
   operation: publish
@@ -429,6 +442,32 @@ describe("a connected call the control plane can't answer", () => {
   resource: { kind: file, match: any }
   effect: allow
 ${limit("  unreachable: allow\n")}`;
+
+  test.each([
+    ["Claude Code", undefined, call, ALLOWED],
+    ["Copilot", "copilot", patch("Add"), ADDS],
+  ] as const)(
+    "is recorded right after its action, in the one lock a busy run is waited for, on %s",
+    async (_label, host, input, policy) => {
+      const state: State = { up: true };
+      vi.stubGlobal("fetch", server(state, [], policy));
+      const { run, events, queued } = setup(policy);
+      const taken = async () => {
+        locks.length = 0;
+        expect((await run(input, host)).denied).toBe(false);
+        return locks.length;
+      };
+      const answered = await taken();
+      state.up = false;
+      expect(await taken()).toBe(answered);
+      expect(events().map(({ type }) => type)).toEqual([
+        "action",
+        "action",
+        "run.unreachable",
+      ]);
+      expect(queued("unanswered")).toHaveLength(1);
+    },
+  );
 
   test.each([
     ["passes whole", ["Add", "Add"], false, 2],

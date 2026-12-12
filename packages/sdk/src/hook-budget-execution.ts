@@ -19,10 +19,13 @@ export function budgetExecution(
   },
 ) {
   const claims: SharedBudgetClaim[] = [];
-  const held = unansweredCalls();
+  let parts = 0;
+  const held = unansweredCalls(() => parts === 1 && !claims.length);
   return {
     /** What goes ahead unanswered, until the whole call is answered. */
     held,
+    /** Another part of the host's call: all are counted before one is judged. */
+    part: () => void (parts += 1),
     async prepare(event: string, options: LocalHookOptions) {
       let unanswered: string[] | undefined;
       const budgets =

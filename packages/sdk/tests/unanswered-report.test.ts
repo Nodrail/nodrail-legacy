@@ -457,8 +457,14 @@ describe("sending them", () => {
     await send(plane);
     // The other run's went; the failing ones wait on their own.
     expect(plane.kept.size).toBe(1);
-    expect(readStatus(folder)).toMatchObject({ sent: 1, rejected: 0 });
-    expect(readStatus(folder)?.retryAfter).toBeUndefined();
+    const failed = readStatus(folder);
+    expect(failed).toMatchObject({
+      sent: 1,
+      rejected: 0,
+      retrying: { error: "HTTP_503" },
+    });
+    expect(failed?.retryAfter).toBeUndefined();
+    expect(failed?.rejectedAt).toBeUndefined();
 
     const tries = () =>
       plane.paths.filter((path) => path === "/runs/unanswered").length;
@@ -475,11 +481,14 @@ describe("sending them", () => {
     later(25 * 3_600);
     await send(plane);
     expect(batches(folder)).toEqual([]);
-    expect(readStatus(folder)).toMatchObject({
+    const dropped = readStatus(folder);
+    expect(dropped).toMatchObject({
       sent: 2,
       rejected: 2,
       lastRejection: "HTTP_503",
+      rejectedAt: dropped?.at,
     });
+    expect(dropped?.retrying).toBeUndefined();
   });
 
   test("one upgraded during the outage is asked again, and gets them", async () => {

@@ -162,6 +162,8 @@ export async function sendUnanswered(
       const recent = body.calls.filter(
         ({ at }) => Date.now() - Date.parse(at) < TRIED_MS,
       );
+      if (recent.length)
+        counts.retrying = { at: new Date().toISOString(), error: answer.code };
       again.push(...recent.map((call) => ({ run_ref: body.run_ref, call })));
       refuse(told - recent.length, answer.code);
       continue;

@@ -1,10 +1,17 @@
 // The decision queue's batch files, as its sender reads them and puts one
 // aside, and where a project's queues stand, as `nodrail status` says it.
-import { readdirSync, readFileSync, statSync, utimesSync } from "node:fs";
+import {
+  readdirSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Queued, QueuedUnanswered } from "./decision-report.ts";
 import {
   batches,
+  droppedAt,
   droppedCount,
   readStatus,
   SPOOL,
@@ -75,6 +82,26 @@ export function readyBatches(folder: string) {
   });
 }
 
+/** Keys recorded and their rows, kept for outcomes that come later. */
+const KEPT_IDS = 2_000;
+const IDS = "ids.json";
+
+export function readIds(folder: string): Record<string, string> {
+  try {
+    const kept = JSON.parse(readFileSync(join(folder, IDS), "utf8")) as unknown;
+    return typeof kept === "object" && kept !== null
+      ? (kept as Record<string, string>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function writeIds(folder: string, ids: Record<string, string>) {
+  const entries = Object.entries(ids).slice(-KEPT_IDS);
+  writeFileSync(join(folder, IDS), JSON.stringify(Object.fromEntries(entries)));
+}
+
 const linesIn = (path: string) =>
   readFileSync(path, "utf8").split("\n").filter(Boolean).length;
 
@@ -83,14 +110,19 @@ export type ReportsStanding = {
   /** The control plane refused them, or no one could read them. */
   refused: number;
   lastRefusal: string | null;
+  refusedAt: string | null;
   /** Never sent: the queue was full. */
   dropped: number;
+  droppedAt: string | null;
   /** Never sent: an older control plane doesn't take them. */
   unsupported: number;
-  /** Still to be sent. */
+  unsupportedAt: string | null;
+  /** Still to be sent, and why the last try to send them failed, if it did. */
   waiting: number;
+  lastFailure: { at: string; error: string } | null;
   /** Queued under a credential since replaced: never sent. */
   stranded: number;
+  strandedAt: string | null;
 };
 
 /**
@@ -119,12 +151,24 @@ export function reportsStanding(
   return {
     refused: sum("refused"),
     lastRefusal: queues.find((each) => each.lastRefusal)?.lastRefusal ?? null,
+    refusedAt: latest(queues.map((each) => each.refusedAt)),
     dropped: sum("dropped"),
+    droppedAt: latest(queues.map((each) => each.droppedAt)),
     unsupported: sum("unsupported"),
+    unsupportedAt: latest(queues.map((each) => each.unsupportedAt)),
     waiting: current.waiting,
+    lastFailure: current.waiting ? current.lastFailure : null,
     stranded: replaced.reduce((total, { waiting }) => total + waiting, 0),
+    strandedAt: latest(replaced.map((each) => each.queuedAt)),
   };
 }
+
+/** The last of these times, each as `toISOString` writes it. */
+const latest = (times: readonly (string | null | undefined)[]) =>
+  times
+    .filter((at) => typeof at === "string")
+    .sort()
+    .at(-1) ?? null;
 
 function queueStanding(folder: string) {
   const status = readStatus(folder);
@@ -135,8 +179,17 @@ function queueStanding(folder: string) {
   return {
     refused: status?.rejected ?? 0,
     lastRefusal: status?.lastRejection ?? null,
+    refusedAt: status?.rejectedAt,
     dropped: droppedCount(folder),
+    droppedAt: droppedAt(folder),
     unsupported: status?.unsupported ?? 0,
+    unsupportedAt: status?.unsupportedAt,
+    lastFailure: status?.error
+      ? { at: status.at, error: status.error }
+      : (status?.retrying ?? null),
+    queuedAt: latest(
+      files.map((name) => statSync(join(folder, name)).mtime.toISOString()),
+    ),
     waiting: files.reduce((sum, name) => sum + linesIn(join(folder, name)), 0),
     used: statSync(folder).mtimeMs,
   };

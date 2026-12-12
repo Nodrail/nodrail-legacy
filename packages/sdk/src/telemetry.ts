@@ -172,6 +172,11 @@ export type TelemetryStatus = {
   unsupported?: number;
   /** The receiver's last word on what it refused, if any. */
   lastRejection?: string;
+  /** When `rejected` and `unsupported` last grew. */
+  rejectedAt?: string;
+  unsupportedAt?: string;
+  /** The receiver answers, yet failed on reports that wait for another try. */
+  retrying?: { at: string; error: string };
   error?: string;
   /** Senders wait until then after a failure. */
   retryAfter?: number;
@@ -194,6 +199,12 @@ export const droppedCount = (folder: string) => {
     return 0;
   }
 };
+
+/** When the queue last dropped one, or null. */
+export const droppedAt = (folder: string) =>
+  statSync(join(folder, DROPPED), {
+    throwIfNoEntry: false,
+  })?.mtime.toISOString() ?? null;
 
 /**
  * Starts a sender unless one is at work or the last failure is too recent.
@@ -358,7 +369,7 @@ const resourceOf = (config: TelemetryConfig): Record<string, string> => ({
 export type Counts = Required<
   Pick<TelemetryStatus, "sent" | "rejected" | "unknown">
 > &
-  Pick<TelemetryStatus, "unsupported" | "lastRejection">;
+  Pick<TelemetryStatus, "unsupported" | "lastRejection" | "retrying">;
 
 export const countsOf = (status: TelemetryStatus | null): Counts => ({
   sent: status?.sent ?? 0,
@@ -366,6 +377,7 @@ export const countsOf = (status: TelemetryStatus | null): Counts => ({
   unknown: status?.unknown ?? 0,
   ...(status?.unsupported ? { unsupported: status.unsupported } : {}),
   ...(status?.lastRejection ? { lastRejection: status.lastRejection } : {}),
+  ...(status?.retrying ? { retrying: status.retrying } : {}),
 });
 
 /** The export's headers: the bearer token, and any written ones. */
@@ -387,10 +399,19 @@ export function writeStatus(
   error: string | undefined,
 ) {
   const lost = counts.rejected > 0 || counts.unknown > 0;
+  const before = readStatus(folder);
+  const at = new Date().toISOString();
+  const grew = (what: "rejected" | "unsupported") => {
+    const when =
+      (counts[what] ?? 0) > (before?.[what] ?? 0) ? at : before?.[`${what}At`];
+    return when ? { [`${what}At`]: when } : {};
+  };
   const status: TelemetryStatus = {
     state: error || lost ? "degraded" : "ok",
-    at: new Date().toISOString(),
+    at,
     ...counts,
+    ...grew("rejected"),
+    ...grew("unsupported"),
     dropped: droppedCount(folder),
     ...(error ? { error, retryAfter: Date.now() + BACKOFF } : {}),
   };

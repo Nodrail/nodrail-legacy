@@ -268,16 +268,6 @@ export function recordCall(
     );
   record(directory, run, entry);
   tell(entry);
-  if (call.ahead && options.unanswered) {
-    // Whether it went ahead is known once the host's whole call is answered.
-    if (!options.held) throw new Error("No one records an unanswered call.");
-    options.held.hold({
-      directory,
-      run,
-      entry: unreachableEntry(entry, options.unanswered),
-      tell,
-    });
-  }
   const stop = guardStop(call.decision, options);
   if (stop) {
     record(directory, run, stop);
@@ -297,5 +287,15 @@ export function recordCall(
   })) {
     record(directory, run, reservation);
     tell(reservation);
+  }
+  if (options.unanswered) {
+    // Last, as nothing here may refuse the call once this says it went ahead.
+    if (!options.held) throw new Error("No one records an unanswered call.");
+    options.held.hold({
+      directory,
+      run,
+      entry: unreachableEntry(entry, options.unanswered),
+      tell,
+    });
   }
 }

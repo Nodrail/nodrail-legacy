@@ -35,7 +35,7 @@ import {
   type TouchTarget,
 } from "./hook-touches.ts";
 import { reportingHooks, reportingSink } from "./hook-reporting.ts";
-import { told, type Observed } from "./hook-telemetry.ts";
+import { type Observed } from "./hook-telemetry.ts";
 import { decideCall } from "./hook-decide-call.ts";
 import { reachOf, type Reach } from "./hook-unreachable.ts";
 import { homedir } from "node:os";
@@ -382,6 +382,7 @@ function prepareCalls(input: {
     env,
   );
   return async (event) => {
+    input.execution.part();
     // Dispatch leases are taken before the rules: until the call is
     // decided, an exception gives them back, so none leaks a slot.
     let claims: string[] | undefined;

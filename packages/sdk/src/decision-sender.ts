@@ -7,7 +7,7 @@
 import { REDACTED_RESOURCE, RUN_UNANSWERED_FEATURE } from "./protocol.ts";
 import { readHookConnection } from "./hook-connection.ts";
 import { hookCredential } from "./hook-credential.ts";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { releaseHeldLock } from "./local-lock.ts";
 import {
@@ -24,8 +24,20 @@ import {
   type Features,
 } from "./capabilities.ts";
 import { decisionDestination } from "./decision-destination.ts";
-import { putAside, readBatch, readyBatches } from "./decision-queue.ts";
-import { countsOf, readStatus, writeStatus, type Counts } from "./telemetry.ts";
+import {
+  putAside,
+  readBatch,
+  readIds,
+  readyBatches,
+  writeIds,
+} from "./decision-queue.ts";
+import {
+  batches,
+  countsOf,
+  readStatus,
+  writeStatus,
+  type Counts,
+} from "./telemetry.ts";
 import { sendUnanswered } from "./unanswered-report.ts";
 
 /** What one request carries at most: the control plane's limits, with room. */
@@ -33,9 +45,6 @@ const MAX_ITEMS = 100;
 const MAX_BODY = 60 * 1024;
 const SEND_FOR = 20_000;
 const SEND_TIMEOUT = 5_000;
-/** Keys recorded and their rows, kept for outcomes that come later. */
-const KEPT_IDS = 2_000;
-const IDS = "ids.json";
 const LOCK = "sending";
 
 /** A failure worth trying again later: the network, 5xx, 429, 408. */
@@ -320,22 +329,6 @@ async function takesUnanswered(server: Server) {
   return listed() || ((await askedAgain(server)) && listed());
 }
 
-function readIds(folder: string): Record<string, string> {
-  try {
-    const kept = JSON.parse(readFileSync(join(folder, IDS), "utf8")) as unknown;
-    return typeof kept === "object" && kept !== null
-      ? (kept as Record<string, string>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeIds(folder: string, ids: Record<string, string>) {
-  const entries = Object.entries(ids).slice(-KEPT_IDS);
-  writeFileSync(join(folder, IDS), JSON.stringify(Object.fromEntries(entries)));
-}
-
 /**
  * One batch file: its decisions first, then the outcomes they answer.
  * Counted only once the whole file is through, so a retry counts nothing
@@ -382,7 +375,28 @@ async function sendBatch(sender: Sender, path: string) {
     counts.unsupported = (counts.unsupported ?? 0) + tally.counts.unsupported;
   if (tally.counts.lastRejection)
     counts.lastRejection = tally.counts.lastRejection;
+  if (tally.counts.retrying) counts.retrying = tally.counts.retrying;
   return again;
+}
+
+/** Sends the batches that are ready, until there are none or time is up. */
+async function sendReady(sender: Sender, folder: string, until: number) {
+  let waiting = readyBatches(folder);
+  while (waiting.length > 0 && Date.now() < until) {
+    for (const name of waiting) {
+      const path = join(folder, name);
+      const again = await sendBatch(sender, path);
+      if (again.length)
+        putAside(
+          path,
+          again.map((item) => ({ type: "unanswered", item })),
+        );
+      else rmSync(path, { force: true });
+      writeIds(folder, sender.ids);
+    }
+    waiting = readyBatches(folder);
+  }
+  if (!batches(folder).length) delete sender.counts.retrying;
 }
 
 /** How the queue is sent: the fetch, and the home its credential is read from. */
@@ -451,21 +465,7 @@ export async function sendDecisionQueue(
         },
       },
     };
-    let waiting = readyBatches(folder);
-    while (waiting.length > 0 && Date.now() < until) {
-      for (const name of waiting) {
-        const path = join(folder, name);
-        const again = await sendBatch(sender, path);
-        if (again.length)
-          putAside(
-            path,
-            again.map((item) => ({ type: "unanswered", item })),
-          );
-        else rmSync(path, { force: true });
-        writeIds(folder, ids);
-      }
-      waiting = readyBatches(folder);
-    }
+    await sendReady(sender, folder, until);
   } catch (failure) {
     error = (failure as Error).message;
   } finally {

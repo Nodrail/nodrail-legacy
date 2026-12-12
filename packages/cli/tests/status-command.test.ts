@@ -77,14 +77,18 @@ describe("nodrail status", () => {
         rejected: 3,
         unsupported: 4,
         lastRejection: "LIMIT_REACHED",
+        rejectedAt: "2026-12-11T10:00:00.000Z",
+        unsupportedAt: "2026-12-10T10:00:00.000Z",
       }),
       dropped: "xx",
       "batch-1-1.jsonl": "{}\n{}\n{}\n{}\n{}\n",
     });
-    const old = new Date(Date.now() - 60_000);
+    const old = new Date("2026-12-09T10:00:00.000Z");
+    for (const name of ["dropped", "batch-1-1.jsonl"])
+      utimesSync(join(queues, "before", name), old, old);
     utimesSync(join(queues, "before"), old, old);
     expect(await status()).toContain(
-      `${LOST} 3 refused (last: LIMIT_REACHED); 2 dropped, as the queue was full; 4 not sent, as this control plane is older; 5 left under a credential since replaced.`,
+      `${LOST} 3 refused (last: LIMIT_REACHED, 2026-12-11T10:00:00.000Z); 2 dropped, as the queue was full (last: 2026-12-09T10:00:00.000Z); 4 not sent, as this control plane is older (last: 2026-12-10T10:00:00.000Z); 5 left under a credential since replaced (last: 2026-12-09T10:00:00.000Z).`,
     );
     const { policy } = JSON.parse((await p.run("status", "--json")).out) as {
       policy: { reports: unknown };
@@ -92,11 +96,32 @@ describe("nodrail status", () => {
     expect(policy.reports).toEqual({
       refused: 3,
       lastRefusal: "LIMIT_REACHED",
+      refusedAt: "2026-12-11T10:00:00.000Z",
       dropped: 2,
+      droppedAt: "2026-12-09T10:00:00.000Z",
       unsupported: 4,
+      unsupportedAt: "2026-12-10T10:00:00.000Z",
       waiting: 1,
+      lastFailure: null,
       stranded: 5,
+      strandedAt: "2026-12-09T10:00:00.000Z",
     });
+
+    // Stuck: the server can't be reached, or fails on some of them.
+    const at = "2026-12-12T10:00:00.000Z";
+    for (const failed of [
+      { at, error: "fetch failed\u001b[2K" },
+      { at: "2026-12-12T11:00:00.000Z", retrying: { at, error: "BROKEN" } },
+    ]) {
+      queue("now", { "status.json": JSON.stringify({ sent: 9, ...failed }) });
+      const said = await status();
+      expect(said).toContain(
+        `Reports waiting to be sent: 1. The last try failed at ${at}: ${"error" in failed ? "fetch failed\\u001b[2K" : "BROKEN"}. A later call tries again.`,
+      );
+    }
+    // Sent since: an old failure is no longer news.
+    queue("now", { "spool.jsonl": "" });
+    expect(await status()).not.toContain("waiting to be sent");
   });
 
   test("drift since apply: edited, missing, and nodrail's settings changed", async () => {
