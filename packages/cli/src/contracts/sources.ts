@@ -6,6 +6,7 @@
 // these keys, so the resolver reads the files without them, and the
 // contracts compiler reads them whole. Nothing else may slip past: every
 // other contract key stays refused by the setup schema.
+import { reviewableLines } from "@nodrail/sdk/ledger";
 import {
   GENERAL_ENGINE_LEVEL,
   RESOURCE_API,
@@ -447,13 +448,13 @@ export function projectContracts(
       });
   if (!result.ok || result.issues.length)
     throw new CliError(
-      [
+      reviewableLines([
         "The declared contracts (preview) don't compile:",
         ...result.issues.map(
           (issue) =>
             `  ${issuePlace(issue.path, files, named)}: ${issue.message} (${issue.code})`,
         ),
-      ].join("\n"),
+      ]),
     );
   return result.contracts!;
 }

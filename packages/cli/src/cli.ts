@@ -1,3 +1,4 @@
+import { reviewable } from "@nodrail/sdk/ledger";
 import { parseArgs } from "node:util";
 import { hasLegacySetup, LEGACY_HINT } from "./setup/legacy.ts";
 import {
@@ -370,7 +371,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     return 0;
   } catch (error) {
     const failure = describeFailure(error);
-    io.err(`nodrail: ${failure}`);
+    io.err(reviewable(`nodrail: ${failure}`));
 
     if (error instanceof UsageError) io.err("Run `nodrail --help` for usage.");
     return exitCodeOf(error);

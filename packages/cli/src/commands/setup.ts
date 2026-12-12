@@ -1,3 +1,4 @@
+import { reviewableLine } from "@nodrail/sdk/ledger";
 import {
   publishPolicy,
   rememberCurrentEnrollment,
@@ -32,7 +33,7 @@ import {
   WATCH_DETAIL,
 } from "../setup/enforced.ts";
 import { changesUserSettings, userSettingsOf } from "../setup/user-usage.ts";
-import { mark, planText } from "../setup/plan-text.ts";
+import { checkText, planText } from "../setup/plan-text.ts";
 import { auditLine, auditNotes, noManifestHint } from "../setup/audit-mode.ts";
 import { spawnSync } from "../spawn.js";
 
@@ -315,19 +316,19 @@ async function connectionsStart(
   if (reviewed.connections.length === 0) return;
   const checks = await startChecks({ root, setup: reviewed, env: io.env });
   if (!values.json)
-    io.out(
+    command.say(
       [
         "",
         "Connections, started once to list their tools",
-        ...checks.map(
-          (check) => `  ${mark(check)} ${check.name}: ${check.detail}`,
-        ),
+        ...checks.map((check) => `  ${checkText(check)}`),
       ].join("\n"),
     );
   const failed = checks.filter((check) => !check.ok);
   if (failed.length > 0)
     throw new CliError(
-      `Nothing was changed: ${failed.map((check) => `${check.name} ${check.detail}`).join("; ")}.`,
+      reviewableLine(
+        `Nothing was changed: ${failed.map((check) => `${check.name} ${check.detail}`).join("; ")}.`,
+      ),
     );
 }
 

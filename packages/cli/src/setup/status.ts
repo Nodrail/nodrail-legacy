@@ -1,3 +1,4 @@
+import type { Step } from "./steps.ts";
 import { HOST_NAMES } from "./state.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -168,3 +169,24 @@ export const missingStateNote = (
         ".nodrail/setup-state.json is missing, so nodrail owns none of the files marked !. If an earlier apply wrote them, restore the state from a local backup; otherwise move them aside. Nothing is overwritten meanwhile.",
       ]
     : [];
+
+/** What the plan says about the other host here, and a missing state. */
+export function stateNotes(
+  base: { runtime: Runtime; state: SetupState | null; revision: Revision },
+  steps: Step[],
+) {
+  return [
+    ...otherHostNotes({
+      ...base,
+      policyChanges: steps.some(
+        (step) => step.path === EFFECTIVE_FILE && step.action === "update",
+      ),
+    }),
+    ...missingStateNote(
+      base.state,
+      steps
+        .filter((step) => step.action === "conflict")
+        .map((step) => step.path),
+    ),
+  ];
+}

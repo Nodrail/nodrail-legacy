@@ -1,3 +1,4 @@
+import { reviewable, reviewableLine } from "@nodrail/sdk/ledger";
 import {
   canonicalId,
   catalogEntry,
@@ -149,7 +150,7 @@ export async function add(command: Command) {
     ];
     return files;
   });
-  io.out(report.join("\n"));
+  io.out(reviewable(report.join("\n")));
 }
 
 /** `nodrail policy lock`: review what changed since the last lock and record it. */
@@ -201,7 +202,7 @@ export async function lock(args: string[], io: Io) {
     ];
     return { [LOCK_FILE]: next };
   });
-  io.out(report.join("\n"));
+  io.out(reviewable(report.join("\n")));
   return 0;
 }
 
@@ -210,7 +211,9 @@ function contractReview(root: string, locked: Lock | null, plan: ProjectPlan) {
   if (plan.contracts === null && locked?.contractsBaseline === undefined)
     return [];
   const { baseline, source } = contractsReview(root, locked);
-  return changeLines(contractChanges(baseline, plan.contracts), source);
+  return changeLines(contractChanges(baseline, plan.contracts), source).map(
+    reviewableLine,
+  );
 }
 
 /** What changed in the agents' instructions and skills, for the reviewer. */
@@ -227,7 +230,7 @@ function contentReview(
   return changed.length > 0
     ? [
         "Instructions, skills and plugins, compared with the lock:",
-        ...changed.map((line) => `  ${line}`),
+        ...changed.map((line) => `  ${reviewableLine(line)}`),
       ]
     : [];
 }
@@ -338,7 +341,9 @@ export function frozenPolicy({
     );
   const problem = drift(project.lock, plan.lock);
   if (problem)
-    throw new CliError(`${problem}. Run \`nodrail policy lock\` to review it.`);
+    throw new CliError(
+      reviewableLine(`${problem}. Run \`nodrail policy lock\` to review it.`),
+    );
   return {
     text: plan.effective!.text,
     ...setupOf(plan),
