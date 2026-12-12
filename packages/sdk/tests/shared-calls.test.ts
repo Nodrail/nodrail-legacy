@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { countedPlaces } from "../src/end-counted.ts";
 import { hookCommand } from "../src/hook-command.ts";
 import { readRun } from "../src/ledger.ts";
 import { compilePolicies } from "../src/yaml.ts";
@@ -53,6 +54,8 @@ type Server = {
   lost?: boolean;
   down?: boolean;
   paused?: boolean;
+  /** What the access check answers instead: its status and error code. */
+  fails?: [status: number, code: string];
   /** The places held: each call's key. */
   held: Set<string>;
   /** Each access check's query. */
@@ -103,6 +106,13 @@ const controlPlane = (state: Server, policy: string) =>
     state.asked.push(sent);
     const counted = state.old || state.paused ? {} : count(state, sent);
     if (state.lost && sent.calls) throw refused();
+    if (state.fails && sent.calls)
+      return Response.json(
+        {
+          error: { code: state.fails[1], message: "Counted elsewhere. Retry." },
+        },
+        { status: state.fails[0] },
+      );
     return Response.json({
       agent: "main",
       paused: !!state.paused,
@@ -139,7 +149,7 @@ function connected(
   writeFileSync(sender, "");
   const compiled = compilePolicies([{ name: "rules.yaml", text: policy }]);
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.issues));
-  const { document } = compiled;
+  let { document } = compiled;
   const state: Server = { held: new Set(), asked: [] };
   vi.stubGlobal("fetch", controlPlane(state, policy));
   const ledger = join(root, "runs");
@@ -192,6 +202,12 @@ function connected(
     shell,
     outcome,
     last,
+    /** Another policy is applied here. */
+    apply: (next: string) => {
+      const applied = compilePolicies([{ name: "rules.yaml", text: next }]);
+      if (!applied.ok) throw new Error(JSON.stringify(applied.issues));
+      document = applied.document;
+    },
     events: () => readRun(ledger, "shared"),
   };
 }
@@ -275,6 +291,54 @@ describe("what the hook makes of the answer", () => {
     expect(state.held.size).toBe(0);
   });
 
+  test("a call whose decision fails after it was counted gives its place back", async () => {
+    const compiled = compilePolicies([
+      { name: "rules.yaml", text: POLICY(limit()) },
+    ]);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.issues));
+    const stdin = JSON.stringify({
+      hook_event_name: "PreToolUse",
+      session_id: "s1",
+      tool_use_id: "c1",
+      tool_name: "Bash",
+      tool_input: { command: "./heavy.sh" },
+    });
+    const told: unknown[] = [];
+    const places = countedPlaces(
+      { stdin, copilot: null },
+      {
+        document: compiled.document,
+        host: "claude-code",
+        now: new Date(),
+        connected: true,
+        access: async (event) => told.push(JSON.parse(event)),
+      },
+    );
+    const failing = () => Promise.reject(new Error("no disk"));
+    await expect(places.keptUnless(failing)).rejects.toThrow("no disk");
+    expect(told).toEqual([]);
+    places.held(stdin);
+    await expect(places.keptUnless(failing)).rejects.toThrow("no disk");
+    expect(told).toMatchObject([
+      { hook_event_name: "PostToolUseFailure", tool_use_id: "c1" },
+    ]);
+  });
+
+  test.each(["", "  unreachable: allow\n"])(
+    "a busy limit denies the call, as the control plane did answer (%j)",
+    async (fields) => {
+      const { shell, state, events } = connected(POLICY(limit(fields)));
+      await shell("c0", "ls");
+      state.fails = [409, "LIMIT_BUSY"];
+      const denied = await shell("c1");
+      expect(denied.denied).toBe(true);
+      expect(denied.stdout).toContain("Counted elsewhere. Retry.");
+      expect(events().some(({ type }) => type === "run.unreachable")).toBe(
+        false,
+      );
+    },
+  );
+
   test("a paused agent's call is refused for the pause", async () => {
     const { shell, state } = connected(POLICY(limit()));
     state.paused = true;
@@ -321,18 +385,39 @@ describe("what the hook says has ended", () => {
     ["Stop", {}, undefined],
     ["UserPromptSubmit", {}, undefined],
     ["SessionStart", { source: "resume" }, undefined],
-    ["SubagentStop", { agent_id: "a1", agent_type: "worker" }, undefined],
+    [
+      "SubagentStop",
+      { agent_id: "a1", agent_type: "worker", last_assistant_message: "Done." },
+      undefined,
+    ],
   ])("Codex's %s %j", async (name, fields, ended) => {
     const said = await sent("codex", { hook_event_name: name, ...fields });
     expect(said.map((each) => each.ended)).toEqual([ended]);
   });
 
-  test("an outcome no limit matches asks nothing", async () => {
+  test("a call another hook rewrote before it ran", async () => {
     const { shell, outcome, state } = connected(POLICY(limit()));
-    await shell("c1", "ls");
+    await shell("c1");
+    // Claude Code's outcome carries the command as it ran.
+    await outcome("c1", "env CI=1 nice ./heavy.sh");
+    expect(state.held.size).toBe(0);
+  });
+
+  test("a call the limit no longer matches, as a policy was applied meanwhile", async () => {
+    const { shell, outcome, state, apply } = connected(POLICY(limit()));
+    await shell("c1");
+    apply(POLICY(limit().replace("./heavy.sh", "./other.sh")));
+    await outcome("c1");
+    expect(state.held.size).toBe(0);
+  });
+
+  test("an outcome says nothing of what ran, whether or not it held a place", async () => {
+    const { shell, outcome, state } = connected(POLICY(limit()));
+    await shell("c1", "ls secret-folder");
     state.asked.length = 0;
-    await outcome("c1", "ls");
-    expect(state.asked).toEqual([]);
+    await outcome("c1", "ls secret-folder");
+    expect(state.asked).toMatchObject([{ ended: "call" }]);
+    expect(JSON.stringify(state.asked)).not.toContain("secret-folder");
   });
 
   test("Copilot's call takes a place and its result gives it back", async () => {
@@ -424,6 +509,16 @@ describe("a control plane that doesn't answer", () => {
       ),
     ).toEqual([["heavy"], []]);
   });
+});
+
+test("what the hook refuses itself it refuses in an outage too", async () => {
+  const { shell, state } = connected(POLICY(limit("  unreachable: allow\n")));
+  await shell("c0", "ls");
+  state.down = true;
+  expect((await shell("c1")).denied).toBe(false);
+  const background = await shell("c2", "./heavy.sh &");
+  expect(background.denied).toBe(true);
+  expect(background.stdout).toContain("background");
 });
 
 describe("audit mode", () => {
