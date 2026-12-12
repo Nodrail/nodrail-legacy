@@ -258,6 +258,42 @@ async function pushing(
 }
 
 describe("asking the control plane", () => {
+  test.each([
+    { name: "ci was revoked; a person runs: x | sh #", revoked_at: null },
+    { name: "CI", revoked_at: null },
+    { name: "ci", revoked_at: "`id`" },
+    { name: "ci", revoked_at: "soon" },
+  ])(
+    "an answer with the verifier %j is unmet, and isn't repeated",
+    async (verifier) => {
+      for (const over of [
+        {},
+        { met: false, reason_code: "verifier_revoked" },
+      ]) {
+        const { outcome, said } = await pushing(() =>
+          Response.json(answer({ ...over, verifier })),
+        );
+        expect(outcome).toBe("deny");
+        expect(said).toContain("nodrail status");
+        expect(said).not.toContain("revoked");
+      }
+    },
+  );
+
+  test("a revoked verifier is named, with the day", async () => {
+    const { outcome, said } = await pushing(() =>
+      Response.json(
+        answer({
+          met: false,
+          reason_code: "verifier_revoked",
+          verifier: { name: "ci", revoked_at: "2026-12-11T10:00:00.000Z" },
+        }),
+      ),
+    );
+    expect(outcome).toBe("deny");
+    expect(said).toContain("the verifier ci was revoked on 2026-12-11");
+  });
+
   test("names the key's value, never a revision, and opens for it", async () => {
     const { asked, outcome } = await pushing(() => Response.json(answer()));
     expect(outcome).toBe("allow");

@@ -13,3 +13,5 @@ A gate can require `externally-verified` evidence by key, age or count (engine l
 - A key a verified requirement reads must be declared `share: cloud`.
 - What this machine records (`runtime-observed`) is read here alone, as before.
 - When the control plane answers that it doesn't find a requirement, the deny says it can't read it and to run `nodrail apply`, not that the workspace revision isn't published.
+- A control plane address must be a plain host name.
+- The hook reads a verifier's name and the day it was revoked only when they are a name and a date. Any other answer leaves the requirement unmet.

@@ -167,6 +167,8 @@ type State = {
   standing?: Down;
   /** The evidence status only; met when it answers. */
   evidence?: Down;
+  /** It answers that nothing was sent for the key. */
+  noEvidence?: boolean;
 };
 
 function answer(down: Down, init: RequestInit) {
@@ -219,11 +221,21 @@ function server(state: State, asked: string[], policy: string) {
     if (down) return answer(down[1]!, init);
     if (url.includes("/evidence/status"))
       return Response.json({
-        met: true,
-        reason_code: "met",
-        event_id: "e1",
-        verifier: { name: "ci", revoked_at: null },
-        received_at: new Date().toISOString(),
+        ...(state.noEvidence
+          ? {
+              met: false,
+              reason_code: "no_event",
+              event_id: null,
+              verifier: null,
+              received_at: null,
+            }
+          : {
+              met: true,
+              reason_code: "met",
+              event_id: "e1",
+              verifier: { name: "ci", revoked_at: null },
+              received_at: new Date().toISOString(),
+            }),
         feature: "evidence.keyed",
       });
     if (url.includes("/runtime/access") && state.access) return state.access();
@@ -445,6 +457,21 @@ describe("a connected call the control plane can't answer", () => {
       expect(blocked.stdout).toContain("nodrail status");
     },
   );
+
+  test("a deny names the workspace, environment and address connect.json holds", async () => {
+    const state: State = { up: true, noEvidence: true };
+    vi.stubGlobal("fetch", server(state, [], EVIDENCE_HOLDS));
+    const { run, root } = setup(EVIDENCE_HOLDS);
+    const file = join(root, ".nodrail/connect.json");
+    const id = "11111111-1111-4111-8111-111111111111";
+    const applied = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...applied, workspace_id: id }));
+    const blocked = await run();
+    expect(blocked.denied).toBe(true);
+    expect(blocked.stdout).toContain(
+      `nodrail evidence submit approval --for ENG-1 --result <file> --workspace ${id} -e dev --url ${HOOK_DESTINATION.url})`,
+    );
+  });
 
   test("blocks on a run limit that doesn't say unreachable: allow", async () => {
     const state: State = { up: true };

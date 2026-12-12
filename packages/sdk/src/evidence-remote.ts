@@ -11,7 +11,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { evidenceDirectory } from "./evidence.ts";
+import { controlPlaneUrl } from "./connect-schema.ts";
+import { evidenceDirectory, evidenceName } from "./evidence.ts";
 import { EVIDENCE_KEYED_FEATURE } from "./evidence-feature.ts";
 import { replaceFile } from "./replace-file.ts";
 import type { RemoteStatus } from "./run-evidence.ts";
@@ -57,8 +58,9 @@ const status = z.object({
   event_id: z.string().max(200).nullable(),
   verifier: z
     .object({
-      name: z.string().min(1).max(200),
-      revoked_at: z.string().max(64).nullable(),
+      // A deny repeats both: nothing but a name and a date is read.
+      name: evidenceName,
+      revoked_at: z.iso.datetime({ offset: true }).nullable(),
     })
     .nullable(),
   received_at: z.string().max(64).nullable(),
@@ -234,7 +236,7 @@ export function readRemoteConfig(
 ): RemoteConfig | null {
   const parsed = z
     .object({
-      url: z.string().url(),
+      url: controlPlaneUrl,
       workspace_revision: z.string().min(1).max(200),
     })
     .safeParse(JSON.parse(readFileSync(file, "utf8")));

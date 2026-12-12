@@ -242,6 +242,12 @@ describe("Cloud's answers in the hook", { timeout: GIT_TESTS }, () => {
       token: "tok",
       workspaceRevision: "r",
     });
+    // Its address must be a plain host name, as connect.url's.
+    writeFileSync(
+      file,
+      JSON.stringify({ url: "https://x$(id).test", workspace_revision: "r" }),
+    );
+    expect(readRemoteConfig(file, { NODRAIL_TOKEN: "tok" })).toBeNull();
     // A rule file with no evidence never reads any.
     expect(
       await hookEvidence(

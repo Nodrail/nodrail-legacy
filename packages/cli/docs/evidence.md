@@ -286,6 +286,8 @@ Evidence declared `subject: key.<name>` is about one value of a declared [key](o
   otherwise: deny
 ```
 
+First, an administrator creates the [GitHub environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) `approvals` in the repository's settings, with **required reviewers**. Do it before the workflow runs: GitHub creates an environment it doesn't find, with no protection, and the job would then approve with nobody involved.
+
 The job runs on the issue's branch, so it takes two workflows. The one that sends the approval is a reusable workflow on `main`, which holds whatever the issue's branch says:
 
 ```yaml
@@ -294,7 +296,7 @@ on: workflow_call
 jobs:
   approve:
     runs-on: ubuntu-latest
-    environment: approvals # waits for a required reviewer
+    environment: approvals # waits for its required reviewers, once they are set
     permissions: { id-token: write, contents: read }
     steps:
       - uses: actions/checkout@v4
@@ -306,7 +308,7 @@ jobs:
 ```
 
 ```yaml
-# .github/workflows/approve.yml: a person starts it on the issue's branch
+# .github/workflows/approve.yml, on main and on the issue's branch, where a person starts it
 on: workflow_dispatch
 jobs:
   approve:
@@ -314,12 +316,14 @@ jobs:
     uses: acme/shop/.github/workflows/approve-issue.yml@main
 ```
 
+`approve.yml` has to be in both places: GitHub offers **Run workflow** only for a workflow on the default branch, and runs the copy on the branch chosen. A branch from before it was added needs `main` merged in.
+
 The verifier `approvals` names the repository `acme/shop` and the `job_workflow_ref` `acme/shop/.github/workflows/approve-issue.yml@refs/heads/main`. Protect `main`, so a change to that file is reviewed.
 
 **A key with a `branch:` source needs the reusable workflow.** For a job in one, GitHub's token has the calling run's branch in `ref` and the reusable workflow's path and ref in `job_workflow_ref` ([GitHub's reference](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)). So `ref` can be `ENG-1` while the verifier still matches one fixed workflow. An ordinary workflow started on `ENG-1` is that branch's own copy, and `job_workflow_ref` can't stay fixed: every branch would need its own verifier (`verifier-unknown`). Call it by its full name and `@main`: with `./`, GitHub runs the copy in the caller's commit.
 
 - **Which value.** `--for <value>` says it. Without it, the CLI reads the key's `branch:` source from the branch the job runs on, else its `env:` source.
-- **Who vouches for the value.** For a key with a `branch:` source, the control plane reads the branch from the `ref` GitHub signed into the job's token, with the key's own expression, and refuses any other value (`key-mismatch`): a job on `ENG-2` can't approve `ENG-1`, and neither can one on `main`. It is checked again whenever a gate asks, against the key as the published policy declares it then: after a stricter `branch:` or `pattern`, an approval the key no longer allows stops counting (`key_mismatch`), until a job that may speak for the value sends another. For a key with no `branch:` source, the value is the job's word, held only to the key's `pattern`: whoever can start the verifier's workflow with a value of their choice can approve that value.
+- **Who vouches for the value.** For a key with a `branch:` source, the control plane reads the branch from the `ref` GitHub signed into the job's token, with the key's own expression, and refuses any other value (`key-mismatch`): a job on `ENG-2` can't approve `ENG-1`, and neither can one on `main`. It is checked again whenever a gate asks, against the key as the published policy declares it then: after a stricter `branch:` or `pattern`, an approval the key no longer allows stops counting (`key_mismatch`), until a job that may speak for the value sends another. The latest result decides here too: one that is no longer allowed hides an older one that still is, and sending the approval again, from a job that may, opens the gate. For a key with no `branch:` source, the value is the job's word, held only to the key's `pattern`: whoever can start the verifier's workflow with a value of their choice can approve that value.
 - **Whose project.** The evidence belongs to the project whose `id` is in `nodrail.yaml`. Another project's evidence for the same value never counts, and neither does another workspace's.
 - **Which run it opens the gate for.** The one whose [pinned value](objects/keys.md) it is. A run keeps the first value it had: a session that began on `ENG-1` and switches to the branch `ENG-2` is still `ENG-1`'s run, and `ENG-1`'s approval still opens its gate. Start another session for another issue.
 - **Age and count.** `max_age` counts from when the control plane received the evidence, by its own clock. `count` is passing results in a row, counted back from the latest; a result that fails starts it again. Sending the same result again for the same run adds nothing and makes nothing newer. Another run, another attempt of it, or another `--key` in one run is another result.
@@ -330,7 +334,7 @@ The verifier `approvals` names the repository `acme/shop` and the `job_workflow_
 
 An agent can't write this evidence, but it acts with the developer's access. With their git credentials or `gh`, it can push a branch named `ENG-1` and start the trusted workflow there, and GitHub's token then rightly says `ENG-1`. That the branch matches proves which issue the approval is for, not that a person approved it. So have the workflow wait for a person:
 
-- Give the sending job a [GitHub environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) with **required reviewers**, as above. Name it in the reusable workflow, where a branch can't take it out.
+- Give the sending job a [GitHub environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) with **required reviewers**, created before the first run, as above. Name it in the reusable workflow, where a branch can't take it out.
 - Turn on **Prevent self-review**, and turn off the administrators' bypass. Choose reviewers whose credentials aren't on a machine an agent uses: an agent with a reviewer's `gh` login can approve as them.
 - On GitHub's Free, Pro and Team plans, required reviewers are for public repositories only. Elsewhere, have the job ask the system where people approve, and send what it answers.
 
