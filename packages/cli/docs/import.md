@@ -80,19 +80,37 @@ Every field, file or server Nodrail has no place for is listed under **Can't car
 - a value written into a remote server's header: it is never copied, and the connection reads it from a variable named after the header;
 - an MCP server no agent's tools name: a connection lists the tools agents may call (`mcp__<server>__<tool>`), so add it under `connections` with its operations;
 - a value written into an MCP server's `env`: it is never copied, and the connection reads the variable of the same name from your environment;
-- a skill no agent preloads: it stays where it is, the host keeps offering it, and your policy decides who may load it.
+- a skill from outside the project's own host folders that [runs commands or allows tools by itself](#skills-that-run-commands-by-themselves), until you name it;
+- a skill no agent preloads: one in the project stays where it is, the host keeps offering it, and your policy decides which agents may load it. One you pointed at with `--skills` isn't copied. A plugin's is carried: see below.
 
 ## A Claude Code plugin
 
-`--plugin <folder>` reads a Claude Code plugin, a folder with `.claude-plugin/plugin.json`, as if its agents, skills and MCP servers were the project's own: its `agents/`, `skills/` and `.mcp.json` (or the `agents`, `skills` and `mcpServers` its manifest names). It can be given more than once.
+`--plugin <folder>` reads a Claude Code plugin, a folder with `.claude-plugin/plugin.json`, as if its agents, skills and MCP servers were the project's own: its `agents/`, `skills/` and `.mcp.json` (or the `agents`, `skills` and `mcpServers` its manifest names). It can be given more than once. Every path in the manifest must stay in the plugin's folder, links followed: one that doesn't stops the import, whichever part it is for.
 
 - **Agents** become Agents, read `from` their files when the plugin is in the project, copied in otherwise.
-- **Skills** they preload come with them.
+- **Skills** its agents preload come with them. Every other skill is copied to `.claude/skills/<name>/`, so it is still there once you uninstall the plugin. Import lists each under **Project skills** with its files. They are yours from then on: `apply` and `destroy` leave them. One already there with other content stops the import, and so does one whose name differs only in case from another skill's, as both would be one folder on macOS and Windows.
 - **MCP servers** become connections. A tool an agent names as Claude Code names a plugin's (`mcp__plugin_<plugin>_<server>__<tool>`) is renamed as its connection names it (`mcp__<server>__<tool>`). A server that runs from `${CLAUDE_PLUGIN_ROOT}` is carried with the plugin's folder in its place when the plugin is in the project; from a plugin outside the project it isn't carried, so copy the plugin in first.
-- **Hooks** aren't carried. While the plugin stays installed they keep running beside Nodrail's hook, which still judges every call; put what they check in rules or checks to have Nodrail enforce it.
+- **Hooks** aren't carried. While the plugin stays installed they keep running beside Nodrail's hook, which judges agents' tool calls, not what another hook runs; put what they check in rules or checks to have Nodrail enforce it.
 - **Commands**, output styles and every other part of the plugin aren't carried either, each named under **Can't carry over**.
 
+A plugin's skills are someone else's instructions and scripts. Import copies them as they are, without execute permission, and doesn't judge what they say: read each before you commit it. Import never follows a link out of the plugin, also one to another file of your project, or writes through a link in `.claude/skills/`. It names what it leaves out: a link it doesn't follow, a file over 1 MB, a skill's own `.git`, a skill whose folder name has anything but letters, digits, `-` and `_`. It names a `.claude` folder inside a skill, which a host working there may load as its own setup. A long list of files is shortened; `--dry-run --json` lists them all. A skill that names `${CLAUDE_PLUGIN_ROOT}` is copied and listed under **Can't carry over**, as only an installed plugin has that folder: change it to a path in the project.
+
 Once `nodrail.yaml` carries its agents and skills, uninstall the plugin, or the host offers each of them twice. To keep a plugin as a plugin instead, declare it under [`plugins`](objects/plugins.md).
+
+### Skills that run commands by themselves
+
+Your policy decides the tool calls agents make. A Claude Code skill can also do things that are not tool calls, so no rule decides them, also with a hook that denies every call:
+
+- **`hooks`** in its frontmatter: Claude Code runs them while the skill is in use.
+- **Commands in its text**, `` !`command` `` or a code block whose fence is followed by `!`: Claude Code runs them when the skill loads.
+
+And **`allowed-tools`** lets the tools it names run without Claude Code asking you. The policy hook still judges those calls.
+
+So import doesn't copy a skill that has any of them, or frontmatter it can't read, whether an agent preloads it or not. It lists what each one has under **Can't carry over**. Read the skill, then name it to copy it as it is, as in `nodrail import --plugin ./vendor/kit --allow-skill deploy`. `--allow-skill` can be given more than once.
+
+Import looks for these anywhere in the skill's text, examples included, and takes a `SKILL.md` in any letter case, as macOS and Windows do. So it may hold back a skill that only shows such a command; it doesn't run anything to find out.
+
+A skill this project already has is carried without being named only when every host `nodrail.yaml` is for loads it today: Claude Code from `.claude/skills`, Codex from `.agents/skills`, Copilot from either or `.github/skills`. `apply` gives each of those hosts a copy, so a skill only Codex has would be new to Claude Code, and waits. For one that is carried, import lists what it has under **Notes**. Read those again before you add a host to `nodrail.yaml`.
 
 ## Your host files, after apply
 

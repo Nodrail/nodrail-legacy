@@ -7,7 +7,6 @@
 - The control plane doesn't count calls for a run limit (feature `limit.calls`) or answer with `retry_after` (feature `limit.retry_after`). A limit with `count: calls` works only on a hook without a control plane (M4a, M4c).
 - `run.unreachable` records stay on the machine; they aren't sent once the control plane answers again (M2).
 - The control plane doesn't sign its "not stopped, not paused" answers (M2).
-- `nodrail status` doesn't show when the stored token expires (M0.6).
 
 Two performance targets are missed: the hook's time while the control plane can't answer (M2, item 1) and the cost of a run limit (M4, item 4). The measured times are beside each.
 
@@ -110,18 +109,18 @@ Order: M0 in parallel with everything. M1 → M2 → M3 → M4 are independent e
 
 ### M0. Cheap fixes (parallel, one PR each)
 
-| #    | Fix                                                                                                                                                    | Surface         | Files                                                                                                         | Size |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- | ------------------------------------------------------------------------------------------------------------- | ---- |
-| 0.1  | `nodrail <sub> --help` prints that command's usage                                                                                                     | none            | `packages/cli/src/cli.ts`, `packages/cli/src/help.ts`                                                         | S    |
-| 0.2  | `cli.md` plan table lists every hook event `apply` installs, per host                                                                                  | docs            | `packages/cli/docs/cli.md`; add a per-host capability matrix to `packages/cli/docs/compatibility.md`          | S    |
-| 0.3  | SDK doc links work from the installed package                                                                                                          | docs, build     | Rewrite `../../../sdk/docs/…` to absolute site URLs at build, plus a link check in CI over the packed tarball | S    |
-| 0.4  | Document local audit mode where people look for it                                                                                                     | docs            | `packages/cli/docs/objects/connect.md`, `concepts.md`, `playbooks.md`, getting started                        | S    |
-| 0.5  | Stability tiers: define `stable`, `preview`, `grammar only`; mark each object and command                                                              | docs            | `packages/cli/docs/objects/README.md`, each object page, `help.ts`                                            | S    |
-| 0.6  | `nodrail login` warns when the stored token has no expiry or holds admin scopes; `nodrail status` shows the expiry (not built yet: only `login` warns) | CLI text        | `packages/cli/src/commands/auth.ts`, `status.ts`                                                              | S    |
-| 0.7  | `nodrail contracts test --cases <file>` over the existing `compileContracts({ cases })`                                                                | one CLI command | `packages/cli/src/commands/contracts.ts`                                                                      | S    |
-| 0.8  | `plan` warns when two declared agent names normalise to the same name                                                                                  | none            | `packages/sdk/src/names.ts`, `packages/sdk/src/project-agents.ts`                                             | S    |
-| 0.9  | Remote MCP connections                                                                                                                                 | see below       |                                                                                                               | M    |
-| 0.10 | Plugin import                                                                                                                                          | see below       |                                                                                                               | M    |
+| #    | Fix                                                                                                                         | Surface         | Files                                                                                                         | Size |
+| ---- | --------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------- | ---- |
+| 0.1  | `nodrail <sub> --help` prints that command's usage                                                                          | none            | `packages/cli/src/cli.ts`, `packages/cli/src/help.ts`                                                         | S    |
+| 0.2  | `cli.md` plan table lists every hook event `apply` installs, per host                                                       | docs            | `packages/cli/docs/cli.md`; add a per-host capability matrix to `packages/cli/docs/compatibility.md`          | S    |
+| 0.3  | SDK doc links work from the installed package                                                                               | docs, build     | Rewrite `../../../sdk/docs/…` to absolute site URLs at build, plus a link check in CI over the packed tarball | S    |
+| 0.4  | Document local audit mode where people look for it                                                                          | docs            | `packages/cli/docs/objects/connect.md`, `concepts.md`, `playbooks.md`, getting started                        | S    |
+| 0.5  | Stability tiers: define `stable`, `preview`, `grammar only`; mark each object and command                                   | docs            | `packages/cli/docs/objects/README.md`, each object page, `help.ts`                                            | S    |
+| 0.6  | `nodrail login` warns when the stored token has no expiry or holds admin scopes; `nodrail status` shows the expiry, offline | CLI text        | `packages/cli/src/commands/auth.ts`, `status.ts`                                                              | S    |
+| 0.7  | `nodrail contracts test --cases <file>` over the existing `compileContracts({ cases })`                                     | one CLI command | `packages/cli/src/commands/contracts.ts`                                                                      | S    |
+| 0.8  | `plan` warns when two declared agent names normalise to the same name                                                       | none            | `packages/sdk/src/names.ts`, `packages/sdk/src/project-agents.ts`                                             | S    |
+| 0.9  | Remote MCP connections                                                                                                      | see below       |                                                                                                               | M    |
+| 0.10 | Plugin import                                                                                                               | see below       |                                                                                                               | M    |
 
 **0.9 Remote MCP connections.**
 
@@ -135,10 +134,11 @@ Order: M0 in parallel with everything. M1 → M2 → M3 → M4 are independent e
 
 **0.10 Plugin import.**
 
-- Surface: `nodrail import --plugin <folder>`. It reads a Claude Code plugin's agents, skills and MCP servers into Agent resources, skills and `plugins:`. Hooks inside a plugin are listed under "Can't carry over" with a note that they keep running beside Nodrail's hook.
+- Surface: `nodrail import --plugin <folder>`. It reads a Claude Code plugin's agents, skills and MCP servers into Agent resources, skills and `plugins:`. Hooks inside a plugin are listed under "Can't carry over" with a note that they keep running beside Nodrail's hook. A skill that has hooks, `allowed-tools` or commands of its own is copied only when the person names it with `--allow-skill`.
 - Files: `packages/cli/src/import/discover.ts`, `sources.ts`, `plan.ts`.
 - Out: `permissionMode` and `maxTurns` stay uncarried until an owner decision gives them a place in the Agent resource.
-- e2e: import a scratch plugin with two agents, one skill and one MCP server; `plan` is clean; `apply` then `destroy` restores every file.
+- e2e: import a scratch plugin with two agents, one skill and one MCP server; `plan` is clean; `apply` then `destroy` restores every file, byte for byte.
+- As built: a skill no agent preloads is copied to `.claude/skills/`, as uninstalling the plugin would take it away.
 
 **Telemetry identity.** A host sends `user.email` with its telemetry; Nodrail discards it on arrival. See decision 5.
 
@@ -299,7 +299,7 @@ Two PRs, either order.
 - The check's command is in the locked `nodrail.yaml`. The agent supplies only its name.
 - A local check is `runtime-observed`. A gate that must hold against the agent asks for `externally-verified`, which only the server's verifiers give.
 - The command runs outside the hook, so a slow or dead system can't block a session. The gate simply stays unmet, and the reason names the check.
-- A check with `subject: none` runs in the live environment with the person's credentials. `plan` shows it as a permission change.
+- A check with `subject: none` runs as the person, with what their account can reach, in a copy of the work. `policy lock` shows it as a permission change. `plan` prints how to give the host the check tool, which `apply` doesn't set up.
 
 **e2e acceptance.** A stub "approval service" on localhost. The check `approval` queries it for the run's issue. Push is denied with "no approval for ENG-1 newer than 1h; run check approval". The agent calls `nodrail_run_check approval`; the push is allowed. Kill the stub: the check records `missing` and the gate stays shut. Wait past `max_age` (set to 1 minute for the test): shut again. Connected variant (not built yet): CI submits the same evidence with a verifier, and the gate asks for `externally-verified`.
 
