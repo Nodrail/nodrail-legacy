@@ -372,7 +372,7 @@ test.each<[string, (line: string) => string]>([
     "two lines, the first one matching",
     (line) => `${line.replace("asked about", "asked now about")}\n${line}`,
   ],
-  ["a line that isn't JSON", (line) => line.replace("{", "{{")],
+  ["a line that isn't JSON", (line) => `${line}}`],
   ["a line that isn't checks", () => '# checks: {"approval":{"run":"x"}}'],
 ])("%s in the lock can't be read, and is said", async (_n, edited) => {
   const { project } = await lockedOn("ENG-9");
