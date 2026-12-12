@@ -6,9 +6,9 @@ import {
   type Merged,
   type Write,
 } from "./resources.ts";
-import { PROJECT } from "./places.ts";
 import {
   carrySkills,
+  waitingSkills,
   chooseSkills,
   sayContents,
   shareFolders,
@@ -333,7 +333,8 @@ export function importPlan(found: Found, options: ImportOptions): ImportPlan {
   const { into } = options;
   const merged = mergeAgents(found.agents, options, plan);
   const agents = merged.map((each) => each.agent);
-  const skills = chooseSkills(agents, found.skills, options, plan);
+  const choosing = { options, plan, waiting: waitingSkills(found, options) };
+  const skills = chooseSkills(agents, found.skills, choosing);
   const { connections, entries, whole } = connectionsOf(
     found.servers,
     agents,
@@ -363,10 +364,7 @@ export function importPlan(found: Found, options: ImportOptions): ImportPlan {
           `skill ${skill.name}`,
         );
     }
-  const carried = carrySkills(found.skills, skills, write, {
-    options,
-    plan,
-  });
+  const carried = carrySkills(found.skills, skills, write, choosing);
   shareFolders([...skills, ...carried], options.skillFolders ?? [], plan);
   sayContents(
     [...skills, ...carried],

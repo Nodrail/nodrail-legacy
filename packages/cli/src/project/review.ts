@@ -37,8 +37,10 @@ export type Baseline = {
   remotes?: Record<string, string>;
   /** The `subject: none` checks as last locked, when the lock records any. */
   checks?: Record<string, DeclaredCheck>;
-  /** The lock compared with, when it records none: an older one never does. */
+  /** Why no checks can be compared with, when there are none. */
   noChecks?: string;
+  /** The lock compared with, when the nodrail.yaml beside it isn't its own. */
+  staleLock?: string;
 };
 
 const git = (root: string, args: string[]) =>
@@ -58,6 +60,7 @@ export function reviewBaseline(root: string, onDisk: Lock | null): Baseline {
           source: last.source,
           remotes: committedRemotes(root),
           ...checksIn(last.lock, `the last committed ${LOCK_FILE}`),
+          ...staleLock(last.lock, committedManifest(root), last.source),
         }
       : { text: "", source: last.source, remotes: {} };
   const checks = onDisk ? checksIn(onDisk, `${LOCK_FILE} on disk`) : {};
@@ -79,9 +82,51 @@ export function reviewBaseline(root: string, onDisk: Lock | null): Baseline {
       };
 }
 
-/** The checks a lock records, or that it records none. */
-export const checksIn = ({ checks }: Lock, where: string) =>
-  checks === undefined ? { noChecks: where } : { checks };
+/** The checks a lock records, or why there are none to compare with. */
+export const checksIn = (
+  { checks, unreadChecks }: Lock,
+  where: string,
+): Pick<Baseline, "checks" | "noChecks"> =>
+  checks !== undefined
+    ? { checks }
+    : {
+        noChecks: unreadChecks
+          ? `${where} has a \`# checks:\` line that can't be read, or more than one`
+          : `${where} records none with subject: none (an older nodrail never does)`,
+      };
+
+/** Says a lock wasn't made from the nodrail.yaml it was committed with. */
+const staleLock = (
+  lock: Lock,
+  manifest: string | null,
+  where: string,
+): Pick<Baseline, "staleLock"> =>
+  manifest !== null && sha256(manifest) !== lock.manifest.sha256
+    ? { staleLock: where }
+    : {};
+
+/** What to know of how the checks were compared, before the changes. */
+function checksCompared(
+  { checks, noChecks, staleLock }: Baseline,
+  plan: ProjectPlan,
+  changes: ReturnType<typeof checkChanges>,
+) {
+  if (noChecks !== undefined)
+    return [
+      `Checks: nothing to compare with: ${noChecks}.${changes.length > 0 ? " Each is shown as added." : ""}`,
+    ];
+  // Its line may have been edited to match: that a check is in it proves
+  // nothing, as nobody locked the nodrail.yaml it is in.
+  const same = Object.entries(plan.checks)
+    .filter(([name, { subject }]) => subject === "none" && checks?.[name])
+    .map(([name]) => name)
+    .filter((name) => !changes.some((change) => change.name === name));
+  return staleLock !== undefined && same.length > 0
+    ? [
+        `Checks: ${same.join(", ")} ${same.length > 1 ? "match" : "matches"} ${staleLock}, so no change is shown, but that lock wasn't made from the nodrail.yaml beside it. Read the ${same.length > 1 ? "checks" : "check"} in nodrail.yaml yourself.`,
+      ]
+    : [];
+}
 
 /**
  * The lock as last committed, or why there is none to compare with; null
@@ -237,10 +282,7 @@ function pendingSources(plan: ProjectPlan, use: ModuleUse) {
 export function reviewText(baseline: Baseline, plan: ProjectPlan) {
   const lines: string[] = [];
   const checks = checkChanges(baseline.checks ?? {}, plan.checks);
-  if (checks.length > 0 && baseline.noChecks !== undefined)
-    lines.push(
-      `Checks: nothing to compare with, as ${baseline.noChecks} records none (an older nodrail never does), so each is shown as added.`,
-    );
+  lines.push(...checksCompared(baseline, plan, checks));
   if (plan.effective) {
     const before = reviewed(baseline);
     const changes = [

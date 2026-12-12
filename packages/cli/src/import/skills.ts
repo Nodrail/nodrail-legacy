@@ -2,36 +2,59 @@
 // plugin's others. A skill is someone's instructions and can run commands of
 // its own, so one that does waits until the person names it.
 import { createHash } from "node:crypto";
-import type { FoundSkill } from "./found.ts";
+import { posix } from "node:path";
+import { HOST_NAMES, type Runtime } from "../setup/state.ts";
+import type { Found, FoundSkill } from "./found.ts";
 import type { FoundAgent } from "./hosts.ts";
-import { PROJECT } from "./places.ts";
+import { PROJECT, SKILL_FOLDERS } from "./places.ts";
 import type { ImportOptions, ImportPlan } from "./plan.ts";
 import type { Write } from "./resources.ts";
 import { skillRuns } from "./skill-runs.ts";
 
+/** Skills that wait for the person to name them, and who'd get each newly. */
+export type Waiting = ReadonlyMap<FoundSkill, Runtime[]>;
+
 /**
- * Whether a skill waits for the person to name it: it runs commands or
- * allows tools by itself, and no host loads it in this project yet. One in
- * a host's own skills folder here already does what it does.
+ * The skills that wait for the person to name them: each runs commands or
+ * allows tools by itself, and a host nodrail.yaml is for doesn't load it in
+ * this project yet. apply gives every one of those hosts a copy, so being in
+ * one host's folder says nothing for another.
  */
-const waits = (skill: FoundSkill, options: ImportOptions) =>
-  skill.place === null &&
-  !options.allowSkills?.includes(skill.name) &&
-  skillRuns(skill).length > 0;
+export function waitingSkills(found: Found, options: ImportOptions): Waiting {
+  const loads = (host: Runtime, skill: FoundSkill) =>
+    found.skills.some(
+      (each) =>
+        each.place !== null &&
+        SKILL_FOLDERS[host].includes(posix.dirname(each.place)) &&
+        each.name === skill.name &&
+        sameFiles(each, skill),
+    );
+  const waiting = new Map<FoundSkill, Runtime[]>();
+  for (const skill of found.skills) {
+    if (options.allowSkills?.includes(skill.name)) continue;
+    const without = found.hosts.filter((host) => !loads(host, skill));
+    const inPlace = skill.place !== null && without.length === 0;
+    if (!inPlace && skillRuns(skill).length > 0) waiting.set(skill, without);
+  }
+  return waiting;
+}
 
 /** Names each skill left out for what it runs, and who goes without it. */
 function sayWaiting(
   skills: FoundSkill[],
   wanted: ReadonlyMap<string, string[]>,
-  options: ImportOptions,
-  plan: ImportPlan,
+  { options, plan, waiting }: Choosing,
 ) {
   for (const skill of skills) {
     const agents = wanted.get(skill.name) ?? [];
-    if (!waits(skill, options) || (agents.length === 0 && !skill.plugin))
-      continue;
+    const without = waiting.get(skill);
+    if (!without || (agents.length === 0 && !skill.plugin)) continue;
+    // Why one already in a host's folder waits all the same.
+    const newly = skill.place
+      ? `; ${without.map((host) => HOST_NAMES[host]).join(" and ")} ${without.length > 1 ? "don't" : "doesn't"} load it in this project today`
+      : "";
     plan.losses.push(
-      `${skill.from}: skill ${skill.name} has ${skillRuns(skill).join(", ")}, so it isn't copied${agents.length > 0 ? ` and ${agents.join(", ")} won't preload it` : ""}. Read it; to copy it as it is, import again with --allow-skill ${skill.name}`,
+      `${skill.from}: skill ${skill.name} has ${skillRuns(skill).join(", ")}, so it isn't copied${agents.length > 0 ? ` and ${agents.join(", ")} won't preload it` : ""}${newly}. Read it; to copy it as it is, import again with --allow-skill ${skill.name}`,
     );
   }
   for (const name of options.allowSkills ?? [])
@@ -39,13 +62,19 @@ function sayWaiting(
       plan.problems.push(`--allow-skill ${name}: no skill found has that name`);
 }
 
+type Choosing = {
+  options: ImportOptions;
+  plan: ImportPlan;
+  waiting: Waiting;
+};
+
 /** The skills agents preload, found by name; the rest stay as they are. */
 export function chooseSkills(
   agents: FoundAgent[],
   skills: FoundSkill[],
-  options: ImportOptions,
-  plan: ImportPlan,
+  choosing: Choosing,
 ) {
+  const { plan, waiting } = choosing;
   const byName = new Map<string, FoundSkill>();
   for (const skill of skills) {
     const earlier = byName.get(skill.name);
@@ -56,12 +85,12 @@ export function chooseSkills(
     else if (!earlier) byName.set(skill.name, skill);
   }
   const used = new Set<string>();
-  const waiting = new Map<string, string[]>();
+  const wanted = new Map<string, string[]>();
   for (const agent of agents)
     agent.skills = agent.skills.filter((name) => {
       const skill = byName.get(name);
-      if (skill && waits(skill, options)) {
-        waiting.set(name, [...(waiting.get(name) ?? []), agent.name]);
+      if (skill && waiting.has(skill)) {
+        wanted.set(name, [...(wanted.get(name) ?? []), agent.name]);
         return false;
       }
       if (skill) {
@@ -73,9 +102,9 @@ export function chooseSkills(
       );
       return false;
     });
-  sayWaiting([...byName.values()], waiting, options, plan);
+  sayWaiting([...byName.values()], wanted, choosing);
   for (const skill of skills)
-    if (used.has(skill.name) || waiting.has(skill.name)) continue;
+    if (used.has(skill.name) || wanted.has(skill.name)) continue;
     else if (skill.place)
       plan.kept.push(
         `${skill.place}: no agent preloads this skill, so it stays as it is; the host keeps offering it and your policy decides which agents may load it`,
@@ -98,14 +127,14 @@ export function carrySkills(
   skills: FoundSkill[],
   preloaded: FoundSkill[],
   write: Write,
-  { options, plan }: { options: ImportOptions; plan: ImportPlan },
+  { plan, waiting }: Choosing,
 ) {
   const carried: FoundSkill[] = [];
   for (const skill of skills) {
     const { name, from } = skill;
     if (
       !skill.plugin ||
-      waits(skill, options) ||
+      waiting.has(skill) ||
       [...preloaded, ...carried].some((each) => each.name === name)
     )
       continue;

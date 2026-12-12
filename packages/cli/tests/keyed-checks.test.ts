@@ -339,9 +339,82 @@ test("a lock that records no checks says there is nothing to compare them with",
   const { code, out } = await project.run("policy", "lock");
   expect(code).toBe(0);
   expect(out).toContain(
-    "Checks: nothing to compare with, as the last committed nodrail.lock.yaml records none (an older nodrail never does), so each is shown as added.",
+    "Checks: nothing to compare with: the last committed nodrail.lock.yaml records none with subject: none (an older nodrail never does). Each is shown as added.",
   );
   expect(out).toMatch(/granted\s+check approval/);
+});
+
+test("it says so too when the check went from nodrail.yaml with the line", async () => {
+  const { project } = await lockedOn("ENG-9");
+  project.write(
+    "nodrail.lock.yaml",
+    project.read("nodrail.lock.yaml").replace(/^# checks: .*\n/m, ""),
+  );
+  project.write(
+    "nodrail.yaml",
+    MANIFEST().slice(0, MANIFEST().indexOf("keys:")),
+  );
+  project.write(
+    "policy.yaml",
+    "- rule: Push\n  command: { prefix: git push }\n  effect: allow\n",
+  );
+  committed(project.cwd);
+  const { code, out, err } = await project.run("policy", "lock");
+  expect(code, err).toBe(0);
+  expect(out).toContain(
+    "Checks: nothing to compare with: the last committed nodrail.lock.yaml records none with subject: none (an older nodrail never does).",
+  );
+  expect(out).not.toContain("shown as added");
+});
+
+test.each<[string, (line: string) => string]>([
+  [
+    "two lines, the first one matching",
+    (line) => `${line.replace("asked about", "asked now about")}\n${line}`,
+  ],
+  ["a line that isn't JSON", (line) => line.replace("{", "{{")],
+  ["a line that isn't checks", () => '# checks: {"approval":{"run":"x"}}'],
+])("%s in the lock can't be read, and is said", async (_n, edited) => {
+  const { project } = await lockedOn("ENG-9");
+  project.write(
+    "nodrail.yaml",
+    MANIFEST().replace("asked about", "asked now about"),
+  );
+  project.write(
+    "nodrail.lock.yaml",
+    project
+      .read("nodrail.lock.yaml")
+      .replace(/^# checks: .*/m, (line) => edited(line)),
+  );
+  committed(project.cwd);
+  const { code, out, err } = await project.run("policy", "lock");
+  expect(code, err).toBe(0);
+  expect(out).toContain(
+    "Checks: nothing to compare with: the last committed nodrail.lock.yaml has a `# checks:` line that can't be read, or more than one. Each is shown as added.",
+  );
+  expect(out).toMatch(/granted\s+check approval/);
+  expect(project.read("nodrail.lock.yaml").match(/^# checks:/gm)).toHaveLength(
+    1,
+  );
+});
+
+test("a stale lock whose line was made to match the changed check is said", async () => {
+  const { project } = await lockedOn("ENG-9");
+  const change = (file: string) =>
+    project.write(
+      file,
+      project.read(file).replace("asked about", "asked now about"),
+    );
+  change("nodrail.yaml");
+  change("nodrail.lock.yaml");
+  committed(project.cwd);
+  const said =
+    "Checks: approval matches the last committed nodrail.lock.yaml, so no change is shown, but that lock wasn't made from the nodrail.yaml beside it. Read the check in nodrail.yaml yourself.";
+  expect((await project.run("policy", "lock")).out).toContain(said);
+  // Locked and committed, the two agree again.
+  committed(project.cwd);
+  project.write("nodrail.yaml", `${project.read("nodrail.yaml")}# a note\n`);
+  expect((await project.run("policy", "lock")).out).not.toContain(said);
 });
 
 test("the lock records the checks in a line other versions skip, and only then", async () => {

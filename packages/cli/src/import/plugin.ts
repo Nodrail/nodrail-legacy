@@ -27,7 +27,6 @@ export type PluginDiscovery = {
     notes: string[];
     pluginLosses: string[];
   };
-  readonly roots: Roots;
   readonly skip: (skipped: Skipped) => void;
   kind(full: string, roots?: Roots): "file" | "folder" | null;
   source(full: string, roots: Roots): SourceFile;
@@ -279,9 +278,13 @@ function renameTools(agents: FoundAgent[], name: string) {
 
 /** Reads the plugin at `folder`, as `given` on the command line. */
 export function readPlugin(d: PluginDiscovery, folder: string, given: string) {
-  const roots: Roots = [...d.roots, realRoot(folder)];
+  // Nothing beside the plugin, the project's other files included: a link in
+  // it could lead to any of them, such as .env.
+  const roots: Roots = Object.assign([realRoot(folder)], {
+    only: "the plugin's folder",
+  });
   const path = join(folder, ".claude-plugin", "plugin.json");
-  if (d.kind(path, roots) !== "file")
+  if (d.kind(path, roots) !== "file" || !within(realpathSync(path), roots))
     throw new CliError(
       `${given}: not a Claude Code plugin (no .claude-plugin/plugin.json there).`,
     );

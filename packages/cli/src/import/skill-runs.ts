@@ -7,11 +7,22 @@ import type { FoundSkill } from "./found.ts";
 
 const FRONTMATTER =
   /^﻿?\s*---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
-/** `` !`command` `` anywhere in the text, code samples too: better one too many. */
+// Commands are looked for anywhere in the text, code samples too: one too
+// many only asks the person to read the skill, and one missed runs.
+/** `` !`command` ``. */
 const INLINE = /!`([^`]+)`/g;
-/** A fenced block opened with ```` ```! ````. */
-const BLOCK =
-  /^[ \t]*(?:`{3,}|~{3,})![^\n]*\n([\s\S]*?)(?:^[ \t]*(?:`{3,}|~{3,})|$(?![\s\S]))/gm;
+/**
+ * A block whose fence is followed by `!`, up to the next fence or the end:
+ * also in a list item or a quote, after other text, or on one line.
+ */
+const BLOCK = /(?:```|~~~)[ \t]*!([\s\S]*?)(?=```|~~~|$)/g;
+
+/**
+ * Whether a file's name is SKILL.md where letter case doesn't count, as on
+ * macOS and Windows, where a host opens it by that name. With `u`, also
+ * for the two letters Unicode folds to S and K.
+ */
+export const isSkillFile = (name: string) => /^SKILL\.md$/iu.test(name);
 
 const shown = (values: string[], most = 3) => {
   const short = values.map((value) => {
@@ -45,10 +56,16 @@ const fieldOf = (fields: Record<string, unknown>, name: string) =>
   )?.[1];
 
 /** What a skill runs or allows by itself, each said; none for most skills. */
-export function skillRuns(skill: Pick<FoundSkill, "files">): string[] {
-  const file = skill.files.find(({ path }) => path === "SKILL.md");
-  if (!file) return [];
-  const text = file.content.toString("utf8");
+export const skillRuns = (skill: Pick<FoundSkill, "files">): string[] => [
+  // A disk that tells case apart can hold more than one.
+  ...new Set(
+    skill.files
+      .filter(({ path }) => isSkillFile(path))
+      .flatMap(({ content }) => runsIn(content.toString("utf8"))),
+  ),
+];
+
+function runsIn(text: string): string[] {
   const fields = frontmatter(text);
   const runs: string[] = [];
   if (fields === null) runs.push("frontmatter nodrail can't read");
@@ -68,7 +85,8 @@ export function skillRuns(skill: Pick<FoundSkill, "files">): string[] {
       `allowed-tools (${shown(allowed.map((tool) => (typeof tool === "string" ? tool : JSON.stringify(tool))))})`,
     );
   const commands = [...text.matchAll(INLINE), ...text.matchAll(BLOCK)].map(
-    ([, command]) => command!,
+    // A quoted block's `>` isn't part of its command.
+    ([, command]) => command!.replace(/^[ \t]*>/gm, ""),
   );
   if (commands.length > 0)
     runs.push(`commands run when it loads (${shown(commands)})`);

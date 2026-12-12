@@ -139,6 +139,8 @@ export type Lock = z.infer<typeof lockShape> & {
    * when there are none, or an older nodrail wrote the lock.
    */
   checks?: Record<string, CheckConfig>;
+  /** Its checks line can't be read, or there are several: `checks` is absent. */
+  unreadChecks?: true;
 };
 
 const HEADER = `# Written by \`nodrail add\` and \`nodrail policy lock\`. Commit it with
@@ -160,20 +162,21 @@ const checksLine = (checks: Lock["checks"]) =>
         (each) => `\\u${each.charCodeAt(0).toString(16).padStart(4, "0")}`,
       )}\n`;
 
-/** The checks a lock's opening comment records, or undefined. */
-function checksIn(text: string): Lock["checks"] {
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.startsWith("#")) return undefined;
-    if (!line.startsWith(CHECKS)) continue;
-    try {
-      // Read as nodrail.yaml is, so a default added since is no change.
-      return declaredChecks.safeParse(JSON.parse(line.slice(CHECKS.length)))
-        .data;
-    } catch {
-      return undefined;
-    }
+/** The checks a lock's comment line records, if it has one, and only one. */
+function checksIn(text: string): Pick<Lock, "checks" | "unreadChecks"> {
+  const lines = text.split(/\r?\n/).filter((line) => line.startsWith(CHECKS));
+  if (lines.length === 0) return {};
+  // nodrail writes one: with more, none says which was reviewed.
+  if (lines.length > 1) return { unreadChecks: true };
+  try {
+    // Read as nodrail.yaml is, so a default added since is no change.
+    const checks = declaredChecks.safeParse(
+      JSON.parse(lines[0]!.slice(CHECKS.length)),
+    ).data;
+    return checks ? { checks } : { unreadChecks: true };
+  } catch {
+    return { unreadChecks: true };
   }
-  return undefined;
 }
 
 /** The checks a lock records: those about nothing in the work. */
@@ -332,6 +335,8 @@ export function sourcesOf(lock: Lock, content: Hashed[]): Hashed[] {
  * would otherwise read back as a number.
  */
 export function lockText({ checks, ...lock }: Lock) {
+  // Said to whoever reads a lock, never written to one.
+  delete lock.unreadChecks;
   const document = new Document(lock);
   visit(document, {
     Pair(_key, pair) {
@@ -373,8 +378,7 @@ export function readLock(text: string): Lock | string {
     return `nodrail.lock.yaml uses lock format ${String(value.lock)}; this nodrail reads ${LOCK_SCHEMA} and ${LOCK_WORKSPACE}. Update nodrail.`;
   const lock = lockShape.safeParse(value);
   if (!lock.success) return "nodrail.lock.yaml is damaged";
-  const checks = checksIn(text);
-  return checks === undefined ? lock.data : { ...lock.data, checks };
+  return { ...lock.data, ...checksIn(text) };
 }
 
 export const pinsOf = (lock: Lock | null) =>

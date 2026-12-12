@@ -93,7 +93,7 @@ Every field, file or server Nodrail has no place for is listed under **Can't car
 - **Hooks** aren't carried. While the plugin stays installed they keep running beside Nodrail's hook, which judges agents' tool calls, not what another hook runs; put what they check in rules or checks to have Nodrail enforce it.
 - **Commands**, output styles and every other part of the plugin aren't carried either, each named under **Can't carry over**.
 
-A plugin's skills are someone else's instructions and scripts. Import copies them as they are, without execute permission, and doesn't judge what they say: read each before you commit it. Import never follows a link out of the plugin, or writes through a link in `.claude/skills/`. It names what it leaves out: a link it doesn't follow, a file over 1 MB, a skill's own `.git`, a skill whose folder name has anything but letters, digits, `-` and `_`. It names a `.claude` folder inside a skill, which a host working there may load as its own setup. A long list of files is shortened; `--dry-run --json` lists them all. A skill that names `${CLAUDE_PLUGIN_ROOT}` is copied and listed under **Can't carry over**, as only an installed plugin has that folder: change it to a path in the project.
+A plugin's skills are someone else's instructions and scripts. Import copies them as they are, without execute permission, and doesn't judge what they say: read each before you commit it. Import never follows a link out of the plugin, also one to another file of your project, or writes through a link in `.claude/skills/`. It names what it leaves out: a link it doesn't follow, a file over 1 MB, a skill's own `.git`, a skill whose folder name has anything but letters, digits, `-` and `_`. It names a `.claude` folder inside a skill, which a host working there may load as its own setup. A long list of files is shortened; `--dry-run --json` lists them all. A skill that names `${CLAUDE_PLUGIN_ROOT}` is copied and listed under **Can't carry over**, as only an installed plugin has that folder: change it to a path in the project.
 
 Once `nodrail.yaml` carries its agents and skills, uninstall the plugin, or the host offers each of them twice. To keep a plugin as a plugin instead, declare it under [`plugins`](objects/plugins.md).
 
@@ -108,7 +108,9 @@ And **`allowed-tools`** lets the tools it names run without Claude Code asking y
 
 So import doesn't copy a skill that has any of them, or frontmatter it can't read, whether an agent preloads it or not. It lists what each one has under **Can't carry over**. Read the skill, then name it to copy it as it is, as in `nodrail import --plugin ./vendor/kit --allow-skill deploy`. `--allow-skill` can be given more than once.
 
-A skill already in this project's own `.claude/skills`, `.agents/skills` or `.github/skills` is carried without it, as your host loads it today; import lists what it has under **Notes**.
+Import looks for these anywhere in the skill's text, examples included, and takes a `SKILL.md` in any letter case, as macOS and Windows do. So it may hold back a skill that only shows such a command; it doesn't run anything to find out.
+
+A skill this project already has is carried without being named only when every host `nodrail.yaml` is for loads it today: Claude Code from `.claude/skills`, Codex from `.agents/skills`, Copilot from either or `.github/skills`. `apply` gives each of those hosts a copy, so a skill only Codex has would be new to Claude Code, and waits. For one that is carried, import lists what it has under **Notes**. Read those again before you add a host to `nodrail.yaml`.
 
 ## Your host files, after apply
 
