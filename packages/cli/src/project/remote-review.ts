@@ -104,7 +104,7 @@ export function remoteLines(
   const changes = remoteChanges(remotes ?? {}, plan).map((line) => `  ${line}`);
   if (noRemotes !== undefined)
     return [
-      `Remote servers: nothing to compare with: ${noRemotes}. Each is shown as added, and one that is gone can't be shown.`,
+      `Remote servers: nothing to compare with: ${noRemotes}.${changes.length > 0 ? " Each is shown as added." : ""} If one is gone, it can't be shown.`,
       ...changes,
     ];
   return changes.length > 0

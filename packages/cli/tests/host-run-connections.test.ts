@@ -449,7 +449,7 @@ describe("policy lock", () => {
   });
 
   const UNKNOWN = "Remote servers: nothing to compare with: ";
-  const GONE = "one that is gone can't be shown";
+  const GONE = "If one is gone, it can't be shown";
 
   test("says so when the lock's own nodrail.yaml isn't there to compare", async () => {
     const { p } = await committed();
