@@ -72,8 +72,12 @@ export function skipping<T>(
   }
 }
 
-/** The real paths links may lead into. */
-export type Roots = readonly string[];
+/**
+ * The real paths links may lead into: the project first, then what import
+ * was pointed at. `only` names the one folder they are, when it isn't the
+ * project.
+ */
+export type Roots = readonly string[] & { readonly only?: string };
 
 /** Whether a real path is a root or inside one. */
 export function within(real: string, roots: Roots) {
@@ -168,7 +172,7 @@ function followLink(full: string, roots: Roots) {
     throw new Skipped(
       full,
       (show) =>
-        `${show(full)} is a link to ${targetOf(target, show)}, which leads outside the project${pointed(roots) ? " and the folder import was pointed at; nodrail import reads only inside them" : "; nodrail import reads only inside it"}`,
+        `${show(full)} is a link to ${targetOf(target, show)}, which leads outside ${roots.only ?? "the project"}${roots.only ? "; its files are read only from inside it" : pointed(roots) ? " and the folder import was pointed at; nodrail import reads only inside them" : "; nodrail import reads only inside it"}`,
       "outside",
       regularFile(real) ? real : null,
     );
@@ -233,11 +237,14 @@ export function readSource(
  * Every file under a folder, by path relative to it. A link inside is
  * followed only into the roots, and a folder reached twice is a loop. With
  * `skip`, a link it doesn't follow is handed to it and the walk goes on.
+ * Git's own `.git`, a folder or a worktree's file, is never read: `git` is
+ * handed each.
  */
 export function walk(
   folder: string,
   roots: Roots,
   skip?: (skipped: Skipped) => void,
+  git?: (path: string) => void,
 ): string[] {
   const found: string[] = [];
   const folders = new Set<string>();
@@ -253,6 +260,10 @@ export function walk(
     folders.add(real);
     for (const entry of readdirSync(full).sort()) {
       const inside = relativePath ? `${relativePath}/${entry}` : entry;
+      if (entry.toLowerCase() === ".git") {
+        git?.(inside);
+        continue;
+      }
       skipping(() => {
         const kind = kindAt(join(folder, inside), roots);
         if (kind === "folder") visit(inside);

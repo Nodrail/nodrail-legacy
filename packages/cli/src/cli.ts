@@ -184,6 +184,7 @@ const commands: Record<string, Entry> = {
       "strict",
       "copy",
       "follow-links",
+      "allow-skill",
       "watch",
     ],
     validate: ({ values }) => checkImportArgs(values),

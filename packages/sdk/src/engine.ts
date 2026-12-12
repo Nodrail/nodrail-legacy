@@ -187,7 +187,9 @@ export {
 } from "./budget-ledger.ts";
 export type { EvidenceReader, RemoteStatus } from "./run-evidence.ts";
 export {
+  checkChanges,
   permissionChanges,
+  type DeclaredCheck,
   type PermissionChange,
   type PermissionImpact,
 } from "./permission-changes.ts";

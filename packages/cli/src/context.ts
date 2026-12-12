@@ -61,6 +61,7 @@ export type Values = {
   strict?: boolean;
   copy?: boolean;
   "follow-links"?: boolean;
+  "allow-skill"?: string[];
   all?: boolean;
   cases?: string;
   event?: string;
@@ -74,6 +75,12 @@ export type Command = {
   args: string[];
   url: string;
   api(root?: string): Promise<NodrailApi>;
+  /** The Nodrail a project folder uses, and the token for it, if any. */
+  login(root?: string): Promise<{
+    url: string;
+    workspace: string | undefined;
+    token: string | null;
+  }>;
   /** Machine output on stdout, or the person's text. */
   print(value: unknown, text: () => string): void;
   /** Notes for the person; on stderr with --json so stdout stays parseable. */
@@ -95,16 +102,22 @@ export async function commandFor(
       ? resolveUrl({}, connection.url)
       : resolveUrl(io.env, values.url, origin);
   const url = urlFor(project);
+  const at = (root: string) => (root === io.cwd ? project : connectionAt(root));
+  const login = async (root = io.cwd) => {
+    const connection = at(root);
+    const destination = urlFor(connection);
+    const workspace = values.workspace ?? connection?.workspace;
+    const token = await resolveToken(io.env, io.home, destination, workspace);
+    return { url: destination, workspace, token };
+  };
   return {
     io,
     values,
     args,
     url,
     async api(root = io.cwd) {
-      const connection = root === io.cwd ? project : connectionAt(root);
-      const destination = urlFor(connection);
-      const workspace = values.workspace ?? connection?.workspace;
-      const token = await resolveToken(io.env, io.home, destination, workspace);
+      const connection = at(root);
+      const { url: destination, workspace, token } = await login(root);
       if (!token)
         throw new CliError(
           `Not logged in to ${destination}. Run \`nodrail login --url ${destination}\`, or set NODRAIL_TOKEN.${heldBackToken(io.env, destination)}`,
@@ -117,6 +130,7 @@ export async function commandFor(
         fetch: io.fetch,
       });
     },
+    login,
     print(value, text) {
       // JSON escapes control characters itself; text is checked once more.
       io.out(

@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, parse, resolve, sep } from "node:path";
+import { globSegment } from "./secrets.ts";
 import { canonicalPath, pathWithinLimits, withoutNamespace } from "./paths.ts";
 
 export const GLOB = /[*?[]/;
@@ -21,4 +22,11 @@ export function wildcardParts(word: string, cwd: string) {
     folder: canonicalPath(resolve(base, join(root, ...parts.slice(0, first)))),
     rest: parts.slice(first),
   };
+}
+
+/** Whether a segment as written could name `name`; a wildcard skips dotfiles. */
+export function segmentMatches(segment: string, name: string) {
+  if (!GLOB.test(segment)) return segment.toLowerCase() === name.toLowerCase();
+  if (name.startsWith(".") && !segment.startsWith(".")) return false;
+  return globSegment(segment)(name);
 }
