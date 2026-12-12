@@ -5,6 +5,7 @@ import {
 } from "@nodrail/sdk";
 import {
   compilePolicies,
+  declaredChecks,
   GENERAL_ENGINE_LEVEL,
   isRemote,
   QUERY_ENGINE_LEVEL,
@@ -24,6 +25,7 @@ import {
 } from "@nodrail/sdk/yaml";
 import { Document, isScalar, parse, Scalar, visit } from "yaml";
 import { z } from "zod";
+import type { CheckConfig } from "./check-result.ts";
 import { workspaceDigest, type Hashed } from "./workspace.ts";
 import { lockedContracts } from "../contracts/changes.ts";
 import {
@@ -130,12 +132,61 @@ const lockShape = z
       (lock.contracts === undefined) === (lock.contractsBaseline === undefined),
   );
 
-export type Lock = z.infer<typeof lockShape>;
+export type Lock = z.infer<typeof lockShape> & {
+  /**
+   * The checks with `subject: none` as last locked, whole, for the next
+   * permission review: they run as the person, outside the work. Empty
+   * when there are none; absent when an older nodrail wrote the lock.
+   */
+  checks?: Record<string, CheckConfig>;
+  /** Its checks line can't be read, or there are several: `checks` is absent. */
+  unreadChecks?: true;
+};
 
 const HEADER = `# Written by \`nodrail add\` and \`nodrail policy lock\`. Commit it with
 # nodrail.yaml. \`nodrail policy export --frozen\` checks every file below
 # against it and refuses to export anything that differs.
 `;
+
+/**
+ * The checks go in a comment: a lock key an older nodrail doesn't know makes
+ * it refuse the whole lock (0.13.2 calls it damaged), and it skips this. It
+ * is one line of ASCII JSON, so no command in it can end the line.
+ */
+const CHECKS = "# checks: ";
+const checksLine = (checks: Lock["checks"]) =>
+  checks === undefined
+    ? ""
+    : `${CHECKS}${JSON.stringify(checks).replace(
+        /[\u007f-\uffff]/g,
+        (each) => `\\u${each.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      )}\n`;
+
+/** The checks a lock's comment line records, if it has one, and only one. */
+function checksIn(text: string): Pick<Lock, "checks" | "unreadChecks"> {
+  const lines = text.split(/\r?\n/).filter((line) => line.startsWith(CHECKS));
+  if (lines.length === 0) return {};
+  // nodrail writes one: with more, none says which was reviewed.
+  if (lines.length > 1) return { unreadChecks: true };
+  try {
+    // Read as nodrail.yaml is, so a default added since is no change.
+    const checks = declaredChecks.safeParse(
+      JSON.parse(lines[0]!.slice(CHECKS.length)),
+    ).data;
+    return checks ? { checks } : { unreadChecks: true };
+  } catch {
+    return { unreadChecks: true };
+  }
+}
+
+/**
+ * The checks a lock records: those about nothing in the work. None is said
+ * too (`{}`), so a line taken out isn't read as a project that had none.
+ */
+const checksFor = (checks: Record<string, CheckConfig>) =>
+  Object.fromEntries(
+    Object.entries(checks).filter(([, check]) => check.subject === "none"),
+  );
 
 /**
  * The engine level a lock asks for, so a nodrail that can't read its policy
@@ -196,6 +247,8 @@ export function lockFor(input: {
   content: Hashed[] | null;
   /** The declared contracts (preview), or null: the lock then has none. */
   contracts?: CompiledContracts | null;
+  /** The checks nodrail.yaml declares. */
+  checks?: Record<string, CheckConfig>;
 }): Lock {
   const { resolution, manifest, catalog, effective, content } = input;
   const lock: Lock = {
@@ -227,6 +280,7 @@ export function lockFor(input: {
     order: resolution.sources.map((source) => source.name),
     effective: effective === null ? null : { sha256: sha256(effective) },
     baseline: effective ?? input.previous?.baseline ?? "",
+    checks: checksFor(input.checks ?? {}),
   };
   // Contracts and the workspace go before the baseline, which is long.
   const { baseline, ...rest } = lock;
@@ -281,7 +335,9 @@ export function sourcesOf(lock: Lock, content: Hashed[]): Hashed[] {
  * The lock as text. Hashes are quoted: one that happens to be all digits
  * would otherwise read back as a number.
  */
-export function lockText(lock: Lock) {
+export function lockText({ checks, ...lock }: Lock) {
+  // Said to whoever reads a lock, never written to one.
+  delete lock.unreadChecks;
   const document = new Document(lock);
   visit(document, {
     Pair(_key, pair) {
@@ -293,8 +349,17 @@ export function lockText(lock: Lock) {
         pair.value.type = Scalar.QUOTE_DOUBLE;
     },
   });
-  return HEADER + document.toString({ lineWidth: 0, blockQuote: "literal" });
+  return (
+    HEADER +
+    checksLine(checks) +
+    document.toString({ lineWidth: 0, blockQuote: "literal" })
+  );
 }
+
+/** Whether two locks pin the same, whichever nodrail wrote each. */
+export const sameLock = (a: Lock, b: Lock) =>
+  lockText({ ...a, checks: undefined }) ===
+  lockText({ ...b, checks: undefined });
 
 /** The lock, or a reason it can't be read. */
 export function readLock(text: string): Lock | string {
@@ -313,7 +378,8 @@ export function readLock(text: string): Lock | string {
   )
     return `nodrail.lock.yaml uses lock format ${String(value.lock)}; this nodrail reads ${LOCK_SCHEMA} and ${LOCK_WORKSPACE}. Update nodrail.`;
   const lock = lockShape.safeParse(value);
-  return lock.success ? lock.data : "nodrail.lock.yaml is damaged";
+  if (!lock.success) return "nodrail.lock.yaml is damaged";
+  return { ...lock.data, ...checksIn(text) };
 }
 
 export const pinsOf = (lock: Lock | null) =>

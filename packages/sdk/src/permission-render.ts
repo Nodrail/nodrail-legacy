@@ -44,7 +44,8 @@ export function renderPermissionChanges(changes: PermissionChange[]): string {
   let last = { agent: "", operation: "", resource: "" };
   for (const change of sortChanges(changes)) {
     const agent = agentHeading(change);
-    const operation = change.operation ?? "Budgets";
+    const operation =
+      change.operation ?? (change.entry === "check" ? "Checks" : "Budgets");
     const fresh = agent !== last.agent;
     if (fresh) lines.push("", agent);
     if (fresh || operation !== last.operation) lines.push(`  ${operation}`);

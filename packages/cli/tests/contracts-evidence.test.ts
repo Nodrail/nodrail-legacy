@@ -7,6 +7,7 @@
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import {
+  beforeChecksLine,
   fileOf,
   hookDocument,
   locked,
@@ -113,11 +114,11 @@ const effective = (p: ReturnType<typeof project>) =>
   fileOf(planFor(p, "claude-code"), ".nodrail/effective.yaml");
 
 describe("a project without evidence", () => {
-  test("keeps its lock and contracts entry byte for byte", async () => {
+  test("keeps its lock, but for the empty checks line, and contracts entry byte for byte", async () => {
     const p = await locked(WITHOUT);
-    await expect(p.read("nodrail.lock.yaml")).toMatchFileSnapshot(
-      "./fixtures/contracts-source/nodrail.lock.yaml",
-    );
+    await expect(
+      beforeChecksLine(p.read("nodrail.lock.yaml")),
+    ).toMatchFileSnapshot("./fixtures/contracts-source/nodrail.lock.yaml");
     await expect(effective(p)).toMatchFileSnapshot(
       "./fixtures/contracts-source/effective.yaml",
     );
