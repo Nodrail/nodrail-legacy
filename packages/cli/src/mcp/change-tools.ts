@@ -47,6 +47,7 @@ const describePreview = (preview: Preview) =>
     `Changed: ${names(preview.changed)}`,
     `Removed: ${names(preview.removed)}`,
     `From revision ${preview.policy_revision}.`,
+    ...preview.warnings.map(({ message }) => `Warning: ${visible(message)}`),
   ].join("\n");
 
 const notConfirmed = {

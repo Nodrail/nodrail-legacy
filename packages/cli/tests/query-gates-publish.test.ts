@@ -40,12 +40,19 @@ describe("publishing a gate on a saved query", () => {
   test("goes ahead with one that lists it", async () => {
     expect(
       await unservedFeature(GATED, async () => ({
-        features: ["gate.query"],
+        features: ["gate.query", "step.keys"],
       })),
     ).toBeNull();
   });
 
-  const lists = async () => ({ features: ["gate.query"] });
+  test("per key is refused by one that counts steps by their run's key", async () => {
+    const old = async () => ({ features: ["gate.query"] });
+    expect(await unservedFeature(GATED, old)).toContain("step.keys");
+    const whole = GATED.replace(", per: key.issue", "");
+    expect(await unservedFeature(whole, old)).toBeNull();
+  });
+
+  const lists = async () => ({ features: ["gate.query", "step.keys"] });
 
   test("is refused when its key stays on each machine, naming the key", async () => {
     const said = await unservedFeature(
@@ -124,6 +131,7 @@ connect:
     expect(more).toEqual([]);
     expect(note).toContain("Gate Shipped");
     expect(note).toContain("from its own machine's runs");
+    expect(note).toContain("blocks every call");
   });
 
   test.each([

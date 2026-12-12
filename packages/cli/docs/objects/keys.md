@@ -5,7 +5,7 @@ A key is a value your team groups and limits its runs by: the issue a run works 
 **Stability: preview.** It works and is tested, and may change in a minor release; the changelog says how. See [Stability tiers](README.md#stability-tiers).
 
 - **Declared in:** `nodrail.yaml`, under `keys:` (or a rule file's `contracts` entry, for a policy used without a project). At most 16.
-- **Read by:** the hook, before each call (environment and branch) and after each dispatch (brief).
+- **Read by:** the hook, before each call until the run has a value (environment and branch), after each dispatch (brief), and again for a gate that reads the key.
 - **Shared:** only a key declared `share: cloud` ever leaves the machine.
 
 ## Minimal example
@@ -84,7 +84,14 @@ A value is a letter or digit, then letters, digits and `_ . : # @ + -`, at most 
 
 ## How it is enforced
 
-Each key's value is pinned in the run's ledger as a `run.key` event, so a run doesn't change value halfway: to work on another value, start another run (`NODRAIL_RUN`). The control plane keeps only the keys its live policy declares `share: cloud`, whatever a hook sends. A key read from the branch leaves inside the branch name whatever its `share`, because connected hooks send the run's key, `<repo>/<branch>`.
+- **A run's key is fixed once set.** The first value a run gets, from any source, is pinned in its ledger as a `run.key` event and stands until the run ends. Another value found later, from an earlier source in `from` too, is recorded as ignored, and the hook warns. The control plane keeps a run's first value the same way. One run covers one issue: to work on another, start another session on its branch, or one with another `NODRAIL_RUN`. A lead that hands out several issues needs one run for each.
+- **A step counts for the key it was made under:** the value its run had when the step started. A step that started before the run had a value counts for none, and so does a step whose brief names another value than the run's. If subagents start at the same time and one of their briefs names another value, none of them counts, because the host doesn't say which start belongs to which brief.
+- **A gate that reads a key checks it again at the call.** A requirement with `per: key.<name>` reads the environment and the branch. It holds when a `branch:` or `env:` source of the key gives another value than the run's, or when the run's value came from the branch and the branch gives none now (a detached HEAD, a rebase). The deny names both values. Calls that no such gate covers, and run limits, don't check. Recording evidence about a key is refused in the same case.
+- **After renaming a branch, start a new session.** The run keeps the value the old name gave, so a gate on the key holds if the new name gives another.
+
+`NODRAIL_RUN` is read from the environment the host was started with, not from a command an agent runs. Whoever starts the host chooses the run, so list a `branch:` source on a key that a gate reads: then a run named for one issue doesn't meet the gate on another issue's branch.
+
+The control plane keeps only the keys its live policy declares `share: cloud`, whatever a hook sends. A key read from the branch leaves inside the branch name whatever its `share`, because connected hooks send the run's key, `<repo>/<branch>`.
 
 ## Commands
 

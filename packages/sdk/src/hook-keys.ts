@@ -22,12 +22,7 @@ import { readRun, record, runFile } from "./ledger.ts";
 import { hasContracts, keysOf, type PolicyDocument } from "./policies.ts";
 import { ignoredKey, pinKey, pinnedKey, pinnedKeys } from "./run-keys.ts";
 import { keyMismatch } from "./key-mismatch.ts";
-import {
-  currentBranch,
-  git,
-  ledgerDirectory,
-  type Environment,
-} from "./run-key.ts";
+import { currentBranch, ledgerDirectory, type Environment } from "./run-key.ts";
 import type { RunEvent } from "./runs.ts";
 
 export type KeyPlace = {
@@ -209,9 +204,8 @@ export function keyProblems(
     try {
       return keyMismatch({ name, declaration }, pinned, {
         env: place.env,
-        // Never a branch read earlier in this process.
         branch: () =>
-          (branch ??= git(place.cwd, ["branch", "--show-current"])) || null,
+          (branch ??= currentBranch(place.cwd, { again: true })) || null,
       });
     } catch (error) {
       return `this run's ${name} can't be checked: ${(error as Error).message}`;

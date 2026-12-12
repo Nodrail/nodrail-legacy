@@ -4,10 +4,12 @@ import { gateQuery } from "./gate-query.ts";
 import { limitCalls } from "./limit-calls.ts";
 import { limitRetryAfter } from "./limit-retry-after.ts";
 import type { NeededFeature } from "./needed-feature.ts";
+import { stepKeys } from "./step-keys.ts";
 
 /** Each thing a policy may need of a server, the first said first. */
 export const NEEDED_FEATURES: readonly NeededFeature[] = [
   gateQuery,
+  stepKeys,
   limitCalls,
   evidenceKeyed,
   limitRetryAfter,

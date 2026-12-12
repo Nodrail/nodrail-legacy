@@ -18,7 +18,7 @@ export type LiveSources = {
 
 /** What to do: the run can't change, so the work goes on in another. */
 const otherRun = (value: string) =>
-  `start a new session on this branch, or one with another NODRAIL_RUN, and get what this gate needs for ${value} there`;
+  `start a new session on this branch, or one with another NODRAIL_RUN, and get ${value} reviewed and checked there`;
 
 /**
  * Why the run's value of a key can't be relied on now, or null: an

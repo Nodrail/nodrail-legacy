@@ -331,10 +331,14 @@ export function runKey(
   return pinned(join(sessions, name.slice(0, 32)), compute, pin);
 }
 
-/** The branch each folder is on, read once per hook process. */
+/**
+ * The branch each folder is on, read once per hook process; `again` reads it
+ * now, for a process that outlives one call and for a gate that asks whether
+ * it changed.
+ */
 const branches = new Map<string, string>();
-export function currentBranch(cwd: string) {
-  let branch = branches.get(cwd);
+export function currentBranch(cwd: string, { again = false } = {}) {
+  let branch = again ? undefined : branches.get(cwd);
   if (branch === undefined) {
     branch = git(cwd, ["branch", "--show-current"]);
     branches.set(cwd, branch);

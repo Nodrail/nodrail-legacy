@@ -284,6 +284,23 @@ describe("publishing", () => {
     expect(api.state.yaml).toBe(NEW_YAML);
   });
 
+  test("the person sees what the preview warns of", async () => {
+    const { api, call, asked } = await publisher("accept");
+    api.state.warnings = [
+      { line: 1, column: 1, message: "An older hook\nblocks every call" },
+    ];
+    const preview = JSON.parse(
+      (await call("preview_rules", { yaml: NEW_YAML })).text,
+    );
+    await call("publish_rules", {
+      yaml: NEW_YAML,
+      policy_revision: preview.policy_revision,
+      file_digest: preview.file_digest,
+    });
+    const warned = asked[0]?.split("\n").at(-1);
+    expect(warned).toMatch(/^Warning: An older hook.+blocks every call$/);
+  });
+
   test("declined, broken or stale publishes change nothing", async () => {
     const declined = await publisher("decline");
     const args = { yaml: NEW_YAML, policy_revision: 3, file_digest: "x" };

@@ -22,6 +22,7 @@ export {
 } from "./ledger.ts";
 export {
   checksDirectory,
+  currentBranch,
   git,
   machineLeaseDirectory,
   nodrailDirectory,
