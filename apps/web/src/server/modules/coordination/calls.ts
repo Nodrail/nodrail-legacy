@@ -28,21 +28,23 @@ export const callDigest = (beat: { call: string; session: string }) =>
 /**
  * The limits a starting call holds a place of, as its hook named them. A
  * policy that has such limits needs every call to say which it matches, even
- * none: a hook that doesn't say can't be taken to have matched none.
+ * none: a hook that doesn't say can't be taken to have matched none. Either
+ * way the policy and the hook don't agree, said with the one code whose
+ * message every hook shows (hook-policy-error.ts).
  */
 export function callLimits(beat: Beat, limits: readonly RunLimit[]) {
   if (beat.event !== "PreToolUse") return new Set<string>();
   const counted = limits.filter(countsCalls).map(({ id }) => id);
   if (counted.length && beat.calls === undefined)
     throw new AppError(
-      "INVALID_INPUT",
+      "RULE_CHANGED",
       "This policy limits active calls, so the access check must say which limits the call matches. Update the Nodrail hook.",
     );
   const named = new Set(beat.calls);
   for (const id of named)
     if (!counted.includes(id))
       throw new AppError(
-        "INVALID_INPUT",
+        "RULE_CHANGED",
         `Run limit ${id} doesn't count calls in this policy. Run nodrail plan.`,
       );
   if (named.size && !beat.call)

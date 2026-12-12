@@ -243,7 +243,7 @@ a project or an environment, and takes a policy with a limit
   Below engine level 12 it refuses the policy, and one that knows the level
   but not this change can't compile `count: calls` with `across: environment`.
   With `across: project` this server refuses each of its tool calls
-  (`INVALID_INPUT`, told to update), as its silence could hide a call the
+  (`RULE_CHANGED`, told to update), as its silence could hide a call the
   limit matches. Update the hooks before publishing such a limit.
 - **This hook with an older server:** `apply` and `rules push` refuse to
   publish the limit to a server that doesn't list `limit.calls`. If the

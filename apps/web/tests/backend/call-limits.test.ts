@@ -210,12 +210,13 @@ describe("a run limit that counts calls", () => {
   test("a hook that doesn't say what its call matches is refused, and told to update", async () => {
     const { w, token } = await published();
     const silent = await access(token, at("feat/a"), { event: "PreToolUse" });
-    expect(silent.status).toBe(422);
+    expect(silent.status).toBe(409);
+    expect(silent.json.error).toMatchObject({ code: "RULE_CHANGED" });
     expect(silent.json.error!.message).toContain("Update the Nodrail hook");
     const made = await starts(token, at("feat/a"), "claude-code:c1", {
       calls: "heavy,made-up",
     });
-    expect(made.status).toBe(422);
+    expect(made.status).toBe(409);
     expect(await held(w)).toBe(0);
     // Its other events are never refused.
     for (const event of ["SessionStart", "Stop", "SessionEnd"])
@@ -271,7 +272,7 @@ describe("a run limit that counts calls", () => {
     const named = await starts(token, at("feat/c"), callId(), {
       calls: "here",
     });
-    expect(named.status).toBe(422);
+    expect(named.status).toBe(409);
     expect(await held(w)).toBe(0);
   });
 });
