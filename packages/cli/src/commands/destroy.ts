@@ -1,3 +1,4 @@
+import { reviewableLines } from "@nodrail/sdk/ledger";
 import { disconnect, legacyEnrollment } from "../setup/disconnect.ts";
 import {
   appliedEnrollments,
@@ -45,7 +46,7 @@ function destroyText(plan: DestroyPlan) {
   if (plan.hosts.length === 0)
     return "Nothing here was set up by nodrail apply. Nothing was changed.";
   const width = Math.max(0, ...plan.steps.map((step) => step.path.length));
-  return [
+  return reviewableLines([
     `Destroy what nodrail apply set up for ${plan.hosts.map((host) => HOST_NAMES[host]).join(" and ")}`,
     "",
     "Files",
@@ -65,7 +66,7 @@ function destroyText(plan: DestroyPlan) {
       : []),
     "",
     ...plan.notes.map((note) => `  ${note}`),
-  ].join("\n");
+  ]);
 }
 
 /**

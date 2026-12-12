@@ -594,6 +594,58 @@ describe("text from a manifest", () => {
     }
   });
 
+  // Windows takes no such file name.
+  test.skipIf(windows)(
+    "is written out in a skill's file name in plan, apply and destroy",
+    async () => {
+      const p = await locked({
+        ...files("claude-code", ""),
+        "skills/release-notes/a\n  + fake.md": "x",
+      });
+      for (const args of [["plan"], ["apply", "--yes"], ["destroy", "--yes"]]) {
+        const { code, out, err } = await p.run(...args);
+        expect(code, err).toBe(0);
+        expect(out, args[0]).toContain("a\\u000a  + fake.md");
+        clean(out + err);
+      }
+    },
+  );
+
+  test("is written out when apply can't start its command", async () => {
+    const command = JSON.stringify("none\n  + fake");
+    const p = await locked(
+      files(
+        "claude-code",
+        `connections:\n  local:\n    command: ${command}\n    operations: { a: {} }\n`,
+      ),
+    );
+    const { code, out, err } = await p.run("apply", "--yes");
+    expect(code).not.toBe(0);
+    expect(out).toContain("didn't start");
+    clean(out + err);
+  });
+
+  test("is written out in what stops a lock, each problem on its line", async () => {
+    const missing = (name: string) =>
+      JSON.stringify(`./${name}\n  + fake.yaml`);
+    const p = project({
+      ...files("claude-code", ""),
+      "nodrail.yaml": `kind: nodrail.project/v1\nimports: [${missing("one")}, ${missing("two")}]\n`,
+    });
+    const { err } = await p.run("policy", "lock");
+    expect(err).toMatch(/one\\u000a .*\n.*two\\u000a /);
+    clean(err);
+  });
+
+  test("a YAML error keeps its lines, which point at the place", async () => {
+    const p = project({
+      ...files("claude-code", ""),
+      "resources/agents.yaml": "a: 1: 2\n",
+    });
+    const { err } = await p.run("policy", "lock");
+    expect(err).toMatch(/Not YAML: .*\n\n.*a: 1: 2\n +\^/);
+  });
+
   test("and a name from the person's settings in status", async () => {
     const p = await locked(files("claude-code", ""));
     expect((await p.run("apply", "--yes")).code).toBe(0);

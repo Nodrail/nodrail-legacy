@@ -30,6 +30,7 @@ export {
   reviewable,
   reviewableAddress,
   reviewableLine,
+  reviewableLines,
   visible,
   visibleLines,
 } from "./terminal-text.ts";

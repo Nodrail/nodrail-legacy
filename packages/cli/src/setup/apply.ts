@@ -1,3 +1,4 @@
+import { reviewableLines } from "@nodrail/sdk/ledger";
 import {
   ADOPTED_FILE,
   adoptedCopy,
@@ -264,11 +265,11 @@ export function applySetup(
     );
     if (left.length > 0)
       throw new CliError(
-        [
+        reviewableLines([
           "These changed while applying and were left as they are:",
           ...left.map((path) => `  ${path}`),
           `Run ${again.replace("nodrail apply", "nodrail plan")} to see where things stand.`,
-        ].join("\n"),
+        ]),
       );
     const settings = reviewed.merged[SETTINGS_FILE];
     if (reviewed.runtime === "claude-code" && settings)

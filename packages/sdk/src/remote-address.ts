@@ -14,7 +14,9 @@ const asUrl = (value: string) => {
 };
 
 /** A host with a label in `xn--` form; one ending in a digit may be an IP. */
-const XN_HOST = /^(?=(?:.*\.)?xn--)(?:[a-z0-9-]+\.)*[a-z][a-z0-9-]*$/;
+const XN_HOST = /^(?:[a-z0-9-]+\.)*[a-z][a-z0-9-]*$/;
+/** One that names nothing: it ends in `-`, as `xn--` alone does. */
+const XN_EMPTY = /(?:^|\.)xn--(?:[a-z0-9-]*-)?(?:\.|$)/;
 const STAND_IN = "stand-in.invalid";
 
 /**
@@ -22,16 +24,17 @@ const STAND_IN = "stand-in.invalid";
  * `xn--` names exist depends on the Unicode tables each Node carries (22
  * refuses `xn--a-ecp`, 24 takes it), and a lock made on one machine has to
  * read the same on another. So such a host is checked by its letters alone,
- * and the rest is parsed beside a plain name. A `%` in a host could hide
- * one, so it is refused.
+ * and the rest is parsed beside a plain name. A `%` in a host, or an `@`
+ * before the path, could hide one, so each is refused.
  */
 function parsedUrl(value: string) {
   const [, scheme, host, rest] =
     /^([a-z]+:\/\/)([^/?#:]*)(.*)$/s.exec(value) ?? [];
   if (host === undefined || host.includes("%")) return null;
+  if (/^[^/?#]*@/.test(value.slice(scheme!.length))) return null;
   const name = host.toLowerCase();
   const named = /(?:^|\.)xn--/.test(name);
-  if (named && !XN_HOST.test(name)) return null;
+  if (named && (!XN_HOST.test(name) || XN_EMPTY.test(name))) return null;
   const url = asUrl(named ? scheme + STAND_IN + rest : value);
   if (url === null) return null;
   // Node 24 encodes a path's `^`, and 22 leaves it.

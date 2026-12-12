@@ -1,3 +1,4 @@
+import { reviewableLines } from "@nodrail/sdk/ledger";
 import { hostRunContractProblems } from "../setup/mediated.ts";
 import { readFileSync } from "node:fs";
 import { manifestChecks } from "./check-result.ts";
@@ -60,12 +61,15 @@ export function readProject(root: string) {
 function failOn(resolution: ProjectResolution) {
   if (resolution.problems.length === 0) return;
   throw new CliError(
-    resolution.problems
-      .map(
-        ({ ref, from, message }) =>
-          `${ref}${from ? ` (in ${from})` : ""}: ${message}`,
-      )
-      .join("\n"),
+    reviewableLines(
+      resolution.problems.flatMap(({ ref, from, message }) => {
+        // A YAML error shows the place in the file, on lines of its own.
+        const [first, ...more] = message.startsWith("Not YAML: ")
+          ? message.split("\n")
+          : [message];
+        return [`${ref}${from ? ` (in ${from})` : ""}: ${first}`, ...more];
+      }),
+    ),
   );
 }
 

@@ -35,6 +35,10 @@ export const reviewable = (text: string) =>
 export const reviewableLine = (text: string) =>
   visible(text).replace(UNSEEN, escaped);
 
+/** Text of several lines, each of them one, whatever it names. */
+export const reviewableLines = (lines: readonly string[]) =>
+  lines.map(reviewableLine).join("\n");
+
 /** An address as `reviewable`, with every letter that isn't ASCII written out. */
 export const reviewableAddress = (text: string) =>
   visible(text).replace(/[^\x20-\x7e]/gu, escaped);

@@ -78,6 +78,8 @@ export type Check = {
   name: string;
   ok: boolean;
   detail: string;
+  /** The detail line by line, when it is meant to have several. */
+  lines?: string[];
   unverified?: boolean;
 };
 

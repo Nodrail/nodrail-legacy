@@ -140,6 +140,10 @@ describe("a remote server's address is the one a reviewer reads", () => {
       "https://xn--a.1/",
       "https://xn--a_b.example/",
       "https://me@xn--bcher-kva.example/",
+      "https://:@xn--a-ecp.example/",
+      "https://@mcp.example.com/mcp",
+      "https://xn--a-.example/",
+      "https://mcp.xn--.example/",
       "https://xn--bcher-kva.example:99999/",
     ])
       for (const fields of [{ url }, { url, sign_in: "host" }])
