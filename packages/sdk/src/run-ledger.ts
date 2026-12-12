@@ -26,7 +26,14 @@ export {
   machineLeaseDirectory,
   nodrailDirectory,
 } from "./run-key.ts";
-export { visible, visibleLines } from "./terminal-text.ts";
+export {
+  reviewable,
+  reviewableAddress,
+  reviewableLine,
+  reviewableLines,
+  visible,
+  visibleLines,
+} from "./terminal-text.ts";
 export { LEASE_REF, releaseLeases } from "./lease-store.ts";
 export { leaseStores, releaseAcross } from "./lease-stores.ts";
 export { MAX_WAITS } from "./record-wait.ts";

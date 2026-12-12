@@ -1,7 +1,8 @@
 import type { ConnectionSpec } from "../connections.ts";
 
 /**
- * Whether the host itself connects to a remote connection, in place of
- * Nodrail. Not read yet: every remote connection runs through Nodrail.
+ * Whether the host itself connects to a remote connection and signs in to
+ * it (`sign_in: host`), in place of Nodrail carrying its messages.
  */
-export const usesHostRunConnection = (_spec: ConnectionSpec): boolean => false;
+export const usesHostRunConnection = (spec: ConnectionSpec): boolean =>
+  spec.sign_in === "host";

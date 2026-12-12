@@ -400,6 +400,10 @@
               }
             ]
           },
+          "sign_in": {
+            "type": "string",
+            "const": "host"
+          },
           "operations": {
             "type": "object",
             "propertyNames": {

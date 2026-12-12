@@ -69,7 +69,7 @@ A local import is a `.yaml` file inside the project, written as `./` or `../` an
 nodrail policy lock
 ```
 
-`lock` compiles the project, prints who gains or loses which actions since the last lock, then the lines of the effective policy that changed, and records the result in `nodrail.lock.yaml`. When nothing changed it prints `nodrail.lock.yaml is up to date.` and writes nothing.
+`lock` compiles the project, prints who gains or loses which actions since the last lock, then the lines of the effective policy that changed, and records the result in `nodrail.lock.yaml`. When the lock already matches it prints `nodrail.lock.yaml is up to date.` and writes nothing; it still shows a change to the policy or to a remote server that isn't committed yet.
 
 It refuses when a catalog module's files don't match the hashes in the lock at the same version, when a value isn't valid, such as a wildcard where a module needs one exact repository, or when the project doesn't compile.
 
