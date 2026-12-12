@@ -370,6 +370,17 @@ function missingReason(limit: FullRunLimit) {
   return `run limit ${limit.id} counts ${UNITS[limitCount(limit)][1]} per ${limit.per}, and this call has no value for it. ${how}`;
 }
 
+/**
+ * How a call's place in the control plane is freed. When its lease ends is
+ * said once: by retryReason, if the control plane told it.
+ */
+function sharedCallFrees(limit: FullRunLimit, seconds: number) {
+  const end = limit.retry_after
+    ? ", else when its lease runs out."
+    : `; else its lease runs out ${within(seconds)} from now.`;
+  return `It is given back when that call finishes or, on Claude Code, its session's turn ends${end} A person who stops that run in the console frees it now; all the run's calls are then denied until it is resumed, and the command already running goes on.`;
+}
+
 /** Who holds the oldest place, and how it is freed. */
 function holderReason(limit: FullRunLimit) {
   const { holder } = limit;
@@ -385,16 +396,8 @@ function holderReason(limit: FullRunLimit) {
   if (!holder) return { oldest, free: "" };
   const lapse = `else its lease runs out ${within(holder.expires_in_seconds)} from now if it stays quiet.`;
   // Counted by the control plane: no lease on this machine to release.
-  if (limit.connected && count === "calls") {
-    // Said once: retryReason gives the time, if the control plane told it.
-    const end = limit.retry_after
-      ? ", else when its lease runs out."
-      : `; else its lease runs out ${within(holder.expires_in_seconds)} from now.`;
-    return {
-      oldest,
-      free: `It is given back when that call finishes or, on Claude Code, its session's turn ends${end} A person who stops that run in the console frees it now; all the run's calls are then denied until it is resumed, and the command already running goes on.`,
-    };
-  }
+  if (limit.connected && count === "calls")
+    return { oldest, free: sharedCallFrees(limit, holder.expires_in_seconds) };
   if (limit.connected)
     return {
       oldest,
