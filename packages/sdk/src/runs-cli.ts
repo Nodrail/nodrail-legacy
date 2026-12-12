@@ -1,7 +1,7 @@
 // `nodrail-policy runs`: what the local ledger recorded, for people to read.
 import {
   ledgerDirectory,
-  readRun,
+  readWholeRun,
   readRuns,
   type Environment,
 } from "./ledger.ts";
@@ -39,6 +39,8 @@ const describers: Describers = {
     `${event.agent} ${event.tool} ${event.operation}${event.call ? ` [${event.call}]` : ""}: would be denied (${event.reason}${event.rule ? ` ${event.rule}` : ""}), went ahead because the hook only watches`,
   "run.unreachable": (event) =>
     `${event.agent} ${event.tool} ${event.operation}: went ahead while the control plane couldn't answer${event.entries.length ? ` (past ${event.entries.join(", ")})` : ""}`,
+  "run.waited": (event) =>
+    `${event.agent} waited ${Math.round(event.waited_ms / 100) / 10} s for run limit ${event.limits.join(", ")}: ${event.outcome}`,
   "run.stopped": (event) =>
     `run stopped by ${event.guard ? `guard ${event.guard}` : "a person"}: ${event.reason}`,
   "run.resumed": (event) =>
@@ -161,7 +163,7 @@ export function runsCommand(
   const { what, run } = checkRunsArgs(args);
   const directory = ledgerDirectory(process.cwd(), env);
   if (what === "show" && run) {
-    const events = readRun(directory, run);
+    const events = readWholeRun(directory, run);
     if (!events.length) {
       out.error(`No run called "${run}" in ${directory}.`);
       return 1;

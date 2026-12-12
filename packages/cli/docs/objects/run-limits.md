@@ -83,7 +83,7 @@ A third call is denied, naming the session that holds the oldest slot, and retry
 
 ## A call that waits for a slot
 
-With `wait: <seconds>` (1 to 10, engine level 12), a call that finds the limit full is held while another call holds its slot: the hook looks at the lease stores four times a second without taking their locks, and asks for the slot only when every store it counts in looks free, so it lets the call in as soon as one frees. When the time is up it denies, naming the holder as the last look saw it: `This call waited 5 s for a slot; retry after about 5 s.` The whole check keeps to its wait plus 1 s, lock waits included, so with the 5 s the hook may wait for its run's lock it stays under the tightest host's limit: Copilot's hook has 20 s, past which a call goes through. A waiting call holds nothing, so one stopped mid-wait leaves no lease. Polling gives no order: two waiting calls take a freed slot in no set order, and exactly one gets it. Only a limit the hook counts may wait (sessions, dispatches or calls across the project, or anything across the machine), and not one that only warns.
+With `wait: <seconds>` (1 to 10, engine level 12), a call that finds the limit full is held while another call holds its slot: the hook looks at the lease stores four times a second without taking their locks, and asks for the slot only when every store it counts in looks free, so it lets the call in as soon as one frees. When the time is up it denies, naming the holder as the last look saw it and [when to retry](#when-to-retry). The whole check keeps to its wait plus 1 s, lock waits included, and at most half a second more to record the wait, so with the 5 s the hook may wait for its run's lock it stays under the tightest host's limit: Copilot's hook has 20 s, past which a call goes through. A waiting call holds nothing, so one stopped mid-wait leaves no lease. Polling gives no order: two waiting calls take a freed slot in no set order, and exactly one gets it. Only a limit the hook counts may wait (sessions, dispatches or calls across the project, or anything across the machine), and not one that only warns.
 
 ```yaml rules
 - required_engine_version: 12
@@ -94,6 +94,26 @@ With `wait: <seconds>` (1 to 10, engine level 12), a call that finds the limit f
   command: { prefix: pnpm test:e2e }
   wait: 10
 ```
+
+### When to retry
+
+A limit that counts calls or dispatches keeps how long its last 20 calls took, from each one's start to its outcome. When it is full, the refusal estimates when a slot frees from them: `This call waited 5 s for a slot; retry after about 4 min, an estimate from how long 12 recent calls under this limit took.` The estimate is the median of the calls that ran longer than the oldest holder has so far, less the time it has already run; the number is how many those are. For a limit that counts calls it is never later than the end of the holder's lease. A limit without `wait` gives it too, and one that only warns doesn't, as its call goes ahead.
+
+With fewer than 3 calls that ran that long, the refusal says it doesn't know: `This call waited 5 s for a slot. Retry after 5 s or more: too few recent calls say when a slot frees.`
+
+The times are in `durations.json`, beside the limit's leases: each names the limit, its length and when it ended, and goes after 30 days. Only an outcome adds one, so a killed call, or a failed one on Codex, adds none, and one that outlives its 10-minute lease may add none. Nothing is decided on this file: if it is missing or changed, the same calls are denied.
+
+### Is the wait long enough?
+
+Each call that waited is recorded in the run ledger as [`run.waited`](../../../sdk/docs/runs.md#calls-that-waited-for-a-slot), up to 1,000 for a run: which limit held it, how long it waited, and whether it was `admitted` or `denied`. `nodrail runs audit` and `nodrail leases list` sum them up by limit, beside how long its calls take:
+
+```text
+LIMIT  WAITED  GOT IN  DENIED  TYPICAL WAIT  LONGEST WAIT  ITS CALLS TAKE
+heavy  4       1       3       7.5 s         10 s          4 min, at most 5 min (last 3)
+heavy: 3 of 4 waits ended in a denial, 2 after 10 s, the longest a call may wait.
+```
+
+Calls that take minutes outlast any wait, so a call that meets one is usually denied and has to come back. Once a run has 1,000 waits it records no more, and both commands note that later ones are missing. The waits are this clone's: a limit `across: machine` also holds calls in other clones, which record theirs in their own ledger. Audit mode holds no call, so it records no wait.
 
 ## A limit across this machine
 
@@ -122,7 +142,8 @@ Each session holds its place on a lease that its calls, prompts and stops renew;
 
 ## Commands
 
-- `nodrail leases list` and `nodrail leases release <ref> --confirm-ended`: the leases held in this clone.
+- `nodrail leases list` and `nodrail leases release <ref> --confirm-ended`: the leases held in this clone, and how long calls waited for a slot.
+- `nodrail runs audit [--since 24h|7d|30d] [--json]`: how many calls waited, how it ended, and how long the calls under each limit take.
 - `nodrail stop <run> --reason <why>` frees what a local run holds; in a connected folder, stop the run in the console (**Activity → Runs**).
 
 ## See also

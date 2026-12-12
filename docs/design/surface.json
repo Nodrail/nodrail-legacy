@@ -850,6 +850,18 @@
       "tool",
       "type"
     ],
+    "run.waited": [
+      "agent",
+      "at",
+      "key",
+      "limits",
+      "limits[]",
+      "outcome",
+      "step",
+      "type",
+      "wait",
+      "waited_ms"
+    ],
     "run.watched": [
       "agent",
       "at",
