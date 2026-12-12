@@ -79,7 +79,7 @@ const alike = (name: string) => name.replaceAll("-", "_");
  */
 export function sameNameNotes(
   runtime: Runtime,
-  declared: readonly string[],
+  declared: readonly { name: string }[],
   place: Place,
 ): string[] {
   const own =
@@ -89,7 +89,9 @@ export function sameNameNotes(
         ? codexOwnServers(place)
         : [];
   return own.flatMap((server) => {
-    const name = declared.find((each) => alike(each) === alike(server.name));
+    const name = declared.find(
+      (each) => alike(each.name) === alike(server.name),
+    )?.name;
     if (name === undefined) return [];
     const where = `${server.file}${server.here ? ", for this folder" : ""}`;
     return [
@@ -114,6 +116,6 @@ export const appliedSameNameNotes = (runtime: Runtime, place: Place) =>
     runtime,
     Object.keys(
       object(json(join(place.root, CONNECTIONS_FILE))?.connections) ?? {},
-    ),
+    ).map((name) => ({ name })),
     place,
   );

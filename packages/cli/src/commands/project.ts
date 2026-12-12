@@ -1,3 +1,4 @@
+import { reviewable } from "@nodrail/sdk/ledger";
 import {
   canonicalId,
   catalogEntry,
@@ -25,6 +26,7 @@ import {
 } from "../project/project.ts";
 import {
   contractsReview,
+  changedSince,
   reviewBaseline,
   reviewText,
 } from "../project/review.ts";
@@ -148,7 +150,7 @@ export async function add(command: Command) {
     ];
     return files;
   });
-  io.out(report.join("\n"));
+  io.out(reviewable(report.join("\n")));
 }
 
 /** `nodrail policy lock`: review what changed since the last lock and record it. */
@@ -177,10 +179,9 @@ export async function lock(args: string[], io: Io) {
     if (next === project.lockText) {
       // Up to date on disk, but maybe not what was last committed: whoever
       // locked it, show what changed since.
-      const since =
-        plan.effective && plan.effective.text !== baseline.text
-          ? [reviewText(baseline, plan)]
-          : [];
+      const since = changedSince(baseline, plan)
+        ? [reviewText(baseline, plan)]
+        : [];
       report = [
         `${LOCK_FILE} is up to date.`,
         ...waiting(plan),
@@ -201,7 +202,7 @@ export async function lock(args: string[], io: Io) {
     ];
     return { [LOCK_FILE]: next };
   });
-  io.out(report.join("\n"));
+  io.out(reviewable(report.join("\n")));
   return 0;
 }
 

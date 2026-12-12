@@ -33,7 +33,7 @@ const PLAIN_RULE =
  * which a URL parser reads as `/`: nothing a terminal would act on or a
  * reviewer would read as another address.
  */
-const PLAIN = /^https?:\/\/(?![/\\])[\x21-\x5b\x5d-\x7e]+$/;
+const PLAIN = /^[a-z]+:\/\/(?![/\\])[\x21-\x5b\x5d-\x7e]+$/;
 
 function addressProblem(value: string) {
   if (!PLAIN.test(value)) return PLAIN_RULE;

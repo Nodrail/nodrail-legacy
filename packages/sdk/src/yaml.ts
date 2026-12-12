@@ -185,3 +185,6 @@ export {
   readsQueries,
   type QueryNeed,
 } from "./query-requirement.ts";
+
+/** A remote server's address as the one checked and called. */
+export { remoteAddress } from "./remote-address.ts";

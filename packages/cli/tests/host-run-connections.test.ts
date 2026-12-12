@@ -377,6 +377,14 @@ describe("policy lock", () => {
     }
   });
 
+  test("shows a new one whatever its name", async () => {
+    const { p } = await committed("");
+    change(p, "kind:", `${DOCS.replace("docs:", "constructor:")}kind:`);
+    expect((await p.run("policy", "lock")).out).toContain(
+      "+ connection constructor: agents may call the remote server",
+    );
+  });
+
   test("shows a change again until it is committed", async () => {
     const { p } = await committed();
     change(p, "mcp.example.com/mcp", "other.example.com/mcp");
@@ -494,8 +502,7 @@ describe("an administrator's settings", () => {
 
 describe("a server of the same name in the person's own settings", () => {
   const server = { type: "http", url: "https://mine.example.com/mcp" };
-  const named = (name: string) =>
-    DOCS.replace("  docs:", `  ${name}:`).replace("    sign_in: host\n", "");
+  const named = (name: string) => DOCS.replace("  docs:", `  ${name}:`);
 
   test("Claude Code: one for every folder, or for this one, is named", async () => {
     for (const [declared, mine] of [
@@ -514,7 +521,11 @@ describe("a server of the same name in the person's own settings", () => {
       write({ mcpServers: { [mine]: server } });
       const everywhere = (await p.run("plan")).out;
       expect(everywhere).toContain(`${said} (~/.claude.json)`);
-      expect(everywhere).toContain("Claude Code's documentation");
+      expect(everywhere).toContain(
+        mine === declared
+          ? "Claude Code's documentation says it uses the declared one here"
+          : "The host loads both",
+      );
 
       write({
         projects: { [realpathSync(p.cwd)]: { mcpServers: { [mine]: server } } },

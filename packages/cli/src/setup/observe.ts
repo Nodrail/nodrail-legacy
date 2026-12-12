@@ -87,7 +87,10 @@ export async function hostStatuses(place: Place, runtime?: string) {
     (host) => runtime === undefined || host === runtime,
   );
   return Promise.all(
-    hosts.map((host) => hostStatus(place, host, state!.hosts[host]!)),
+    hosts.map(async (host) => ({
+      ...(await hostStatus(place, host, state!.hosts[host]!)),
+      warnings: appliedSameNameNotes(host, place),
+    })),
   );
 }
 
@@ -95,14 +98,13 @@ async function hostStatus(
   place: Place,
   host: Runtime,
   entry: HostState,
-): Promise<HostStatus> {
+): Promise<Omit<HostStatus, "warnings">> {
   const { root } = place;
   const revision = {
     applied: entry.revision?.workspace ?? null,
     locked: lockedRevision(root).workspace,
   };
   const drift = fileDrift(root, entry);
-  const warnings = appliedSameNameNotes(host, place);
   if (host === "claude-code") {
     const unmanaged = claudeUnmanaged({ ...place, entry });
     return {
@@ -113,7 +115,6 @@ async function hostStatus(
       observing: claudeObserving(root),
       drift: [...drift, ...claudeSettingsDrift(root, entry)],
       unmanaged,
-      warnings,
     };
   }
   if (host === "copilot")
@@ -125,7 +126,6 @@ async function hostStatus(
       observing: copilotObserving(root),
       drift,
       unmanaged: copilotUnmanaged({ ...place, entry }),
-      warnings,
     };
   const ours = appliedCodexHook(root);
   const codex = findOnPath("codex", place.env);
@@ -169,7 +169,6 @@ async function hostStatus(
       entry,
       hooks: listed,
     }),
-    warnings,
   };
 }
 

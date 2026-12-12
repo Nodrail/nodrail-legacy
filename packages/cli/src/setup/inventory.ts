@@ -1,5 +1,10 @@
 import { hooksIn, json, object, textOf, type Json } from "./hook-settings.ts";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync } from "node:fs";
+import {
+  claudeOwnServers,
+  codexOwnConfig,
+  codexOwnServers,
+} from "./own-servers.ts";
 import { join } from "node:path";
 import type { Env } from "../config.ts";
 import { sha256 } from "../project/lockfile.ts";

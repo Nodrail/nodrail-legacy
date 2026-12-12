@@ -213,7 +213,8 @@ export function planSetup(input: SetupInput): SetupPlan {
     problems: planProblems([sources, host, level5, losses], setup, policy),
     notes: [
       ...sources.notes,
-      ...notesFor(input, { runtime, setup, files }, host.skipped),
+      ...notesFor(input, { setup, files }, host.skipped),
+      ...sameNameNotes(runtime, setup.connections, input),
       ...losses.notes,
       ...(runtime === "claude-code" ? claudePluginNote(setup) : []),
       ...stateNotes({ ...base, runtime }, reviewed.steps),
@@ -368,15 +369,7 @@ function stateNotes(
 /** What the plan says beside its steps: who is left out, and telemetry. */
 function notesFor(
   { root, home, env }: { root: string; home: string; env: Env },
-  {
-    runtime,
-    setup,
-    files,
-  }: {
-    runtime: Runtime;
-    setup: ProjectSetup;
-    files: readonly { path: string }[];
-  },
+  { setup, files }: { setup: ProjectSetup; files: readonly { path: string }[] },
   skipped: string[],
 ) {
   const telemetry = telemetryNote(home, root, setup);
@@ -386,11 +379,6 @@ function notesFor(
         `Agent ${name} isn't on team ${setup.team!.name}; it isn't set up.`,
     ),
     ...nameCollisionNotes(root, setup),
-    ...sameNameNotes(
-      runtime,
-      setup.connections.map(({ name }) => name),
-      { root, home, env },
-    ),
     `apply records what it writes in ${STATE_FILE}.`,
     ...(telemetry ? [telemetry] : []),
     ...connectNotes(setup),
