@@ -124,26 +124,29 @@ function ledgerOf(recipe: Recipe) {
     value: "SAMPLE-1",
     source: "env:SAMPLE",
   }));
-  const step = (agent: string, extra: object) => ({
-    type: "step.finished",
-    step: `s${agent}`,
-    agent,
-    at,
-    verdict: null,
-    findings: [],
-    usage: { tokens: 10, usd: 0.5 },
-    ...extra,
-  });
+  const step = (agent: string, extra: object) => [
+    { type: "step.started", step: `s${agent}`, agent, at },
+    {
+      type: "step.finished",
+      step: `s${agent}`,
+      agent,
+      at,
+      verdict: null,
+      findings: [],
+      usage: { tokens: 10, usd: 0.5 },
+      ...extra,
+    },
+  ];
   const events = (recipe.resources ?? [])
     .filter((resource) => resource.kind === "Agent")
     .flatMap(({ metadata: { name }, spec = {} }) => {
       const receipt = spec.receipt && manifest.receipts?.[spec.receipt];
-      if (!receipt) return [step(name, {})];
+      if (!receipt) return step(name, {});
       const { properties } = manifest.shapes![receipt.shape]!;
       const said = Object.keys(properties).find(
         (each) => properties[each]!.role === "verdict",
       );
-      return valuesOf(properties).map((value) =>
+      return valuesOf(properties).flatMap((value) =>
         step(name, {
           verdict: said ? value[said] : null,
           receipt: {
