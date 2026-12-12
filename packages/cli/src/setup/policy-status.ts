@@ -1,9 +1,6 @@
 import { join } from "node:path";
-import {
-  POLICY_CHECK_FILE,
-  reportsStanding,
-  spoolFolder,
-} from "@nodrail/sdk/command-line";
+import { POLICY_CHECK_FILE, spoolFolder } from "@nodrail/sdk/command-line";
+import { reportsStanding } from "@nodrail/sdk/ledger";
 import { frozenPolicy } from "../commands/project.ts";
 import { describeFailure } from "../io.ts";
 import { CONNECT_FILE } from "./connect.ts";

@@ -6,7 +6,7 @@ import { hookBudgetAuthority } from "./hook-budgets.ts";
 import type { LocalHookOptions } from "./local-hook.ts";
 import type { Environment } from "./run-key.ts";
 import type { Reach } from "./hook-unreachable.ts";
-import type { UnansweredCalls } from "./unanswered-calls.ts";
+import { unansweredCalls } from "./unanswered-calls.ts";
 
 export function budgetExecution(
   sink: DecisionSink | null,
@@ -19,7 +19,10 @@ export function budgetExecution(
   },
 ) {
   const claims: SharedBudgetClaim[] = [];
+  const held = unansweredCalls();
   return {
+    /** What goes ahead unanswered, until the whole call is answered. */
+    held,
     async prepare(event: string, options: LocalHookOptions) {
       let unanswered: string[] | undefined;
       const budgets =
@@ -49,7 +52,7 @@ export function budgetExecution(
      * The host's whole call is decided: one that goes ahead records what
      * went unanswered, and its shared budgets' claims wait for its outcome.
      */
-    finish(result: HookResult, copilot: boolean, held: UnansweredCalls) {
+    finish(result: HookResult, copilot: boolean) {
       const reject = (reason: string) =>
         (copilot ? copilotRefusal : deny)(`Nodrail: ${reason}`);
       const cancel = () => {

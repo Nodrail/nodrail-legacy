@@ -12,7 +12,8 @@ import {
   type HostEvent,
   type PrepareTool,
 } from "./hook-host-event.ts";
-import { budgetExecution, refuses } from "./hook-budget-execution.ts";
+import { budgetExecution } from "./hook-budget-execution.ts";
+import { reportPatch } from "./hook-patch.ts";
 import {
   startNotice,
   telemetryDenial,
@@ -37,7 +38,6 @@ import { reportingHooks, reportingSink } from "./hook-reporting.ts";
 import { told, type Observed } from "./hook-telemetry.ts";
 import { decideCall } from "./hook-decide-call.ts";
 import { reachOf, type Reach } from "./hook-unreachable.ts";
-import { unansweredCalls } from "./unanswered-calls.ts";
 import { homedir } from "node:os";
 import { parseEvent, type LocalHookOptions } from "./local-hook.ts";
 import type { Environment } from "./run-key.ts";
@@ -162,7 +162,6 @@ export async function evaluateHook(
     fetch: io.fetch,
     reach,
   });
-  const held = unansweredCalls();
   const notices: Observed[] = [];
   const observe = copilot
     ? (item: Observed) => notices.push(item)
@@ -170,7 +169,7 @@ export async function evaluateHook(
   const stops = connectedStops(evidence, input.settings);
   const prepare = prepareCalls({
     run,
-    base: { ...base, observe, held, ...stops.options },
+    base: { ...base, observe, held: execution.held, ...stops.options },
     env,
     connected,
     watch,
@@ -182,7 +181,7 @@ export async function evaluateHook(
     reach,
   });
   const finish = (result: HookResult, patch: boolean) =>
-    reportPatch(execution.finish(result, patch, held), notices, base.observe);
+    reportPatch(execution.finish(result, patch), notices, base.observe);
   const decided = await decideForHost(
     input.event,
     guards.connections,
@@ -304,20 +303,6 @@ async function stepRecorded(
   return notice ? { ...recorded, stdout: notice } : recorded;
 }
 
-function reportPatch(
-  result: HookResult,
-  notices: Observed[],
-  observe: LocalHookOptions["observe"],
-) {
-  for (const item of notices)
-    observe?.(
-      refuses(result, true) && told(item.judged) === "allow"
-        ? deniedPatch(item, result)
-        : item,
-    );
-  return result;
-}
-
 /**
  * The call's refusal before the rules, in order: a stopped run, a full run
  * limit or a paused agent (the access check); a run limit with no control
@@ -428,22 +413,5 @@ function prepareCalls(input: {
       giveBack();
       throw error;
     }
-  };
-}
-
-function deniedPatch(item: Observed, result: HookResult): Observed {
-  const { decision } = item.judged;
-  return {
-    ...item,
-    judged: {
-      ...item.judged,
-      result,
-      decision: decision && {
-        ...decision,
-        outcome: "deny",
-        matchedRuleId: null,
-        explanation: "Another change in the same Copilot patch was denied.",
-      },
-    },
   };
 }
