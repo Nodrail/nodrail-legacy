@@ -5,6 +5,7 @@ import {
   type Capability,
   type Role,
 } from "@/contracts/v1/access";
+import { describeError } from "@/server/log";
 import { dataSourceOptions } from "./options";
 
 export type ErrorCode =
@@ -136,6 +137,20 @@ const getAuthSource = sourceFor("AUTH_DATABASE_URL");
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * What the request holds and no row can: a NUL or half a character pair in
+ * text or JSON, or a time or offset out of range. It fails however often it
+ * is sent, so it is the caller's to change, never a fault to try again.
+ */
+const UNSTORABLE = new Set([
+  "22007", // invalid_datetime_format
+  "22008", // datetime_field_overflow
+  "22009", // invalid_time_zone_displacement_value
+  "22021", // character_not_in_repertoire
+  "22P02", // invalid_text_representation
+  "22P05", // untranslatable_character
+]);
+
 const sqlStateOf = (error: unknown) => {
   const { code, driverError } = error as {
     code?: string;
@@ -151,10 +166,16 @@ export const isContention = (error: unknown) =>
 /** Whether a statement ran past its `statement_timeout`. */
 export const isOutOfTime = (error: unknown) => sqlStateOf(error) === "57014";
 
-function translate(error: unknown): unknown {
+/** A database error as the API answers it, or as it is. */
+export function translate(error: unknown): unknown {
   const sqlState = sqlStateOf(error);
   if (isContention(error)) return new AppError("BUSY");
   if (sqlState === "23505") return new AppError("ALREADY_EXISTS");
+  if (sqlState && UNSTORABLE.has(sqlState)) {
+    // Logged: a query of ours that casts wrongly would look the same.
+    console.error("Input the database can't hold", describeError(error));
+    return new AppError("INVALID_INPUT");
+  }
   return error;
 }
 

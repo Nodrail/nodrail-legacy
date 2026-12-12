@@ -7,6 +7,7 @@ import { Client } from "pg";
 import { describe, expect, test, vi } from "vitest";
 import { lateHostReport } from "@/contracts/v1/activity";
 import { POST as decisionsRoute } from "@/app/api/v1/runtime/decisions/route";
+import { POST as stepsRoute } from "@/app/api/v1/runtime/steps/route";
 import { readWorkspace, withRuntime, withWorkspace } from "@/server/db/context";
 import { listActivity } from "@/server/modules/activity";
 import { admissionId } from "@/server/modules/runtime/admission";
@@ -530,6 +531,56 @@ describe("host decisions", () => {
     });
     expect(refused.status).toBe(403);
     expect(refused.json.error.code).toBe("FORBIDDEN");
+  });
+
+  test.each([
+    [
+      "an offset the database doesn't read",
+      { decided_at: "2026-12-12T10:00:00+20:00" },
+    ],
+    ["a year it doesn't have", { decided_at: "0000-01-01T00:00:00Z" }],
+    ["a NUL in its arguments", { params: { command: "printf a\0b" } }],
+    [
+      "half a character in its arguments",
+      { params: { command: "echo \ud83d" } },
+    ],
+    ["a NUL in its resource", { resource: { kind: "file", id: "a\0" } }],
+    ["a NUL in its reason", { reason: "a\0" }],
+  ])("one with %s is refused alone, every time", async (_label, odd) => {
+    const { token } = await rig();
+    const decisions = await withRuntime(
+      token,
+      "decisions:write",
+      async (context) => {
+        const caller = await runtimeCaller(context);
+        return [decision(), decision(odd), decision()].map((item) =>
+          evidence(caller, item),
+        );
+      },
+    );
+    const sent = await postJson(decisionsRoute, "runtime/decisions", token, {
+      decisions,
+    });
+    expect(sent.status).toBe(200);
+    const [first, second, third] = decisions.map(
+      (item) => item.idempotency_key,
+    );
+    expect(sent.json.results).toEqual([
+      { key: first, action_id: expect.any(String) },
+      { key: second, error: { code: "INVALID_INPUT" } },
+      { key: third, action_id: expect.any(String) },
+    ]);
+  });
+
+  test("a step no row can hold is refused with 422, not 503", async () => {
+    const { token } = await rig();
+    const sent = await postJson(stepsRoute, "runtime/steps", token, {
+      run: { key: "feat/a" },
+      step: { id: "dev-1", agent: "dev\0" },
+      event: "started",
+    });
+    expect(sent.status).toBe(422);
+    expect(sent.json.error.code).toBe("INVALID_INPUT");
   });
 
   test("recorded: false is read only on a deny, a refusal no ledger records", async () => {

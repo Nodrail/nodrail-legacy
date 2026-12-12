@@ -39,26 +39,25 @@ import {
   type Counts,
 } from "./telemetry.ts";
 import { sendUnanswered } from "./unanswered-report.ts";
+import { Failed, post, type Api } from "./decision-request.ts";
+import { attempt, setAside, waits, type Aside } from "./decision-aside.ts";
 
 /** What one request carries at most: the control plane's limits, with room. */
 const MAX_ITEMS = 100;
 const MAX_BODY = 60 * 1024;
 const SEND_FOR = 20_000;
-const SEND_TIMEOUT = 5_000;
 const LOCK = "sending";
 
-/** A failure worth trying again later: the network, 5xx, 429, 408. */
-class Retry extends Error {}
-
-type Sender = {
-  base: string;
-  credential: string;
-  send: typeof fetch;
+type Sender = Api & {
   counts: Counts;
   ids: Record<string, string>;
   includeArguments?: boolean;
   /** What the control plane reads: see forServer. Shared by every batch. */
   server: Server;
+  /** Entries the control plane fails on though it works: tried again later. */
+  aside: Aside[];
+  /** No request is split to find them past this. */
+  until: number;
 };
 
 /**
@@ -87,47 +86,6 @@ async function askedAgain(server: Server) {
   const before = [...server.features].sort().join();
   server.features = await renew();
   return [...server.features].sort().join() !== before;
-}
-
-/**
- * A request to the runtime API: a POST of `body`, or a GET without one.
- * A 5xx is a Retry, unless `retried` leaves it to the caller.
- */
-async function post(
-  sender: Pick<Sender, "base" | "credential" | "send">,
-  path: string,
-  body?: unknown,
-  retried = (status: number) => status >= 500,
-) {
-  let response: Response;
-  try {
-    response = await sender.send(`${sender.base}${path}`, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        authorization: `Bearer ${sender.credential}`,
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(SEND_TIMEOUT),
-      redirect: "error",
-    });
-  } catch (error) {
-    throw new Retry((error as Error).message);
-  }
-  const json: unknown = await response.json().catch(() => null);
-  if (
-    retried(response.status) ||
-    response.status === 429 ||
-    response.status === 408
-  )
-    throw new Retry(`The control plane answered ${response.status}`);
-  const code = (json as { error?: { code?: unknown } } | null)?.error?.code;
-  return {
-    ok: response.ok,
-    status: response.status,
-    json,
-    code: typeof code === "string" ? code : `HTTP_${response.status}`,
-  };
 }
 
 /** Decisions in requests under the control plane's limits, in order. */
@@ -179,7 +137,24 @@ async function sendDecisions(
   let done = 0;
   for (const chunk of chunks(decisions, sender.server.features)) {
     const queued = decisions.slice(done, done + chunk.length);
-    const answer = await post(sender, "/decisions", { decisions: chunk });
+    const alone = queued.length === 1;
+    const answer = await attempt(
+      sender,
+      queued[0]!.item.policy_digest,
+      () => post(sender, "/decisions", { decisions: chunk }),
+      alone ? 2 : 1,
+    );
+    if (answer instanceof Failed) {
+      done += chunk.length;
+      if (alone || Date.now() > sender.until) setAside(sender, queued, answer);
+      else {
+        // By halves, in order, until the ones at fault are alone.
+        const half = Math.ceil(queued.length / 2);
+        await sendDecisions(sender, queued.slice(0, half));
+        await sendDecisions(sender, queued.slice(half));
+      }
+      continue;
+    }
     // Chunks keep the queue's order: this one and the rest go again.
     if (!answer.ok && (await renewed(sender.server, answer.code)))
       return sendDecisions(sender, decisions.slice(done));
@@ -240,9 +215,13 @@ async function sendRunEvent(
     if (lifecycle && !("lifecycle" in item)) return null;
     return post(sender, lifecycle ? "/runs/lifecycle" : "/steps", item);
   };
-  let answer = await send();
-  if (answer && !answer.ok && (await renewed(sender.server, answer.code)))
-    answer = await send();
+  const answer = await attempt(sender, entry.item.policy_digest, async () => {
+    const first = await send();
+    return first && !first.ok && (await renewed(sender.server, first.code))
+      ? send()
+      : first;
+  });
+  if (answer instanceof Failed) return setAside(sender, [entry], answer);
   if (!answer) {
     sender.counts.unsupported = (sender.counts.unsupported ?? 0) + 1;
     return;
@@ -282,15 +261,9 @@ function actionsForOutcome(ids: Sender["ids"], key: string) {
 }
 
 async function sendOutcomes(sender: Sender, outcomes: QueuedOutcome[]) {
-  for (const {
-    key,
-    agent,
-    outcome,
-    measured,
-    tokens,
-    settlements,
-    cancellation,
-  } of outcomes) {
+  for (const entry of outcomes) {
+    const { key, agent, outcome, measured, tokens, settlements, cancellation } =
+      entry;
     const body = { outcome, measured, tokens, agent };
     for (const target of settlements ?? [])
       await sendOutcome(sender, "/budgets/settle", {
@@ -299,6 +272,11 @@ async function sendOutcomes(sender: Sender, outcomes: QueuedOutcome[]) {
         ...body,
       });
     if (cancellation) continue;
+    if (waits(sender, key)) {
+      const { settlements: _settled, ...rest } = entry;
+      sender.aside.push(rest);
+      continue;
+    }
 
     const actions = actionsForOutcome(sender.ids, key);
     for (const [part, id] of actions)
@@ -340,6 +318,7 @@ async function sendBatch(sender: Sender, path: string) {
   const tally: Sender = {
     ...sender,
     counts: { sent: 0, rejected: unreadable, unknown: 0 },
+    aside: [],
   };
   if (unreadable) tally.counts.lastRejection = "UNREADABLE";
   const digest = await sendHistory(tally, entries);
@@ -347,7 +326,7 @@ async function sendBatch(sender: Sender, path: string) {
     tally,
     entries.filter((entry): entry is QueuedOutcome => entry.type === "outcome"),
   );
-  const again = await sendUnanswered(
+  const unanswered = await sendUnanswered(
     entries.flatMap((entry) =>
       entry.type === "unanswered" ? [entry.item] : [],
     ),
@@ -376,21 +355,20 @@ async function sendBatch(sender: Sender, path: string) {
   if (tally.counts.lastRejection)
     counts.lastRejection = tally.counts.lastRejection;
   if (tally.counts.retrying) counts.retrying = tally.counts.retrying;
-  return again;
+  return [
+    ...tally.aside,
+    ...unanswered.map((item) => ({ type: "unanswered", item }) as const),
+  ];
 }
 
 /** Sends the batches that are ready, until there are none or time is up. */
-async function sendReady(sender: Sender, folder: string, until: number) {
+async function sendReady(sender: Sender, folder: string) {
   let waiting = readyBatches(folder);
-  while (waiting.length > 0 && Date.now() < until) {
+  while (waiting.length > 0 && Date.now() < sender.until) {
     for (const name of waiting) {
       const path = join(folder, name);
       const again = await sendBatch(sender, path);
-      if (again.length)
-        putAside(
-          path,
-          again.map((item) => ({ type: "unanswered", item })),
-        );
+      if (again.length) putAside(path, again);
       else rmSync(path, { force: true });
       writeIds(folder, sender.ids);
     }
@@ -455,6 +433,8 @@ export async function sendDecisionQueue(
       ...api,
       counts,
       ids,
+      aside: [],
+      until,
       includeArguments:
         settings?.decide === "cloud" && settings.report_arguments,
       server: {
@@ -465,7 +445,7 @@ export async function sendDecisionQueue(
         },
       },
     };
-    await sendReady(sender, folder, until);
+    await sendReady(sender, folder);
   } catch (failure) {
     error = (failure as Error).message;
   } finally {

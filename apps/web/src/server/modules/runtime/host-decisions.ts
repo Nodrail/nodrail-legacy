@@ -17,7 +17,12 @@ import {
   type HostDecisionsDto,
   type HostVerdict,
 } from "@/contracts/v1/runtime-decisions";
-import { AppError, parseInput, type RuntimeContext } from "@/server/db/context";
+import {
+  AppError,
+  parseInput,
+  translate,
+  type RuntimeContext,
+} from "@/server/db/context";
 import { recordRuntimeDecision } from "@/server/modules/audit";
 import { attachSharedBudgets } from "@/server/modules/budgets/host-settle";
 import { lockHostCalls } from "@/server/modules/budgets/host-order";
@@ -313,9 +318,9 @@ const keyOf = (raw: unknown) => {
 };
 
 /**
- * One item, in its own savepoint: what Cloud refuses for it (a bad item, a
- * key used for another payload, the month's allowance) leaves nothing
- * behind and answers its code; anything else fails the whole request.
+ * One item, in its own savepoint: what Cloud refuses for it (a bad item, one
+ * the database can't hold, a key used for another payload, the month's
+ * allowance) leaves nothing behind and answers its code; anything else fails the whole request.
  */
 async function recordItem(
   context: RuntimeContext,
@@ -331,8 +336,9 @@ async function recordItem(
     const result = await recordOne(context, parsed.data, live);
     await manager.query("RELEASE SAVEPOINT host_decision");
     return result;
-  } catch (error) {
-    if (!(error instanceof AppError) || error.code === "BUSY") throw error;
+  } catch (failure) {
+    const error = translate(failure);
+    if (!(error instanceof AppError) || error.code === "BUSY") throw failure;
     await manager.query("ROLLBACK TO SAVEPOINT host_decision");
     return {
       key: parsed.data.idempotency_key,

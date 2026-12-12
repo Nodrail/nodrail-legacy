@@ -65,6 +65,19 @@ export const hostDenial = z.discriminatedUnion("kind", [
 ]);
 export type HostDenial = z.infer<typeof hostDenial>;
 
+const HALF = /\p{Surrogate}/u;
+
+/** No half of a character pair anywhere: such text has no digest, and no row. */
+function wholeText(value: unknown) {
+  let whole = true;
+  JSON.stringify(value, (key, each: unknown) => {
+    if (HALF.test(key) || (typeof each === "string" && HALF.test(each)))
+      whole = false;
+    return each;
+  });
+  return whole;
+}
+
 /**
  * One decision: the call as the hook described it (the same descriptor,
  * redaction and size limits as a submitted action), what it decided, the
@@ -107,6 +120,7 @@ export const hostDecisionInput = submitActionInput
     policy_digest: policyDigest.nullable(),
   })
   .strict()
+  .refine(wholeText)
   .refine(({ verdict, paused_agents }) => !paused_agents || verdict === "deny")
   .refine(({ verdict, denial }) => !denial || verdict === "deny")
   .refine(

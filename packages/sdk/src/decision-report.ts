@@ -32,6 +32,7 @@ import { decisionDenial, denialRule } from "./host-denial.ts";
 import { parseEvent, type StepReport } from "./local-hook.ts";
 import { stepItem } from "./decision-steps.ts";
 import type { RunEvent } from "./runs.ts";
+import { storable } from "./storable.ts";
 import { limitsOf, type PolicyDocument } from "./policies.ts";
 import {
   readOutcomeFields,
@@ -188,11 +189,11 @@ function decisionDescriptor(
     tool: action.tool,
     operation: action.operation,
     resource: includeArguments
-      ? action.resource
+      ? storable(action.resource)
       : { kind: action.resource.kind, id: REDACTED_RESOURCE },
-    params: includeArguments ? action.params : {},
+    params: includeArguments ? storable(action.params) : {},
     ...(includeArguments && reason
-      ? { reason: reason.slice(0, MAX_REASON) }
+      ? { reason: storable(reason.slice(0, MAX_REASON)) }
       : {}),
   };
 }

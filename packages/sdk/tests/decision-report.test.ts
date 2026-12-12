@@ -12,7 +12,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import {
   callKey,
   decisionItem,
@@ -226,6 +234,28 @@ describe("what the hook queues", () => {
         step: { id: "dev-1", agent: "dev" },
         keys: { issue: "ENG-7" },
       },
+    });
+    // Text no database holds is written as text one does, not left out.
+    const odd = decisionItem(
+      {
+        ...observed,
+        judged: allowedWrite("a\0\ud83d\u{1f600}", { "k\0": "\udc00" }, {
+          outcome: "allow",
+          matchedRuleId: null,
+          explanation: "a\0",
+        } as never),
+      },
+      {
+        host: "claude-code",
+        document,
+        policyDigest: null,
+        includeArguments: true,
+      },
+    );
+    expect(odd).toMatchObject({
+      resource: { id: "a\u2400\ufffd\u{1f600}" },
+      params: { "k\u2400": "\ufffd" },
+      reason: "a\u2400",
     });
     // A refusal before the call was described has nothing to record.
     expect(
@@ -538,7 +568,10 @@ type Seen = { path: string; body: any };
  */
 function controlPlane(
   options: {
+    /** An outage: this many requests fail, a heartbeat too. */
     failFirst?: number;
+    /** It works, and fails on any request that holds one of these keys. */
+    failOn?: (key: string) => boolean;
     refuse?: string[];
     features?: string[] | null;
   } = {},
@@ -563,6 +596,13 @@ function controlPlane(
       failures -= 1;
       return new Response("{}", { status: 503 });
     }
+    const keys: string[] = path.endsWith("/decisions")
+      ? body.decisions.map((each: { idempotency_key: string }) => {
+          return each.idempotency_key;
+        })
+      : [path.endsWith("/steps") ? body.step.id : ""];
+    if (options.failOn && keys.some(options.failOn))
+      return new Response("{}", { status: 503 });
     if (path.endsWith("/decisions"))
       return Response.json({
         results: body.decisions.map((item: { idempotency_key: string }) => {
@@ -693,7 +733,7 @@ describe("the sender", () => {
 
   test("a control plane that is down keeps the queue; the retry sends the same keys", async () => {
     const { folder, file } = queueFolder([item("k:1"), item("k:2")]);
-    const plane = controlPlane({ failFirst: 1 });
+    const plane = controlPlane({ failFirst: 2 });
     await sendDecisionQueue(folder, file, env, plane.send);
     expect(readStatus(folder)).toMatchObject({
       state: "degraded",
@@ -733,9 +773,9 @@ describe("the sender", () => {
         },
         { type: "outcome", key: "k:1", outcome: "failure" },
       ]);
-      const plane = controlPlane({ failFirst: 1 });
+      const plane = controlPlane({ failFirst: 2 });
       await sendDecisionQueue(folder, file, env, plane.send);
-      expect(plane.seen).toHaveLength(1);
+      expect(plane.seen).toHaveLength(2);
       writeFileSync(
         file,
         JSON.stringify({
@@ -747,13 +787,102 @@ describe("the sender", () => {
         ? env
         : { ...env, NODRAIL_CREDENTIAL: "new-token" };
       await sendDecisionQueue(folder, file, currentEnv, plane.send);
-      expect(plane.seen).toHaveLength(1);
+      expect(plane.seen).toHaveLength(2);
       expect(queued(folder)).toHaveLength(3);
       expect(readStatus(folder)?.error).toContain(
         "url" in changed
           ? "Pair NODRAIL_URL"
           : "another or unbound destination",
       );
+    },
+  );
+
+  const step = (id: string) => ({
+    type: "step",
+    item: { run: { key: "r" }, step: { id, agent: "dev" }, event: "started" },
+  });
+  /** Moves the clock on, past the rest of what was set aside. */
+  const later = (seconds: number) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    vi.setSystemTime(Date.now() + seconds * 1_000);
+  };
+
+  test("one it fails on, while it works, holds up nothing: it is set aside with its outcome, and tried again", async () => {
+    const keys = Array.from({ length: 12 }, (_, index) => `k:${index}`);
+    const { folder, file } = queueFolder([
+      ...keys.map(item),
+      step("bad"),
+      step("good"),
+      item("k:after"),
+      { type: "outcome", key: "k:7", outcome: "success" },
+      { type: "outcome", key: "k:8", outcome: "success" },
+    ]);
+    const failing = { on: true };
+    const plane = controlPlane({
+      failOn: (key) => failing.on && (key === "k:7" || key === "bad"),
+    });
+    await sendDecisionQueue(folder, file, env, plane.send);
+    expect([...plane.rows.keys()]).toEqual([
+      ...keys.filter((key) => key !== "k:7"),
+      "k:after",
+    ]);
+    // 12 decisions, a step and an outcome are in; nothing is lost.
+    const status = readStatus(folder);
+    expect(status).toMatchObject({
+      sent: 14,
+      rejected: 0,
+      retrying: { error: "HTTP_503" },
+    });
+    expect(status?.retryAfter).toBeUndefined();
+    const aside = queued(folder) as { type: string }[];
+    expect(aside.map(({ type }) => type)).toEqual([
+      "decision",
+      "step",
+      "outcome",
+    ]);
+
+    failing.on = false;
+    later(31);
+    await sendDecisionQueue(folder, file, env, plane.send);
+    expect(readStatus(folder)).toMatchObject({ sent: 17, rejected: 0 });
+    expect(readStatus(folder)?.retrying).toBeUndefined();
+    expect(queued(folder)).toEqual([]);
+  });
+
+  test("one it keeps failing on is dropped after a day, and counted", async () => {
+    const { folder, file } = queueFolder([item("k:1"), item("k:2")]);
+    const plane = controlPlane({ failOn: (key) => key === "k:1" });
+    await sendDecisionQueue(folder, file, env, plane.send);
+    later(23 * 3_600);
+    await sendDecisionQueue(folder, file, env, plane.send);
+    expect(queued(folder)).toHaveLength(1);
+    later(2 * 3_600);
+    await sendDecisionQueue(folder, file, env, plane.send);
+    expect(queued(folder)).toEqual([]);
+    expect(readStatus(folder)).toMatchObject({
+      sent: 1,
+      rejected: 1,
+      lastRejection: "HTTP_503",
+    });
+  });
+
+  test.each(["k:1", "s"])(
+    "a moment's failure costs %s no place in the order",
+    async (once) => {
+      const { folder, file } = queueFolder([
+        item("k:1"),
+        step("s"),
+        item("k:2"),
+      ]);
+      let failures = 1;
+      const plane = controlPlane({
+        failOn: (key) => key === once && failures-- > 0,
+      });
+      await sendDecisionQueue(folder, file, env, plane.send);
+      expect([...plane.rows.keys()]).toEqual(["k:1", "k:2"]);
+      expect(readStatus(folder)).toMatchObject({ sent: 3, rejected: 0 });
+      expect(queued(folder)).toEqual([]);
     },
   );
 
