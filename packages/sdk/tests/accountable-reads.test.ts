@@ -248,6 +248,14 @@ describe("Cloud's answers in the hook", { timeout: GIT_TESTS }, () => {
       JSON.stringify({ url: "https://x$(id).test", workspace_revision: "r" }),
     );
     expect(readRemoteConfig(file, { NODRAIL_TOKEN: "tok" })).toBeNull();
+    // What is used is its origin, never the text as written.
+    for (const path of ["", "/", "/;id;/..", "/$(id)/.."]) {
+      const url = `https://N.example:443${path}`;
+      writeFileSync(file, JSON.stringify({ url, workspace_revision: "r" }));
+      expect(readRemoteConfig(file, { NODRAIL_TOKEN: "tok" })?.url).toBe(
+        "https://n.example",
+      );
+    }
     // A rule file with no evidence never reads any.
     expect(
       await hookEvidence(

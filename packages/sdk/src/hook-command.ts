@@ -125,7 +125,7 @@ async function watchFailure(
 }
 
 const invalidConnection =
-  "Nodrail: the repository lock differs from the applied policy or the hook configuration is invalid. Run nodrail apply again.\n";
+  "Nodrail: the repository lock differs from the applied policy or the hook configuration is invalid. nodrail plan says why; then run nodrail apply again.\n";
 
 export async function hookCommand(
   input: Omit<HookRun, "document">,

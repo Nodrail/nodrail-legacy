@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { hookCommand } from "../src/hook-command.ts";
 import { readHookConnection } from "../src/hook-connection.ts";
 import { writeHookConnection } from "./support/hook-connection.ts";
 
@@ -39,4 +40,36 @@ describe("the workspace's id in the connection", () => {
       ).toBeUndefined();
     },
   );
+});
+
+test("a refused connection blocks the call, and says where the reason is", async () => {
+  const root = mkdtempSync(join(tmpdir(), "nodrail-connection-"));
+  folders.push(root);
+  const file = writeHookConnection(root, "- rule: x\n", "on");
+  const settings = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...settings, url: "https://x;id" }));
+  let said = "";
+  await hookCommand(
+    { values: { connect: file }, now: new Date(), paths: [] },
+    {
+      env: {},
+      self: [],
+      readStdin: async () =>
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Bash",
+          tool_input: { command: "ls" },
+          tool_use_id: "t1",
+          session_id: "s1",
+          cwd: root,
+        }),
+      write: (text) => (said += text),
+      writeError: () => undefined,
+    },
+    async () => {
+      throw new Error("not read");
+    },
+  );
+  expect(said).toContain('"deny"');
+  expect(said).toContain("nodrail plan says why");
 });
