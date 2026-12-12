@@ -435,6 +435,7 @@ describe("GET /runtime/capabilities", () => {
         "step.revision",
         "run.inputs",
         "gate.query",
+        "step.keys",
       ],
     });
   });

@@ -403,7 +403,8 @@ describe("retention for runs", () => {
     admin.query(
       `UPDATE nodrail.run_steps s
        SET started_at = started_at - make_interval(days => $2),
-           finished_at = finished_at - make_interval(days => $2)
+           finished_at = finished_at - make_interval(days => $2),
+           arrived_at = arrived_at - make_interval(days => $2)
        FROM nodrail.runs r
        WHERE r.id = s.run_id AND r.key = $1`,
       [runKey, days],
