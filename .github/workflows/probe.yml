@@ -28,25 +28,21 @@ jobs:
           "TEMP=$temp" >> $env:GITHUB_ENV
           "TMP=$temp" >> $env:GITHUB_ENV
       - run: pnpm install --frozen-lockfile
-      - name: Writes, main's retry and this one
-        shell: bash
-        run: |
-          mkdir -p probe/main probe/fix
-          git show origin/main:packages/sdk/src/replace-file.ts > probe/main/replace-file.ts
-          cp packages/sdk/src/replace-file.ts probe/fix/
-          node --import ./node_modules/tsx/dist/loader.mjs probe/probe.mjs || node --import ./packages/sdk/node_modules/tsx/dist/loader.mjs probe/probe.mjs
-      - name: The test, 60 times with this fix, then 60 with main's source
+      - name: The test, 50 times with this fix under load, then 50 with main's source
         shell: bash
         working-directory: packages/sdk
         run: |
           loop() {
             failed=0
-            for i in $(seq 1 60); do
-              out=$(npx vitest run tests/lease-store.test.ts -t "hooks that write the store|many parallel hook processes" 2>&1) || { failed=$((failed+1)); echo "$1 run $i failed"; echo "$out" | grep -E "FAIL|Error: " | cut -c1-160 | sort | uniq -c | head -6; }
+            for i in $(seq 1 50); do
+              out=$(node node_modules/vitest/vitest.mjs run tests/lease-store.test.ts -t "hooks that write the store|many parallel hook processes" 2>&1) || { failed=$((failed+1)); echo "$1 run $i failed"; echo "$out" | grep -E "FAIL|Error: " | cut -c1-160 | sort | uniq -c | head -6; }
             done
-            echo "$1: $failed of 60 runs failed"
+            echo "$1: $failed of 50 runs failed"
           }
+          # As the suite loads the runner: every core busy.
+          for i in 1 2 3 4; do node -e 'for(;;);' & done
           loop fix; fixed=$failed
           git checkout origin/main -- src/replace-file.ts src/lease-store.ts
           loop main
+          kill $(jobs -p) || true
           exit $fixed
