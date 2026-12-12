@@ -38,6 +38,7 @@ test(
                        AND i.indexname = c.table_name || $3) AS indexed
              FROM information_schema.columns c
              WHERE c.table_schema = 'nodrail' AND c.column_name = $1
+               AND c.table_name <> 'run_steps' -- StepKeys, a later migration
              ORDER BY c.table_name`,
             [
               column,
