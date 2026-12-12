@@ -12,6 +12,7 @@ import {
 import { ledgerDirectory, repositoryName } from "../src/run-key";
 import { runKey as ledgerRunKey } from "../src/ledger";
 import { parseReceipt } from "../src/receipts";
+import { expectGrowth } from "./support/growth";
 
 const fence = (body: string, marks = "```") =>
   `${marks}nodrail-receipt\n${body}\n${marks}`;
@@ -53,11 +54,15 @@ describe("receiptBlock", () => {
 
 describe("reading only the end of a message", () => {
   test("200,000 spaces after an opening fence take no time", () => {
-    const message = `\`\`\`nodrail-receipt\nverdict: pass\n${" ".repeat(200_000)}x`;
-    const started = performance.now();
-    expect(receiptBlock(message)).toBeNull();
-    expect(parseReceipt(message)).toBeNull();
-    expect(performance.now() - started).toBeLessThan(50);
+    const left = (spaces: number, turn = 0) =>
+      `\`\`\`nodrail-receipt\nverdict: pass\n${" ".repeat(spaces)}x${turn}`;
+    expect(receiptBlock(left(200_000))).toBeNull();
+    expect(parseReceipt(left(200_000))).toBeNull();
+    // Past the end that is read, and as much as is read whole.
+    for (const size of [200_000, 16_000]) {
+      expectGrowth({ size, input: left, run: receiptBlock });
+      expectGrowth({ size, input: left, run: parseReceipt });
+    }
   });
 
   test("a receipt at the end of a long message is still read", () => {

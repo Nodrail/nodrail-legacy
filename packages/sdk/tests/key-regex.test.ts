@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { keyRegexShape, keyRegexWork, MAX_WORK } from "../src/key-regex.ts";
 import { keyRegexProblem } from "../src/keys.ts";
 import { opaque } from "./support/opaque-text.ts";
+import { expectGrowth } from "./support/growth.ts";
 
 const branch = (source: string) =>
   keyRegexProblem(source, { groups: 1, what: "a branch: expression" });
@@ -115,19 +116,24 @@ describe("the expressions keys take", () => {
     },
   );
 
-  // A backstop against an exponential blowup the count would miss: loose
-  // enough that a slow, busy runner can't flip it.
+  // A backstop against an exponential blowup the count would miss: a failing
+  // match takes at most 4^3 times longer on 4 times the text. 20 characters,
+  // as an exponential one takes a million steps there, and never ends on 200.
   test.each(worst)(
-    "%s: a failing match on 200 characters is quick",
+    "%s: the time a failing match takes doesn't explode",
     (_, source) => {
-      for (const text of ["a".repeat(200), "A".repeat(200), "A1-".repeat(67)]) {
-        // A source never compiled before: V8 caches compiled expressions.
-        fresh += 1;
-        const regex = new RegExp(`${source}|\\u{10FFFF}{${fresh}}`, "u");
-        const started = performance.now();
-        regex.exec(text);
-        expect(performance.now() - started, source).toBeLessThan(100);
-      }
+      for (const unit of ["a", "A", "A1-"])
+        expectGrowth({
+          size: 20,
+          limit: 64,
+          input: (size) => {
+            // A source never compiled before: V8 caches compiled expressions.
+            fresh += 1;
+            const regex = new RegExp(`${source}|\\u{10FFFF}{${fresh}}`, "u");
+            return { regex, text: unit.repeat(size / unit.length) };
+          },
+          run: ({ regex, text }) => regex.exec(text),
+        });
     },
   );
 });

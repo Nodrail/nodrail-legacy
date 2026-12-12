@@ -3,11 +3,25 @@
 // must not contradict what actually changed. In particular, a call that a
 // deny or a gate blocked and that is now allowed must never go unflagged.
 import fc from "fast-check";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { PolicyDocument, PolicyGate, PolicyRule } from "../src/policies";
-import { simulate } from "../src/simulator";
+import { simulate, type SimulationInput } from "../src/simulator";
 import { permissionChanges, type PermissionChange } from "../src/yaml";
+import { expectGrowth } from "./support/growth";
 import { stepEvents, type Step } from "./support/run-events";
+
+// Counted, not replaced. A plain count: a spy would keep every call's input.
+const simulated = vi.hoisted(() => ({ times: 0 }));
+vi.mock("../src/simulator", async (original) => {
+  const simulator = await original<typeof import("../src/simulator")>();
+  return {
+    ...simulator,
+    simulate: (input: SimulationInput) => {
+      simulated.times += 1;
+      return simulator.simulate(input);
+    },
+  };
+});
 
 const now = new Date("2026-11-10T12:00:00.000Z");
 
@@ -154,10 +168,14 @@ const says = (changes: PermissionChange[], impacts: string[]) =>
   changes.some((change) => impacts.includes(change.impact));
 
 const cases = { numRuns: 400 };
-// Bounded: each case decides at most 2 policies × 5 runs × 96 calls once,
-// 384,000 simulations in all, about 10 s with coverage on a quiet machine.
-// The limit leaves room for a loaded CI runner.
-const timeout = 60_000;
+/**
+ * No time limit: a busy machine can take many times longer over the same
+ * work, and a limit can't stop work that never waits, only fail it once it
+ * is done. What bounds it instead: each distinct policy is decided once
+ * (counted below), and deciding or comparing policies takes time in
+ * proportion to their rules (the last tests).
+ */
+const timeout = 0;
 
 describe("the permission diff agrees with the evaluator", () => {
   // One property, so each pair of policies is decided once for every claim.
@@ -193,6 +211,8 @@ describe("the permission diff agrees with the evaluator", () => {
         }),
         cases,
       );
+      expect(simulated.times).toBe(decided.size * runs.length * calls.length);
+      expect(decided.size).toBeLessThanOrEqual(2 * cases.numRuns);
     },
     timeout,
   );
@@ -211,4 +231,38 @@ describe("the permission diff agrees with the evaluator", () => {
     },
     timeout,
   );
+
+  /** A policy of `count` rules, each about its own resource. */
+  const wide = (count: number, turn: number): PolicyDocument => ({
+    version: 2,
+    rules: Array.from({ length: count }, (_, index) => ({
+      ...fixed,
+      id: `r${index}`,
+      name: `r${index}`,
+      effect: "allow",
+      agentKey: index % 2 ? "dev" : "ops",
+      operationKey: index % 3 ? "a.x" : "a.y",
+      resource: { kind: "r", match: "exact", value: `r${index}-${turn}` },
+      conditions: [],
+    })),
+    gates: [],
+    budgets: [],
+  });
+
+  test("deciding a call takes time in proportion to the rules", () => {
+    expectGrowth({
+      size: 200,
+      input: wide,
+      run: (document) =>
+        simulate({ document, descriptor: calls[0]!, now, run: null }),
+    });
+  });
+
+  test("so does comparing two policies", () => {
+    expectGrowth({
+      size: 200,
+      input: (count, turn) => [wide(count, turn), wide(count, turn + 1)],
+      run: ([before, after]) => permissionChanges(before!, after!),
+    });
+  });
 });
