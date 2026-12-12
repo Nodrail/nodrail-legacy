@@ -4,35 +4,70 @@
 // meaning of its own. So plan says, for information, where the team's
 // declarations make a gate open on a run that exited non-zero, or never open.
 import { isAccountable, type AccountableDocument } from "@nodrail/sdk";
-import { declaredChecks } from "@nodrail/sdk/yaml";
 import { parse } from "yaml";
 import {
   acceptsNonZero,
   judgeRun,
+  manifestChecks,
   type CheckConfig,
 } from "../project/check-result.ts";
 import { readProject, type ProposedProject } from "../project/project.ts";
 import { keyCheckNotes } from "../contracts/check-subjects.ts";
 import { effectiveDocument, evidenceNeeds } from "./accountable.ts";
+import type { Runtime } from "./state.ts";
 
-/** The checks nodrail.yaml declares, or none when it can't be read. */
-export function manifestChecks(
+/** How a person adds an MCP server on each host, and where it then is. */
+const ADD_SERVER: Record<Runtime, { command: string; where: string }> = {
+  "claude-code": { command: "claude mcp add", where: "in this folder" },
+  codex: { command: "codex mcp add", where: "once, for every folder" },
+  copilot: { command: "copilot mcp add", where: "once, for every folder" },
+};
+
+/**
+ * How to give the host the check tool, when a gate waits for a declared
+ * check: apply never sets it up, as it runs commands on an agent's word.
+ * Nothing when nodrail.yaml declares that server as a connection.
+ */
+function checkToolNotes(
+  document: AccountableDocument,
   manifest: string | null,
-): Map<string, CheckConfig> {
-  try {
-    const checks = declaredChecks.safeParse(
-      (parse(manifest ?? "") as { checks?: unknown } | null)?.checks ?? {},
-    );
-    return new Map(checks.success ? Object.entries(checks.data) : []);
-  } catch {
-    return new Map();
-  }
+  runtime: Runtime,
+): string[] {
+  const checks = manifestChecks(manifest);
+  const names = [
+    ...new Set(
+      evidenceNeeds(document)
+        .filter(
+          ({ need }) =>
+            checks.has(need.evidence) &&
+            need.authority !== "externally-verified",
+        )
+        .map(({ need }) => need.evidence),
+    ),
+  ];
+  const { connections } = (parse(manifest ?? "") ?? {}) as {
+    connections?: unknown;
+  };
+  if (
+    names.length === 0 ||
+    JSON.stringify(connections ?? {}).includes('"--allow-checks"')
+  )
+    return [];
+  const { command, where } = ADD_SERVER[runtime];
+  const [subject, them] =
+    names.length === 1
+      ? [`Check ${names[0]} opens a gate`, "it"]
+      : [`Checks ${names.join(", ")} open gates`, "them"];
+  return [
+    `${subject}. An agent runs ${them} with the MCP tool nodrail_run_check, which apply doesn't set up: run \`${command} checks -- npx -y @nodrail/cli mcp --allow-checks\` ${where}, unless you have already.`,
+  ];
 }
 
 /** The notes on gate requirements that read a declared check's evidence. */
 export function checkGateNotes(
   project: { root: string; proposed?: ProposedProject },
   effective: string,
+  runtime: Runtime,
 ): string[] {
   const manifest = (project.proposed ?? readProject(project.root)).manifest;
   const checks = manifestChecks(manifest);
@@ -40,7 +75,11 @@ export function checkGateNotes(
   const notes = keyCheckNotes(manifest);
   const document = effectiveDocument(effective);
   if (!document || !isAccountable(document)) return notes;
-  return [...notes, ...gateNotes(document, checks)];
+  return [
+    ...notes,
+    ...gateNotes(document, checks),
+    ...checkToolNotes(document, manifest, runtime),
+  ];
 }
 
 function gateNotes(

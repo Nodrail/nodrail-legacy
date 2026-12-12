@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { manifestChecks } from "./check-result.ts";
 import { join } from "node:path";
 import { keysOf, type PolicyDocument } from "@nodrail/sdk";
 import {
@@ -171,6 +172,7 @@ export function planProject(input: {
       "The project has no rules yet. Add a module or a rules file.",
     );
   const effective = pending.length === 0 ? compiled : null;
+  const declared = Object.fromEntries(manifestChecks(input.manifest));
   const lock = lockFor({
     resolution,
     manifest: { path: MANIFEST_FILE, text: input.manifest },
@@ -181,8 +183,18 @@ export function planProject(input: {
       ? contentFiles(input.root, resolution.setup, sha256)
       : null,
     contracts,
+    checks: declared,
   });
-  return { resolution, catalog, effective, pending, lock, contracts };
+  return {
+    resolution,
+    catalog,
+    effective,
+    pending,
+    lock,
+    contracts,
+    /** The checks this manifest declares, for the permission review. */
+    checks: declared,
+  };
 }
 
 export type ProjectPlan = ReturnType<typeof planProject>;

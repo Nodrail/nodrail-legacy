@@ -30,6 +30,17 @@ export const PROJECT = {
   },
 } as const;
 
+/** The project folders each host loads skills from; apply writes the first. */
+export const SKILL_FOLDERS: Record<Runtime, readonly string[]> = {
+  "claude-code": [PROJECT["claude-code"].skills],
+  codex: [PROJECT.codex.skills],
+  copilot: [
+    PROJECT.copilot.skills,
+    PROJECT.codex.skills,
+    PROJECT["claude-code"].skills,
+  ],
+};
+
 /** The project file apply writes an agent to, on its host. */
 export const agentPlace = (host: Runtime, name: string) =>
   host === "claude-code"

@@ -43,6 +43,7 @@ export const options = {
   skills: { type: "string", multiple: true },
   mcp: { type: "string", multiple: true },
   plugin: { type: "string", multiple: true },
+  "allow-skill": { type: "string", multiple: true },
   into: { type: "string" },
   user: { type: "boolean" },
   prefer: { type: "string" },

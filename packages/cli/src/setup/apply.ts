@@ -8,6 +8,8 @@ import {
 } from "./adopted.ts";
 import { recordAppliedHook } from "@nodrail/sdk/command-line";
 import { SETTINGS_FILE } from "./claude-code.ts";
+import { holdsOurs } from "./claude-settings.ts";
+import { keepOriginals, type SharedWrite } from "./originals.ts";
 import type { Env } from "../config.ts";
 import { CliError } from "../io.ts";
 import { onDisk, journalWriter, replayReviewed } from "../project/journal.ts";
@@ -40,10 +42,13 @@ function fingerprint(plan: SetupPlan) {
 const same = (a: SetupPlan, b: SetupPlan) => fingerprint(a) === fingerprint(b);
 
 /** The plan's changes as journal entries, the setup state last. */
-function journalFor(root: string, plan: SetupPlan) {
+function journalFor(place: Place, plan: SetupPlan) {
+  const { root } = place;
   const { entries, contents, change, changeThrough } = journalWriter(root);
   const adopted = readAdopted(root);
   const released: string[] = [];
+  const shared: SharedWrite[] = [];
+  const ours = hostState(plan.state, plan.runtime)?.settings;
   for (const step of plan.steps) {
     if (step.action === "remove") change(step.path, null);
     if (step.action !== "create" && step.action !== "update") continue;
@@ -58,14 +63,25 @@ function journalFor(root: string, plan: SetupPlan) {
       continue;
     }
     const value = plan.merged[step.path];
-    if (value)
-      change(step.path, Buffer.from(`${JSON.stringify(value, null, 2)}\n`));
-    else
+    if (value) {
+      const { path } = step;
+      const bytes = Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
+      const now = readBytes(root, path);
+      shared.push({
+        path,
+        bytes,
+        holdsOurs:
+          Buffer.isBuffer(now) && holdsOurs(path, now.toString("utf8"), ours),
+      });
+      change(path, bytes);
+    } else
       change(
         step.path,
         plan.files.find((file) => file.path === step.path)!.content,
       );
   }
+  // Before any write: what it keeps is what is there now.
+  keepOriginals(place, shared);
   if (released.length > 0) letGo(adopted, released, change);
   const state = nextState(plan, readAdopted(root));
   const text = Buffer.from(`${JSON.stringify(state, null, 2)}\n`);
@@ -244,7 +260,7 @@ export function applySetup(
       folder,
       place.root,
       { reviewed, now: planSetup({ ...place, held: true }), same, again },
-      (plan) => journalFor(place.root, plan),
+      (plan) => journalFor(place, plan),
     );
     if (left.length > 0)
       throw new CliError(
