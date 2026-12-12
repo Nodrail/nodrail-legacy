@@ -98,7 +98,7 @@ test("one that stays open refuses the call, and no slot is lost or freed", () =>
   on("win32");
   const { root, store } = held();
   const before = store();
-  const tried = open(Infinity);
+  open(Infinity);
   const other = () =>
     admitLeases(root, {
       session: "b",
@@ -107,14 +107,67 @@ test("one that stays open refuses the call, and no slot is lost or freed", () =>
       claims: [{ limit: { ...limit, max: 2 }, value: "all" }],
       counted: [limit.id],
     });
+  const start = performance.now();
   expect(other).toThrow("held open");
+  const refused = performance.now();
+  // A call waits well under a second, and a release, tried three times,
+  // well under the 5 s other hooks wait for the store.
+  expect(refused - start).toBeLessThan(2_000);
   expect(() => releaseLeases(root, { session: "a" })).toThrow("held open");
-  // 40 tries each, then no more.
-  expect(tried()).toBe(80);
+  expect(performance.now() - refused).toBeLessThan(5_000);
   expect(store()).toBe(before);
   expect(readdirSync(root)).toEqual([STORE]);
   open(0);
   expect(take(root, "c").full[0]?.holder.run).toBe("a");
+});
+
+test("a store read on every tick of the clock is written between two ticks", () => {
+  on("win32");
+  const { root } = held();
+  // Windows' clock: a pause ends on its next tick, for this hook as for the
+  // readers, which then have the store open for the tick's first 3 ms.
+  const tick = 15.6;
+  const into = () => performance.now() % tick;
+  const paused = vi.spyOn(Atomics, "wait").mockImplementation(() => {
+    while (into() < 3);
+    while (into() >= 3);
+    return "timed-out";
+  });
+  onTestFinished(() => paused.mockRestore());
+  let met = 0;
+  vi.mocked(renameSync).mockImplementation((from, to) => {
+    if (onStore(to) && into() < 3) {
+      met += 1;
+      throw Object.assign(new Error("EPERM: held open"), { code: "EPERM" });
+    }
+    real.renameSync(from, to);
+  });
+  for (let turn = 0; turn < 10; turn += 1) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    expect(take(root, "a").created).toBe(false);
+    const two = { ...limit, id: `tick-${turn}` };
+    const claims = [{ limit: two, value: "all" }];
+    const call = { session: "a", run: "a", now: new Date(), claims };
+    expect(admitLeases(root, { ...call, counted: [] }).created).toBe(true);
+  }
+  expect(met).toBeGreaterThan(0);
+});
+
+test("a release tries again after giving up the lock, so its slot isn't left taken", () => {
+  on("win32");
+  const { root } = held();
+  open(Infinity);
+  // Closed only once the first try gave up, and with it the lock.
+  const start = performance.now();
+  const blocked = vi.mocked(rmSync).getMockImplementation()!;
+  vi.mocked(rmSync).mockImplementation((path, options) =>
+    onStore(path) && performance.now() - start < 800
+      ? blocked(path, options)
+      : real.rmSync(path, options),
+  );
+  expect(releaseLeases(root, { session: "a" })).toBe(1);
+  open(0);
+  expect(take(root, "b")).toEqual({ full: [], created: true });
 });
 
 test("a store another hook wrote between two tries is never replaced", () => {

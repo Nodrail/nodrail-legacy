@@ -19,7 +19,7 @@ import { keepDurations } from "./lease-durations.ts";
 import { LOCK_WAIT_MS } from "./ledger.ts";
 import { LockTakenOver } from "./lock-holder.ts";
 import { withProcessLock } from "./local-lock.ts";
-import { retryWhileOpen } from "./replace-file.ts";
+import { openElsewhere, retryWhileOpen } from "./replace-file.ts";
 import { sessionRef } from "./session-ref.ts";
 import { writeWhole } from "./write-whole.ts";
 import {
@@ -422,7 +422,10 @@ export function renewLeases(
   );
 }
 
-/** Busy on every try: a hook that holds the lock this long is stuck. */
+/**
+ * Busy on every try: a hook that holds the lock this long is stuck. Open in
+ * another program on every try: something other than a hook reads the store.
+ */
 const RELEASE_TRIES = 3;
 
 /**
@@ -464,8 +467,8 @@ function matcher(release: LeaseRelease) {
 
 /**
  * Gives leases back now, rather than when they run out; how many. A release
- * that finds the store busy tries again, as a missed one keeps its place
- * counted until it expires.
+ * that finds the store busy, or open elsewhere, tries again with the lock
+ * given up between, as a missed one keeps its place counted until it expires.
  */
 export function releaseLeases(
   directory: string,
@@ -499,6 +502,7 @@ export function releaseLeases(
         attempt >= RELEASE_TRIES ||
         !(
           error instanceof LockTakenOver ||
+          openElsewhere(error) ||
           (error as Error).message.startsWith(BUSY)
         )
       )
