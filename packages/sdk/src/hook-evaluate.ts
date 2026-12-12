@@ -12,7 +12,7 @@ import {
   type HostEvent,
   type PrepareTool,
 } from "./hook-host-event.ts";
-import { budgetExecution } from "./hook-budget-execution.ts";
+import { budgetExecution, refuses } from "./hook-budget-execution.ts";
 import {
   startNotice,
   telemetryDenial,
@@ -37,6 +37,7 @@ import { reportingHooks, reportingSink } from "./hook-reporting.ts";
 import { told, type Observed } from "./hook-telemetry.ts";
 import { decideCall } from "./hook-decide-call.ts";
 import { reachOf, type Reach } from "./hook-unreachable.ts";
+import { unansweredCalls } from "./unanswered-calls.ts";
 import { homedir } from "node:os";
 import { parseEvent, type LocalHookOptions } from "./local-hook.ts";
 import type { Environment } from "./run-key.ts";
@@ -161,6 +162,7 @@ export async function evaluateHook(
     fetch: io.fetch,
     reach,
   });
+  const held = unansweredCalls();
   const notices: Observed[] = [];
   const observe = copilot
     ? (item: Observed) => notices.push(item)
@@ -168,7 +170,7 @@ export async function evaluateHook(
   const stops = connectedStops(evidence, input.settings);
   const prepare = prepareCalls({
     run,
-    base: { ...base, observe, ...stops.options },
+    base: { ...base, observe, held, ...stops.options },
     env,
     connected,
     watch,
@@ -180,7 +182,7 @@ export async function evaluateHook(
     reach,
   });
   const finish = (result: HookResult, patch: boolean) =>
-    reportPatch(execution.finish(result, patch), notices, base.observe);
+    reportPatch(execution.finish(result, patch, held), notices, base.observe);
   const decided = await decideForHost(
     input.event,
     guards.connections,
@@ -309,7 +311,7 @@ function reportPatch(
 ) {
   for (const item of notices)
     observe?.(
-      deniesCall(result) && told(item.judged) === "allow"
+      refuses(result, true) && told(item.judged) === "allow"
         ? deniedPatch(item, result)
         : item,
     );
