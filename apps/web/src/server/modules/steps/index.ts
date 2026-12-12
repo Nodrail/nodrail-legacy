@@ -168,14 +168,16 @@ function callBatch(
   return {
     cursor: [Number(after.slice(1)) - 1, Number(afterId.slice(1)) - 1],
     text: `WITH calls AS (
-       SELECT ar.id, ar.run_id, ar.decided_by, ar.created_at, s.agent AS step_agent,
+       SELECT ar.id, ar.run_id, ar.decided_by, ar.created_at,
+              ar.run_seq::text AS run_seq, s.agent AS step_agent,
               ar.agent_id, ar.installation_id, ar.tool_key, ar.operation_key,
               ar.resource_kind, ar.resource_id, ar.run_hold,
               COALESCE((SELECT jsonb_object_agg(p.key, p.value)
                         FROM jsonb_each(ar.params_safe) p
                         WHERE p.key = ANY(${keys}::text[])), '{}') AS params_safe,
               coalesce(ar.params_safe, '{}') = '{}' AS bare,
-              coalesce(s.agent, '${MAIN_AGENT}') AS agent, r.keys,
+              coalesce(s.agent, '${MAIN_AGENT}') AS agent,
+              coalesce(s.keys, r.keys) AS keys,
               CASE WHEN s.id IS NULL
                    THEN jsonb_build_object('agent', '${MAIN_AGENT}')
                    ELSE ${connectedRecord("s")} END AS rec,
@@ -194,7 +196,7 @@ function callBatch(
        WHERE ar.workspace_id = $1 AND ar.environment_id = $2
          AND ar.created_at >= $3 AND ar.created_at >= ${after}::timestamptz
          AND (ar.created_at, ar.id) > (${after}::timestamptz, ${afterId}::uuid))
-     SELECT id, run_id, decided_by, created_at, step_agent AS agent, agent_id,
+     SELECT id, run_id, decided_by, created_at, run_seq, step_agent AS agent, agent_id,
             installation_id, tool_key, operation_key, resource_kind,
             resource_id, run_hold, params_safe, bare, held, host_denied_by, ${group} AS g,
             created_at::text AS at_text

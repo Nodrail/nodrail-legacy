@@ -946,6 +946,26 @@ ${mode}`;
 });
 
 describe("max_active_runs per: key.issue", () => {
+  test("a run keeps the value it was first counted under", async () => {
+    const { w, token, second } = await perIssue();
+    const a = { run: "feat/a", session: session() };
+    await onIssue(token, a, "ENG-1");
+    // A hook before 0.18.0 could name another value for the same run later.
+    expect((await onIssue(token, a, "ENG-2")).json.run_limit).toBeNull();
+    expect(
+      await admin.query(
+        `SELECT keys FROM nodrail.active_sessions WHERE workspace_id = $1`,
+        [w.id],
+      ),
+    ).toEqual([{ keys: { issue: "ENG-1" } }]);
+    const b = { run: "feat/b", session: session() };
+    expect((await onIssue(second, b, "ENG-1")).json.run_limit).toMatchObject({
+      value: "ENG-1",
+    });
+    const c = { run: "feat/c", session: session() };
+    expect((await onIssue(second, c, "ENG-2")).json.run_limit).toBeNull();
+  });
+
   test("a second session on the issue is refused, even on the same branch, naming the live run", async () => {
     const { w, token, second } = await perIssue();
     await dispatch(token, "dev", { key: "feat/ENG-1-login" });

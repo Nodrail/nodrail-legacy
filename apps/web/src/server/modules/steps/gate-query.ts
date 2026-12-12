@@ -103,7 +103,12 @@ export async function countSteps(
   ]);
   const measures = measuresOf(query);
   const agent = query.agent === undefined ? null : agentName(query.agent);
-  const where = filtersOf(params, query, agent);
+  // The run's value of the key finds the steps; only their own counts them.
+  const { keys, ...unkeyed } = query;
+  const where = filtersOf(params, unkeyed, agent);
+  const asked = keys && Object.keys(keys).length ? params.add(keys) : null;
+  const counted = asked ? `coalesce(keys @> ${asked}::jsonb, false)` : "true";
+  const theirs = asked ? `(run_keys @> ${asked}::jsonb OR ${counted})` : "true";
   const columns = measureColumns(params, measures, []);
   const rows = await withinTime(
     scope.manager,
@@ -111,16 +116,22 @@ export async function countSteps(
     (): Promise<Record<string, number | null>[]> =>
       scope.manager.query(
         `WITH steps AS (
-           SELECT s.agent, r.keys, ${connectedRecord("s")} AS rec
+           SELECT s.agent, s.keys, r.keys AS run_keys, ${connectedRecord("s")} AS rec
            FROM nodrail.run_steps s
            JOIN nodrail.runs r ON r.workspace_id = s.workspace_id AND r.id = s.run_id
            JOIN nodrail.installations i
              ON i.workspace_id = r.workspace_id AND i.id = r.installation_id
            WHERE s.workspace_id = $1 AND r.environment_id = $2
              AND s.finished_at >= now() - make_interval(secs => $3)
+             AND s.undated IS NOT TRUE
              AND i.enrollment_project_id IS NOT DISTINCT FROM $4::uuid),
-         matched AS (SELECT rec FROM steps WHERE ${where} LIMIT ${most + 1})
-         SELECT count(*)::int AS steps, ${columns.join(", ")} FROM matched`,
+         matched AS (
+           SELECT rec, ${counted} AS counted FROM steps
+           WHERE ${theirs} AND ${where} LIMIT ${most + 1})
+         SELECT (SELECT count(*)::int FROM matched) AS steps,
+                (SELECT count(*)::int FROM matched WHERE NOT counted) AS uncounted,
+                ${columns.join(", ")}
+         FROM matched WHERE counted`,
         params.values,
       ),
   );
@@ -135,6 +146,7 @@ export async function countSteps(
         return [text, value === null ? null : tidy(Number(value))];
       }),
     ),
+    ...(asked ? { uncounted: Number(row.uncounted) } : {}),
   };
 }
 
@@ -212,7 +224,7 @@ export async function gateHistory(
       query,
       answer.values === null
         ? uncountedReasons[answer.problem]
-        : countedAnswer(query, answer.values),
+        : countedAnswer(query, answer.values, answer.uncounted),
     ] as const);
   }
   return fetchedHistory(counted, "it wasn't counted for this call");

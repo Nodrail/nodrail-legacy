@@ -12,6 +12,7 @@ import { GET as statusRoute } from "@/app/api/v1/runtime/queries/status/route";
 import type { ProjectApply } from "@/contracts/v1/project-apply";
 import { withRuntime, withWorkspace } from "@/server/db/context";
 import { applyProject } from "@/server/modules/policies/project-apply";
+import { applyRetention } from "@/server/maintenance/retention";
 import { previewPolicyFile } from "@/server/modules/policies/rule-files";
 import { submitAction } from "@/server/modules/runtime";
 import { recordStep } from "@/server/modules/runs/steps";
@@ -105,13 +106,20 @@ async function reviewed(
   {
     verdict = "ship",
     usd,
+    key = `run-${randomUUID()}`,
+    counts = issue ? { issue } : {},
     ...sent
-  }: { verdict?: string; usd?: number; age?: unknown } = {},
+  }: {
+    verdict?: string;
+    usd?: number;
+    age?: unknown;
+    /** The run, to send several steps of one. */
+    key?: string;
+    /** The keys the step counts for; null as a hook without them sends it. */
+    counts?: Record<string, string> | null;
+  } = {},
 ) {
-  const run = {
-    key: `run-${randomUUID()}`,
-    ...(issue ? { keys: { issue } } : {}),
-  };
+  const run = { key, ...(issue ? { keys: { issue } } : {}) };
   const step = { id: randomUUID(), agent: "reviewer" };
   const send = (body: object) =>
     withRuntime(token, "decisions:write", (context) =>
@@ -126,6 +134,7 @@ async function reviewed(
   await send({ event: "started" });
   await send({
     event: "finished",
+    ...(counts ? { step_keys: counts } : {}),
     ...sent,
     receipt: {
       text: `\`\`\`nodrail-receipt\nverdict: ${verdict}${usd === undefined ? "" : `\nusd: ${usd}\ntokens: 1`}\n\`\`\``,
@@ -166,6 +175,11 @@ async function status(
     requirement: Number(named.requirement),
     value: value ?? null,
   });
+  // A count for a key's value says how many of its runs' steps it leaves out.
+  expect("uncounted" in count).toBe(
+    count.values !== null && value !== undefined,
+  );
+  if (count.uncounted === 0) delete count.uncounted;
   return count;
 }
 
@@ -188,6 +202,83 @@ describe("what a project's count holds", () => {
     expect(await status(b.token, { value: "ENG-2" })).toEqual({
       values: { count: 0 },
     });
+  });
+
+  test("a run's key stays the first one sent, and its steps with it", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    const key = "one-run";
+    await reviewed(token, "ENG-1", { key });
+    // A hook before 0.18.0 could send another value for the same run.
+    await reviewed(token, "ENG-2", { key, counts: null });
+    const [run] = await admin.query(
+      `SELECT keys FROM nodrail.runs WHERE workspace_id = $1`,
+      [w.id],
+    );
+    expect(run.keys).toEqual({ issue: "ENG-1" });
+    expect(await status(token)).toEqual({ values: { count: 1 }, uncounted: 1 });
+    expect(await status(token, { value: "ENG-2" })).toEqual({
+      values: { count: 0 },
+    });
+  });
+
+  test("a step for the keys it was started under, not its run's", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    const key = "one-run";
+    await reviewed(token, "ENG-1", { key, counts: {} });
+    await reviewed(token, "ENG-1", { key, verdict: "hold", counts: {} });
+    expect(await status(token)).toEqual({ values: { count: 0 }, uncounted: 1 });
+    await reviewed(token, "ENG-1", { key });
+    expect(await status(token)).toEqual({ values: { count: 1 }, uncounted: 1 });
+  });
+
+  test("a step's keys as first sent: a resent finish doesn't change them", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    const run = { key: "one-run", keys: { issue: "ENG-1" } };
+    const step = { id: "s1", agent: "reviewer" };
+    const finish = (issue: string) =>
+      withRuntime(token, "decisions:write", (context) =>
+        recordStep(context, {
+          policy_digest: POLICY,
+          agent: step.agent,
+          run,
+          step,
+          event: "finished",
+          step_keys: { issue },
+          receipt: { text: "```nodrail-receipt\nverdict: ship\n```" },
+        }),
+      );
+    await finish("ENG-1");
+    await finish("ENG-2");
+    expect(await status(token)).toMatchObject({ values: { count: 1 } });
+    expect(await status(token, { value: "ENG-2" })).toMatchObject({
+      values: { count: 0 },
+    });
+  });
+
+  test("only keys the policy shares, and never on a start", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    await reviewed(token, "ENG-1", { counts: { issue: "ENG-1", other: "x" } });
+    const [step] = await admin.query(
+      `SELECT keys FROM nodrail.run_steps WHERE workspace_id = $1`,
+      [w.id],
+    );
+    expect(step.keys).toEqual({ issue: "ENG-1" });
+    await expect(
+      withRuntime(token, "decisions:write", (context) =>
+        recordStep(context, {
+          policy_digest: POLICY,
+          agent: "reviewer",
+          run: { key: "r" },
+          step: { id: "s", agent: "reviewer" },
+          event: "started",
+          step_keys: { issue: "ENG-1" },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
   test("a sum, and null when no step has a value to add", async () => {
@@ -261,10 +352,45 @@ describe("a step that arrives late", () => {
       const { token } = await enroll(w);
       await reviewed(token, "ENG-1", { age });
       expect(await status(token)).toEqual({ values: { count: 0 } });
-      // Past the longest window a query has.
-      expect((await times(w)).age).toBeGreaterThan(90 * DAY);
+      // Its date says when it arrived, and that nobody knows more.
+      expect((await times(w)).age).toBeLessThan(60);
+      // Kept like any other that just arrived.
+      await applyRetention();
+      const [step] = await admin.query(
+        `SELECT undated, receipt ? 'findings' AS findings
+         FROM nodrail.run_steps WHERE workspace_id = $1`,
+        [w.id],
+      );
+      expect(step).toEqual({ undated: true, findings: true });
     },
   );
+
+  test("keeps its findings as long as any other from its arrival", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    await reviewed(token, "ENG-1", { age: 89 * DAY });
+    const findings = async () => {
+      await applyRetention();
+      const [step] = await admin.query(
+        `SELECT receipt ? 'findings' AS kept FROM nodrail.run_steps
+         WHERE workspace_id = $1`,
+        [w.id],
+      );
+      return step.kept as boolean;
+    };
+    const arrived = (days: number) =>
+      admin.query(
+        `UPDATE nodrail.run_steps SET finished_at = finished_at - make_interval(days => $2),
+                started_at = started_at - make_interval(days => $2),
+                arrived_at = arrived_at - make_interval(days => $2)
+         WHERE workspace_id = $1`,
+        [w.id, days],
+      );
+    await arrived(80);
+    expect(await findings()).toBe(true);
+    await arrived(11);
+    expect(await findings()).toBe(false);
+  });
 
   test("the window is the database's, whatever this server's clock says", async () => {
     const w = await createWorkspace();
@@ -328,10 +454,10 @@ describe("whose steps count", () => {
           },
         );
       });
-    expect(await count(a.projectId)).toEqual({ values: { count: 1 } });
-    expect(await count(other)).toEqual({ values: { count: 0 } });
+    expect(await count(a.projectId)).toMatchObject({ values: { count: 1 } });
+    expect(await count(other)).toEqual({ values: { count: 0 }, uncounted: 0 });
     // A host enrolled in no project reads only such hosts' steps.
-    expect(await count(null)).toEqual({ values: { count: 0 } });
+    expect(await count(null)).toEqual({ values: { count: 0 }, uncounted: 0 });
   });
 
   test("never another environment's of the same project", async () => {
@@ -435,7 +561,7 @@ describe("who may ask, and for what", () => {
       expect(await status(token, unfit)).toBe("422 INVALID_INPUT");
   });
 
-  test("the server lists gate.query", async () => {
+  test("the server lists gate.query and step.keys", async () => {
     const w = await createWorkspace();
     const { token } = await enroll(w);
     const response = await capabilities(
@@ -444,7 +570,9 @@ describe("who may ask, and for what", () => {
       }),
       { params: Promise.resolve({}) },
     );
-    expect((await response.json()).features).toContain("gate.query");
+    const { features } = await response.json();
+    expect(features).toContain("gate.query");
+    expect(features).toContain("step.keys");
   });
 });
 
@@ -582,9 +710,9 @@ describe("a call this server decides itself", () => {
     `    - { query: spent, where: { "sum(usage.usd)": { min: 1 } } }\n`,
     "",
   );
-  const ship = async (token: string) => {
+  const ship = async (token: string, counts?: object) => {
     const run = { key: "review", keys: { issue: "ENG-1" } };
-    const step = { id: "review-1", agent: "reviewer" };
+    const step = { id: randomUUID(), agent: "reviewer" };
     const send = (body: object) =>
       withRuntime(token, "actions:submit", (context) =>
         recordStep(context, { run, step, ...body }),
@@ -592,15 +720,20 @@ describe("a call this server decides itself", () => {
     await send({ event: "started" });
     await send({
       event: "finished",
+      ...counts,
       receipt: { text: "```nodrail-receipt\nverdict: ship\n```" },
     });
   };
+  const KEYED = { step_keys: { issue: "ENG-1" } };
 
   test("reads the same count for its gate", async () => {
     const { w, token } = await workspaceWithToken();
     await publish(w, OWN);
     expect((await push(token, "ENG-1")).code).toBe("DENIED");
+    // Sent without its keys, as a hook before 0.18.0 does, it counts for none.
     await ship(token);
+    expect((await push(token, "ENG-1")).code).toBe("DENIED");
+    await ship(token, KEYED);
     expect((await push(token, "ENG-1")).code).toBe("READY");
     expect((await push(token, "ENG-2")).code).toBe("DENIED");
   });
@@ -608,7 +741,7 @@ describe("a call this server decides itself", () => {
   test("holds it when the count is past its bounds", async () => {
     const { w, token } = await workspaceWithToken();
     await publish(w, OWN);
-    await ship(token);
+    await ship(token, KEYED);
     GATE_COUNT_BOUNDS.ms = 0;
     expect((await push(token, "ENG-1")).code).toBe("DENIED");
   });

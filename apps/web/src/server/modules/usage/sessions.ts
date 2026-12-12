@@ -41,8 +41,8 @@ export async function installationPerson(
 /**
  * Notes that the session worked in the run, with the shared keys it names,
  * refreshing it at most every half minute so a busy session doesn't
- * rewrite its row on every call, but at once when its run or a key's value
- * changed; and gives the session's usage still without a run this one.
+ * rewrite its row on every call, but at once when its run changed or it
+ * names a key it hadn't (a key keeps its first value); and gives the session's usage still without a run this one.
  */
 export async function noteSessionRef(
   where: SessionPlace,
@@ -60,10 +60,10 @@ export async function noteSessionRef(
      ON CONFLICT ON CONSTRAINT run_sessions_once DO UPDATE
      SET last_seen_at = clock_timestamp(),
          run_id = coalesce(EXCLUDED.run_id, s.run_id),
-         keys = s.keys || EXCLUDED.keys
+         keys = EXCLUDED.keys || s.keys
      WHERE s.last_seen_at < clock_timestamp() - interval '30 seconds'
         OR (EXCLUDED.run_id IS NOT NULL AND s.run_id IS DISTINCT FROM EXCLUDED.run_id)
-        OR NOT s.keys @> EXCLUDED.keys`,
+        OR NOT s.keys ?& ARRAY(SELECT jsonb_object_keys(EXCLUDED.keys))`,
     [
       where.workspaceId,
       where.environmentId,
@@ -86,7 +86,9 @@ export async function noteSessionRef(
 
 /**
  * The connected access check's note: the run's raw key (hashed here, never
- * kept) and the session's hash, for this installation's run.
+ * kept) and the session's hash, for this installation's run. Answers the
+ * keys named with the run's values: each is the first one it was given,
+ * which is what limits count by, whatever the hook names now.
  */
 export async function noteSession(
   context: RuntimeContext,
@@ -96,11 +98,30 @@ export async function noteSession(
     keys = {},
   }: { run: string; session: string; keys?: Record<string, string> },
 ) {
-  const [found]: { id: string }[] = await context.manager.query(
-    `SELECT id FROM nodrail.runs
-     WHERE workspace_id = $1 AND environment_id = $2 AND installation_id = $3
-       AND key = $4`,
-    [context.workspaceId, context.environmentId, context.installationId, run],
+  const runRef = runRefOf(run);
+  const scope = [
+    context.workspaceId,
+    context.environmentId,
+    context.installationId,
+  ];
+  const [found]: {
+    id: string | null;
+    run_keys: Record<string, string> | null;
+    session_keys: Record<string, string> | null;
+  }[] = await context.manager.query(
+    `SELECT r.id, r.keys AS run_keys, s.keys AS session_keys
+     FROM (SELECT 1) one
+     LEFT JOIN nodrail.runs r
+       ON r.workspace_id = $1 AND r.environment_id = $2
+      AND r.installation_id = $3 AND r.key = $4
+     LEFT JOIN nodrail.run_sessions s
+       ON s.workspace_id = $1 AND s.environment_id = $2
+      AND s.installation_id = $3 AND s.run_ref = $5 AND s.session_ref = $6`,
+    [...scope, run, runRef, session],
+  );
+  const first = { ...found?.session_keys, ...found?.run_keys };
+  const fixed = Object.fromEntries(
+    Object.entries(keys).map(([name, value]) => [name, first[name] ?? value]),
   );
   await noteSessionRef(
     {
@@ -112,6 +133,7 @@ export async function noteSession(
       projectId: context.enrollmentProjectId ?? null,
       runId: found?.id ?? null,
     },
-    { runRef: runRefOf(run), session, keys },
+    { runRef, session, keys: fixed },
   );
+  return fixed;
 }

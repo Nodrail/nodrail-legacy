@@ -35,8 +35,8 @@ export type Beat = {
  * ends it, and when no other session works in the run, its path locks are
  * given back at once rather than at lease expiry. A session that comes
  * back after it ended starts again: it queues behind the ones live now.
- * Its keys are the latest the hook sent: one it no longer has counts no
- * more, as on the machine.
+ * Its keys are the run's, for the names the hook sent now: one it no longer
+ * has counts no more, as on the machine.
  */
 export async function heartbeat(context: RuntimeContext, beat: Beat) {
   const { manager, workspaceId, environmentId, installationId } = context;

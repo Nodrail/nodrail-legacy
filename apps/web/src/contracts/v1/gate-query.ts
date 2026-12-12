@@ -36,7 +36,14 @@ export const queryStatusQuery = z
  * wasn't counted. Never a part of the count: the hook holds the gate.
  */
 export type QueryCount =
-  | { values: Record<string, number | null> }
+  | {
+      values: Record<string, number | null>;
+      /**
+       * For a key's value (`step.keys`): the steps the query matches in that
+       * value's runs, which count for no value of the key themselves.
+       */
+      uncounted?: number;
+    }
   | { values: null; problem: Uncounted };
 
 /**

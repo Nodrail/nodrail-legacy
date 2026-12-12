@@ -20,12 +20,17 @@ const inWindow = `
 
 const runRow = z.object({ id: z.uuid(), key: z.string() });
 
+/** Its place in its run (`OptionalSeq`): a bigint, read as text. */
+const seq = z.string().transform(Number);
+
 const stepRow = z.object({
   run_id: z.uuid(),
   step_key: z.string(),
   agent: z.string(),
   started_at: z.date().nullable(),
   finished_at: z.date().nullable(),
+  started_seq: seq.nullable(),
+  finished_seq: seq.nullable(),
   verdict: z.string().nullable(),
   usd: z.number().nullable(),
   tokens: z.number().nullable(),
@@ -41,6 +46,7 @@ export const actionRow = z.object({
   run_id: z.uuid(),
   decided_by: z.enum(["server", "host"]),
   created_at: z.date(),
+  run_seq: seq,
   agent: z.string().nullable(),
   agent_id: z.uuid(),
   installation_id: z.uuid(),
@@ -59,6 +65,7 @@ export const toAction = (row: z.infer<typeof actionRow>): ReportAction => ({
   runId: row.run_id,
   decidedBy: row.decided_by,
   at: row.created_at,
+  seq: row.run_seq,
   agent: row.agent ?? MAIN_AGENT,
   descriptor: descriptorOf(row),
   hold: row.run_hold
@@ -101,17 +108,19 @@ async function loadRows(
   const steps = parseRows(
     stepRow,
     await query(
-      `SELECT run_id, step_key, agent, started_at, finished_at, verdict,
+      `SELECT run_id, step_key, agent, started_at, finished_at,
+              started_seq::text, finished_seq::text, verdict,
               ${usage("usd")}, ${usage("tokens")}
        FROM nodrail.run_steps
        WHERE workspace_id = $1 AND run_id IN (${inWindow})
-       ORDER BY coalesce(started_at, finished_at), id`,
+       ORDER BY coalesce(started_seq, finished_seq), id`,
     ),
   );
   const actions = parseRows(
     actionRow,
     await query(
-      `SELECT ar.id, ar.run_id, ar.decided_by, ar.created_at, s.agent, ar.agent_id,
+      `SELECT ar.id, ar.run_id, ar.decided_by, ar.created_at,
+              ar.run_seq::text, s.agent, ar.agent_id,
               ar.installation_id, ar.tool_key, ar.operation_key,
               ar.resource_kind, ar.resource_id, ar.run_hold,
               COALESCE((SELECT jsonb_object_agg(p.key, p.value)
@@ -134,6 +143,8 @@ async function loadRows(
       agent: row.agent,
       startedAt: row.started_at,
       finishedAt: row.finished_at,
+      startedSeq: row.started_seq,
+      finishedSeq: row.finished_seq,
       verdict: row.verdict,
       usd: row.usd,
       tokens: row.tokens,
