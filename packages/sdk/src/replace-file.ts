@@ -9,7 +9,7 @@ export const openElsewhere = (error: unknown, platform = process.platform) =>
   );
 
 /** How long a step on an open file is tried: about what 40 tries once took. */
-const OPEN_MS = 600;
+export const OPEN_MS = 600;
 /**
  * How long it is tried without a pause: longer than one tick of Windows'
  * clock (15.6 ms). A pause there ends on a tick, and so do the pauses of
@@ -21,11 +21,11 @@ const BURST_MS = 20;
 /**
  * Runs `step`, which replaces or removes a file whole. On Windows that fails
  * while another hook has the file open to read it, for a moment: it is tried
- * again then, for OPEN_MS at most, and the last failure is thrown. `step`
+ * again then, for `most` ms, and the last failure is thrown. `step`
  * checks first whatever must still hold, such as its lock, as time passes
  * between.
  */
-export function retryWhileOpen(step: () => void) {
+export function retryWhileOpen(step: () => void, most = OPEN_MS) {
   const start = performance.now();
   let burst = start;
   for (;;) {
@@ -33,7 +33,7 @@ export function retryWhileOpen(step: () => void) {
       return step();
     } catch (error) {
       const now = performance.now();
-      if (now - start >= OPEN_MS || !openElsewhere(error)) throw error;
+      if (now - start >= most || !openElsewhere(error)) throw error;
       if (now - burst < BURST_MS) continue;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       burst = performance.now();

@@ -61,6 +61,23 @@ function on(platform: NodeJS.Platform) {
   });
 }
 
+/** A clock only the store's tries move: 1 ms a look, and what they pause. */
+function clock() {
+  let now = 0;
+  const looked = vi.spyOn(performance, "now").mockImplementation(() => ++now);
+  const paused = vi
+    .spyOn(Atomics, "wait")
+    .mockImplementation((_array, _index, _value, ms) => {
+      now += Number(ms);
+      return "timed-out";
+    });
+  onTestFinished(() => {
+    looked.mockRestore();
+    paused.mockRestore();
+  });
+  return () => now;
+}
+
 beforeEach(() => void open(0));
 
 const limit: LeaseLimit = { id: "heavy", max: 1, count: "sessions" };
@@ -107,14 +124,15 @@ test("one that stays open refuses the call, and no slot is lost or freed", () =>
       claims: [{ limit: { ...limit, max: 2 }, value: "all" }],
       counted: [limit.id],
     });
-  const start = performance.now();
+  const spent = clock();
   expect(other).toThrow("held open");
-  const refused = performance.now();
-  // A call waits well under a second, and a release, tried three times,
-  // well under the 5 s other hooks wait for the store.
-  expect(refused - start).toBeLessThan(2_000);
+  const refused = spent();
+  expect(refused).toBeGreaterThanOrEqual(600);
+  expect(refused).toBeLessThan(650);
+  // A release's three tries share the time a call's one write has.
   expect(() => releaseLeases(root, { session: "a" })).toThrow("held open");
-  expect(performance.now() - refused).toBeLessThan(5_000);
+  expect(spent() - refused).toBeGreaterThanOrEqual(600);
+  expect(spent() - refused).toBeLessThan(650);
   expect(store()).toBe(before);
   expect(readdirSync(root)).toEqual([STORE]);
   open(0);
@@ -157,15 +175,19 @@ test("a release tries again after giving up the lock, so its slot isn't left tak
   on("win32");
   const { root } = held();
   open(Infinity);
-  // Closed only once the first try gave up, and with it the lock.
-  const start = performance.now();
+  // Closed only once the first try gave up, and with it the lock: each time
+  // it is taken, its marker has another name.
+  const spent = clock();
+  const holder = () => readdirSync(join(root, `${STORE}.lock`)).join();
+  let first: string | undefined;
   const blocked = vi.mocked(rmSync).getMockImplementation()!;
   vi.mocked(rmSync).mockImplementation((path, options) =>
-    onStore(path) && performance.now() - start < 800
+    onStore(path) && holder() === (first ??= holder())
       ? blocked(path, options)
       : real.rmSync(path, options),
   );
   expect(releaseLeases(root, { session: "a" })).toBe(1);
+  expect(spent()).toBeLessThan(250);
   open(0);
   expect(take(root, "b")).toEqual({ full: [], created: true });
 });
