@@ -1,3 +1,4 @@
+import { reviewableLines } from "@nodrail/sdk/ledger";
 import { isDeepStrictEqual } from "node:util";
 import {
   catalogRuleMarker,
@@ -32,9 +33,12 @@ export function effectivePolicy(sources: PolicySource[]) {
   const separate = compilePolicies(sources);
   if (!separate.ok)
     throw new CliError(
-      `The policy doesn't compile:\n${separate.issues
-        .map((issue) => `  ${issue.file}:${issue.line}: ${issue.message}`)
-        .join("\n")}`,
+      reviewableLines([
+        "The policy doesn't compile:",
+        ...separate.issues.map(
+          (issue) => `  ${issue.file}:${issue.line}: ${issue.message}`,
+        ),
+      ]),
     );
   const catalog = separate.rules.filter(({ source }) =>
     source.file.startsWith("@"),

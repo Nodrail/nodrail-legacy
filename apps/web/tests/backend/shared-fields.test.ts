@@ -435,6 +435,7 @@ describe("GET /runtime/capabilities", () => {
         "step.revision",
         "run.inputs",
         "evidence.keyed",
+        "limit.calls",
       ],
     });
   });

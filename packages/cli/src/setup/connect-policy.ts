@@ -44,10 +44,14 @@ const check = (name: string, detail: string, ok = true): Check => ({
   ok,
 });
 const fail = (
-  detail: string,
+  detail: string | string[],
   changes?: SetupPlan["remoteChanges"],
 ): PolicyState => ({
-  checks: [check("live policy", detail, false)],
+  checks: [
+    typeof detail === "string"
+      ? check("live policy", detail, false)
+      : { ...check("live policy", detail.join("\n"), false), lines: detail },
+  ],
   publish: null,
   changes,
 });
@@ -218,11 +222,9 @@ async function reviewPolicy(
   if (preview?.issues.length)
     return {
       failure: fail(
-        preview.issues
-          .map(({ message, line }) =>
-            line ? `${message} (line ${line})` : message,
-          )
-          .join("\n"),
+        preview.issues.map(({ message, line }) =>
+          line ? `${message} (line ${line})` : message,
+        ),
         preview,
       ),
     };

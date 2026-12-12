@@ -1,3 +1,4 @@
+import { reviewableLine } from "./terminal-text.ts";
 import { parseAllDocuments } from "yaml";
 import { canonicalId, type Catalog } from "./catalog.ts";
 import {
@@ -295,7 +296,7 @@ function resourceFile(
     if (parsed.success) declare(context, parsed.data, path);
     else {
       const issue = parsed.error.issues[0];
-      const at = issue?.path.join(".") || "resource";
+      const at = reviewableLine(issue?.path.join(".") || "resource");
       context.problem(path, from, `${at}: ${issue?.message ?? "Not valid"}`);
     }
   }

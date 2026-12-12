@@ -1,9 +1,10 @@
 // Run limits and path locks (engine level 6, document version 5): how many
 // runs, sessions or subagent dispatches may be active at once, per value of
 // a declared key or brief field, and which repository paths only one active
-// run may change. A control plane counts every limit; without one, a
-// limit across the project that counts sessions or dispatches is counted
-// on this machine (lease-store.ts), and path locks and the rest need one.
+// run may change. A control plane counts every limit but one across this
+// machine; without one, a limit across the project that counts sessions,
+// dispatches or calls is counted on this machine (lease-store.ts), and path
+// locks and the rest need one.
 // No Node modules: browsers bundle this.
 import { z } from "zod";
 import { condition, resourceScope } from "./policy-schema.ts";
@@ -80,6 +81,13 @@ export const countedLocally = (limit: RunLimit) =>
   (limit.across === "project" && limitCount(limit) !== "runs");
 
 /**
+ * Whether a connected project's control plane counts the limit: every one
+ * but a limit across this machine, which its hook counts there either way.
+ */
+export const countedByServer = (limit: Pick<RunLimit, "across">) =>
+  limit.across !== "machine";
+
+/**
  * The rule file level that added `count: calls` and its matcher, which a
  * file must ask for so an older engine refuses it instead of counting
  * something else.
@@ -124,8 +132,8 @@ export type CallMatch = z.infer<typeof callMatch>;
  * (`wait`, engine level 12). The whole run limit gate keeps to its wait
  * plus WAIT_MARGIN_MS (limit-wait.ts), at most 11 s, which with the run
  * lock's 5 s stays under the tightest host's hook limit (Copilot's 20 s,
- * past which a call goes through). A limit that waits is never counted by
- * a control plane, so no request to one adds to it.
+ * past which a call goes through). A connected project's limits don't
+ * wait, so no request to its control plane adds to it.
  */
 export const MAX_WAIT_SECONDS = 10;
 
@@ -202,9 +210,6 @@ export const runLimit = z
   )
   .refine((limit) => countsCalls(limit) === (limit.calls !== undefined), {
     message: "a run limit that counts calls says which, and only it does",
-  })
-  .refine((limit) => !countsCalls(limit) || limit.across !== "environment", {
-    message: "a run limit that counts calls is counted on this machine",
   })
   .refine((limit) => limit.wait === undefined || limit.mode !== "warn", {
     message: "a limit that only warns never holds a call",
@@ -306,6 +311,8 @@ export const COORDINATION_NEEDS_CONNECTION =
  */
 export type RunLimitHolder = {
   run: string | null;
+  /** Its page in the console, when the run has no name to show. */
+  url?: string;
   session?: string | null;
   idle_seconds: number;
   expires_in_seconds: number;
@@ -364,20 +371,29 @@ function missingReason(limit: FullRunLimit) {
   return `run limit ${limit.id} counts ${UNITS[limitCount(limit)][1]} per ${limit.per}, and this call has no value for it. ${how}`;
 }
 
+/** A holder as a person can find it: by its page, or as the console lists it. */
+function whose({ run, url, session }: RunLimitHolder) {
+  if (url) return `the run at ${url}`;
+  if (run)
+    return `run ${/^[0-9a-f]{32}$/.test(run) ? run.slice(0, 12) : run}'s`;
+  return session ? `session ${session}'s` : "another run's";
+}
+
 /** Who holds the oldest place, and how it is freed. */
 function holderReason(limit: FullRunLimit) {
   const { holder } = limit;
   const count = limitCount(limit);
-  const who = holder?.run
-    ? `run ${holder.run}`
-    : holder?.session
-      ? `session ${holder.session}`
-      : "another run";
   const oldest = holder
-    ? `; the oldest is ${who}'s, last active ${ago(holder.idle_seconds)}`
+    ? `; the oldest is ${whose(holder)}, last active ${ago(holder.idle_seconds)}`
     : "";
   if (!holder) return { oldest, free: "" };
   const lapse = `else its lease runs out ${within(holder.expires_in_seconds)} from now if it stays quiet.`;
+  // Counted by the control plane: no lease on this machine to release.
+  if (limit.connected && count === "calls")
+    return {
+      oldest,
+      free: `It is given back when that call finishes or, on Claude Code, its session's turn ends; else its lease runs out ${within(holder.expires_in_seconds)} from now. A person who stops that run in the console frees it now; all the run's calls are then denied until it is resumed, and the command already running goes on.`,
+    };
   if (limit.connected)
     return {
       oldest,
@@ -395,7 +411,7 @@ function holderReason(limit: FullRunLimit) {
   if (count === "calls")
     return {
       oldest,
-      free: `It is given back when that call finishes or, except on Codex, its session's turn ends; else its lease runs out ${within(holder.expires_in_seconds)} from now.${ended}`,
+      free: `It is given back when that call finishes or, on Claude Code, its session's turn ends; else its lease runs out ${within(holder.expires_in_seconds)} from now.${ended}`,
     };
   const stop = holder.run
     ? `Stop that run (nodrail stop ${holder.run} --reason <why>)`

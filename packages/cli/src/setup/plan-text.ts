@@ -1,6 +1,8 @@
+import { reviewableLines } from "@nodrail/sdk/ledger";
 import { budgetText, evidenceText } from "./accountable.ts";
 import { connectionLine } from "./connections.ts";
 import {
+  checkDetail,
   connectedPlanHeading,
   connectedPlanText,
   setupChangeCount,
@@ -16,6 +18,10 @@ import {
 import { remotePlanLines } from "./remote-plan-text.ts";
 import { sourceLines } from "./agent-sources.ts";
 import { HOST_NAMES } from "./state.ts";
+
+/** A check as a person reads it: on one line, unless it says several. */
+export const checkText = (check: Check) =>
+  `${mark(check)} ${check.name}: ${checkDetail(check)}`;
 
 /** ✓ passed, ! blocks, ? passes but wasn't proven here. */
 export const mark = (check: Check) =>
@@ -84,9 +90,7 @@ function detailedPlanText(
     ...remotePlanLines(plan, true),
     "",
     "Checks",
-    ...plan.checks.map(
-      (check) => `  ${mark(check)} ${check.name}: ${check.detail}`,
-    ),
+    ...plan.checks.flatMap((check) => `  ${checkText(check)}`.split("\n")),
     ...sourceLines(plan.sources),
   ];
   if (plan.steps.length > 0)
@@ -113,7 +117,7 @@ function detailedPlanText(
   lines.push(`Setup: ${setupChangesLabel(setupChangeCount(plan))}.`);
   const changes = setupChangeCount(plan) + Number(publishes);
   if (footer) lines.push("", detailedPlanFooter(plan, changes, apply));
-  return lines.join("\n");
+  return reviewableLines(lines);
 }
 
 /** The numeric budgets and evidence requirements, as this setup enforces them. */

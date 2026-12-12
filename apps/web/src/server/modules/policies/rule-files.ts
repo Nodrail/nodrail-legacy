@@ -7,10 +7,10 @@ import { projectPinsCurrent } from "./project-pin-status";
 import { validateProjectBindings } from "./project-bindings";
 import { policyOwner, takeoverHosts } from "./project-owner";
 import { projectAgentTargets } from "@/server/modules/agents/project-agents";
+import { runLimitsOf } from "@nodrail/sdk";
 import { fingerprint } from "@nodrail/sdk/protocol";
 import {
   compilePolicies,
-  usesCallLimits,
   type CompileResult,
   type PolicyIssue,
 } from "@nodrail/sdk/yaml";
@@ -100,11 +100,11 @@ async function targets(
   };
 }
 
-const LOCAL_LIMITS = {
+const WAITING_LIMIT = {
   line: 1,
   column: 1,
   message:
-    "A run limit here counts calls, counts across a machine or waits: only the hook counts those on its own machine, and this server doesn't count them yet. Keep this limit in a project that isn't connected with decide: cloud.",
+    "A run limit here waits for a slot (wait): in a project connected with decide: cloud no limit waits yet. Take wait off it, or keep it in a project without a control plane.",
 };
 
 /** The compiled file, or every reason it can't be imported. */
@@ -113,10 +113,10 @@ function compileFile(rawText: string) {
   const warnings = result.warnings.map(toIssue);
   if (!result.ok)
     return { warnings, refused: result.issues.map(toIssue), compiled: null };
-  // Engine level 12's local run limits: this server doesn't count them yet,
-  // so it never takes a policy it would enforce as something looser.
-  if (usesCallLimits(result.document))
-    return { warnings, refused: [LOCAL_LIMITS], compiled: null };
+  // No hook waits for a slot the server counts, so it never takes a policy
+  // that says one does.
+  if (runLimitsOf(result.document).some(({ wait }) => wait !== undefined))
+    return { warnings, refused: [WAITING_LIMIT], compiled: null };
   return { warnings, refused: [], compiled: result };
 }
 
