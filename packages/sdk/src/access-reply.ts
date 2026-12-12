@@ -28,6 +28,10 @@ const fullLimit = z.object({
   holder: z
     .object({
       run: z.string().nullable(),
+      url: z
+        .url({ protocol: /^https?$/ })
+        .max(1000)
+        .optional(),
       idle_seconds: z.number().nonnegative(),
       expires_in_seconds: z.number().nonnegative(),
     })

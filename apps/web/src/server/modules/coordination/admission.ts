@@ -1,5 +1,4 @@
 import "server-only";
-import { createHash } from "node:crypto";
 import {
   countsCalls,
   limitCount,
@@ -14,8 +13,17 @@ import {
   liveRevision,
   pinnedRevision,
 } from "@/server/modules/runtime/policy-revision";
-import type { Beat } from "./heartbeat";
-import { callDigest, callLimits, countedHere, holdCalls } from "./calls";
+import { consoleRun } from "./console-run";
+import { heartbeat, type Beat } from "./heartbeat";
+import {
+  callDigest,
+  callLimits,
+  countedHere,
+  forgetExpired,
+  placeCalls,
+  type Open,
+} from "./calls";
+import { digest, holders, queueOn, type Holder } from "./holders";
 import { connectedRun, leaseEnd, runRefOf, shownRun } from "./refs";
 
 // One admission for every run limit, by (limit, value): the value of its
@@ -42,6 +50,8 @@ export type RunLimitRefusal = {
   /** The oldest of them, which holds its place. */
   holder?: {
     run: string | null;
+    /** Its page in the console, when `run` is only a digest. */
+    url?: string;
     idle_seconds: number;
     expires_in_seconds: number;
   };
@@ -78,16 +88,6 @@ async function runLimitsFor(
   return countedHere(policy?.run_limits ?? []);
 }
 
-/**
- * A value as kept: the sha256 of the workspace's id and the value (for a
- * brief field, the digest the hook sent), so one workspace's digests can't
- * be matched against a table made for another's.
- */
-const digest = (context: RuntimeContext, value: string) =>
-  createHash("sha256")
-    .update(`${context.workspaceId}\n${value}`, "utf8")
-    .digest("hex");
-
 /** A limit's value for this call: none to count by, or missing. */
 function valueOf(limit: RunLimit, beat: Beat): string | null {
   const per = limitPer(limit);
@@ -97,166 +97,53 @@ function valueOf(limit: RunLimit, beat: Beat): string | null {
   return value ?? null;
 }
 
-type Holder = {
-  unit: string;
-  run_key: string | null;
-  run_ref: string;
-  idle_seconds: number;
-  expires_in_seconds: number;
-};
+type Standing = { limit: RunLimit; value: string; mine: string; beat: Beat };
 
-/** Where in the limit's scope: the enrolled project's, or the environment's. */
-const scoped = (limit: RunLimit, context: RuntimeContext) => [
-  limit.across === "project",
-  context.enrollmentProjectId ?? null,
-];
-
-/**
- * The run a session or dispatch row is in, by what names a run: its
- * installation and key (`runs.key_ref` is `run_ref`). Never by `run_id`:
- * only a heartbeat that found the run fills that in, so a session whose one
- * call came before its run was recorded has none, and a stop would never
- * reach its place.
- */
-const sameRun = (row: string) =>
-  `r.workspace_id = ${row}.workspace_id
-   AND r.environment_id = ${row}.environment_id
-   AND r.installation_id = ${row}.installation_id
-   AND r.key_ref = ${row}.run_ref`;
-
-/**
- * The live holders of a (limit, value), oldest first: runs or sessions of
- * the registry, with the value's key when `per` is one, or dispatches, or
- * calls. A stopped run's are left out: its calls are refused anyway.
- */
-async function holders(
-  context: RuntimeContext,
-  limit: RunLimit,
-  value: string,
-  beat: Beat,
-): Promise<Holder[]> {
-  const { manager, workspaceId, environmentId } = context;
-  const count = limitCount(limit);
-  const timing = (table: string, seen: string) =>
-    `EXTRACT(EPOCH FROM clock_timestamp() - ${seen})::float8 AS idle_seconds,
-     EXTRACT(EPOCH FROM ${table}.lease_expires_at - clock_timestamp())::float8 AS expires_in_seconds`;
-  if (count === "dispatches" || count === "calls") {
-    const [table, call] =
-      count === "calls"
-        ? (["active_calls", "call_digest"] as const)
-        : (["active_dispatches", "call_key"] as const);
-    return manager.query(
-      `SELECT d.installation_id || ':' || d.${call} AS unit, r.key AS run_key,
-              d.run_ref,
-              ${timing("d", "COALESCE(s.last_seen_at, d.started_at)")}
-       FROM nodrail.${table} d
-       LEFT JOIN nodrail.active_sessions s
-         ON s.workspace_id = d.workspace_id
-        AND s.installation_id = d.installation_id
-        AND s.session_ref = d.session_ref
-       LEFT JOIN nodrail.runs r ON ${sameRun("d")}
-       WHERE d.workspace_id = $1 AND d.environment_id = $2
-         AND d.limit_id = $3 AND d.value_digest = $4
-         AND d.lease_expires_at > clock_timestamp()
-         AND (NOT $5::boolean OR d.project_id IS NOT DISTINCT FROM $6::uuid)
-         AND r.stopped_at IS NULL
-       ORDER BY d.started_at, d.id`,
-      [
-        workspaceId,
-        environmentId,
-        limit.id,
-        digest(context, value),
-        ...scoped(limit, context),
-      ],
-    );
-  }
-  const key = limitPer(limit)?.key;
-  // The call's own session is matched by its session first: in its run as
-  // the call names it now, so one whose run key changed keeps its place.
-  const unit =
-    count === "runs"
-      ? `CASE WHEN s.installation_id = $6::uuid AND s.session_ref = $7::text
-              THEN $8::text ELSE s.run_ref END`
-      : "s.installation_id || ':' || s.session_ref";
-  return manager.query(
-    `SELECT ${unit} AS unit,
-            (array_agg(r.key ORDER BY s.started_at, s.id))[1] AS run_key,
-            (array_agg(s.run_ref ORDER BY s.started_at, s.id))[1] AS run_ref,
-            min(EXTRACT(EPOCH FROM clock_timestamp() - s.last_seen_at))::float8 AS idle_seconds,
-            max(EXTRACT(EPOCH FROM s.lease_expires_at - clock_timestamp()))::float8 AS expires_in_seconds
-     FROM nodrail.active_sessions s
-     LEFT JOIN nodrail.runs r ON ${sameRun("s")}
-     WHERE s.workspace_id = $1 AND s.environment_id = $2
-       AND s.ended_at IS NULL AND s.lease_expires_at > clock_timestamp()
-       AND (NOT $3::boolean OR s.project_id IS NOT DISTINCT FROM $4::uuid)
-       AND ($5::jsonb IS NULL OR s.keys @> $5::jsonb)
-       AND r.stopped_at IS NULL
-     GROUP BY 1
-     ORDER BY min(s.started_at), 1`,
-    [
-      workspaceId,
-      environmentId,
-      ...scoped(limit, context),
-      key === undefined ? null : { [key]: value },
-      ...(count === "runs"
-        ? [context.installationId, beat.session, runRefOf(beat.run)]
-        : []),
-    ],
-  );
-}
-
-/**
- * Queues on a (limit, value) until the call commits; a busy one fails it.
- * One counted across a project also shares the environment's lock, which a
- * host pinned to a version that counts it across the environment takes
- * alone: that host counts this project's calls too. Projects don't wait for
- * each other.
- */
-async function queue(context: RuntimeContext, limit: RunLimit, value: string) {
-  const project =
-    limit.across === "project" ? context.enrollmentProjectId : null;
-  const lock = (scope: string, shared = "") =>
-    context.manager.query(
-      `SELECT pg_advisory_xact_lock${shared}(hashtextextended($1, 0))`,
-      [
-        `run-limit:${context.workspaceId}:${context.environmentId}:${limit.id}:${scope}:${digest(context, value)}`,
-      ],
-    );
-  if (project) await lock("", "_shared");
-  await lock(project ?? "");
+/** Who is ahead of the call under a limit, and whether it has its place. */
+async function placeOf(context: RuntimeContext, input: Standing) {
+  const { limit, value, mine, beat } = input;
+  const live = await holders(context, limit, value, beat);
+  const at = live.findIndex((holder) => holder.unit === mine);
+  return { held: at >= 0, ahead: at < 0 ? live : live.slice(0, at) };
 }
 
 /**
  * Null when the call has room under the limit, else the limit full, with
  * the oldest of what fills it. A holder among the first `max` keeps its
- * place without queueing; a new one queues first.
+ * place without queueing; a new one queues first, unless it counts calls:
+ * `open` then says its place is still to be taken (placeCalls).
  */
 async function standing(
   context: RuntimeContext,
-  input: { limit: RunLimit; value: string; mine: string; beat: Beat },
-): Promise<RunLimitRefusal | null> {
-  const { limit, value, mine, beat } = input;
-  const ahead = async () => {
-    const live = await holders(context, limit, value, beat);
-    const at = live.findIndex((holder) => holder.unit === mine);
-    return { held: at >= 0, ahead: at < 0 ? live : live.slice(0, at) };
-  };
-  let found = await ahead();
-  if (!found.held && found.ahead.length < limit.max) {
-    await queue(context, limit, value);
-    found = await ahead();
+  input: Standing,
+): Promise<{ full: RunLimitRefusal | null; open: boolean }> {
+  const { limit, value } = input;
+  let found = await placeOf(context, input);
+  const open = !found.held && countsCalls(limit);
+  if (!found.held && !open && found.ahead.length < limit.max) {
+    await queueOn(context, [{ limit, value }]);
+    found = await placeOf(context, input);
   }
-  if (found.ahead.length < limit.max) return null;
-  const [oldest] = found.ahead;
-  const per = limitPer(limit);
+  if (found.ahead.length < limit.max) return { full: null, open };
+  return { full: await fullBy(context, input, found.ahead), open };
+}
+
+/** A full limit, as the call it refuses is told of it. */
+async function fullBy(
+  context: RuntimeContext,
+  { limit, value }: Pick<Standing, "limit" | "value">,
+  ahead: readonly Holder[],
+): Promise<RunLimitRefusal> {
+  const [oldest] = ahead;
   return {
     ...said(limit),
-    active: found.ahead.length,
-    ...(per?.key !== undefined ? { value } : {}),
+    active: ahead.length,
+    ...(limitPer(limit)?.key !== undefined ? { value } : {}),
     ...(oldest
       ? {
           holder: {
             run: shownRun(oldest.run_key, oldest.run_ref),
+            ...(await consoleRun(context, oldest)),
             idle_seconds: Math.max(0, Math.round(oldest.idle_seconds)),
             expires_in_seconds: Math.max(
               0,
@@ -341,6 +228,7 @@ async function check(context: RuntimeContext, beat: Beat, limit: RunLimit) {
   if (value === null)
     return {
       value,
+      open: false,
       full:
         limit.missing === "deny"
           ? { ...said(limit), missing_value: true as const }
@@ -349,7 +237,7 @@ async function check(context: RuntimeContext, beat: Beat, limit: RunLimit) {
   const mine = unitOf(context, beat, limitCount(limit));
   return {
     value,
-    full: await standing(context, { limit, value, mine, beat }),
+    ...(await standing(context, { limit, value, mine, beat })),
   };
 }
 
@@ -362,22 +250,27 @@ const ENDS = new Set(["SessionEnd", "PostToolUse", "PostToolUseFailure"]);
 
 /**
  * Admits a call under every run limit of the host's policy, or names the
- * first one that is full. Limits that count dispatches say nothing of a
- * call that starts none, nor limits that count calls of one the hook
- * doesn't say they match. A full limit with `mode: warn` lets it in, and is
- * named as a warning. Limits are taken in id order, and a busy one fails
- * this check: the hook denies with a reason the agent can retry.
+ * first one that is full, and records the session of one let in. Limits
+ * that count dispatches say nothing of a call that starts none, nor limits
+ * that count calls of one the hook doesn't say they match. A full limit with
+ * `mode: warn` lets it in, and is named as a warning. Limits are taken in id
+ * order, those that count calls last, and a busy one fails this check: the
+ * hook denies with a reason the agent can retry.
  */
 export async function admitRun(
   context: RuntimeContext,
   beat: Beat,
   pinned: { digest: string | null; workspaceRevision?: string | null },
 ): Promise<Admission> {
-  if (ENDS.has(beat.event ?? "")) return ADMITTED;
-  const limits = await runLimitsFor(context, pinned);
+  const limits = ENDS.has(beat.event ?? "")
+    ? []
+    : await runLimitsFor(context, pinned);
   // Refused before anything is asked: a call that can't say what it matches.
   const calls = callLimits(beat, limits);
-  if (!limits.length) return ADMITTED;
+  if (!limits.length) {
+    await heartbeat(context, beat);
+    return ADMITTED;
+  }
   // Queueing on a (limit, value) waits briefly; the rest of the request
   // keeps its own lock timeout. A busy lock aborts the transaction, which
   // ends the setting with it.
@@ -385,11 +278,70 @@ export async function admitRun(
     "SELECT current_setting('lock_timeout') AS lock_timeout",
   );
   await context.manager.query("SET LOCAL lock_timeout = '250ms'");
-  const admission = await admitUnder(context, beat, { limits, calls });
+  const asked = await admitUnder(context, beat, { limits, calls });
   await context.manager.query("SELECT set_config('lock_timeout', $1, true)", [
     before,
   ]);
-  return admission;
+  return asked.refused ? asked : await settle(context, beat, asked);
+}
+
+/**
+ * How long a call waits for others under its limits that count calls, and
+ * for its own session's. Each holds the lock for two trips to the database,
+ * so a burst passes in well under this; the hook gives its whole check 3 s.
+ */
+const PLACE_WAIT_MS = 1_200;
+
+/**
+ * What an admitted call leaves: its dispatch's places, its session's sign of
+ * life and, last, its places under the limits that count calls. Their locks
+ * are held until the transaction ends and every other call waits for them,
+ * so nothing but counting, taking the place and the commit comes after. One
+ * that finds the last place gone by then is refused, and leaves nothing.
+ */
+async function settle(
+  context: RuntimeContext,
+  beat: Beat,
+  asked: Awaited<ReturnType<typeof admitUnder>>,
+): Promise<Admission> {
+  const { manager } = context;
+  const { open } = asked;
+  const leave = async () => {
+    await holdDispatches(context, beat, asked.dispatches);
+    await heartbeat(context, beat);
+  };
+  if (!open.length) {
+    await leave();
+    return asked;
+  }
+  await forgetExpired(context, beat);
+  const runId = await connectedRun(context, beat.run);
+  await manager.query("SAVEPOINT settling");
+  // Over a statement, not each lock it waits for: a session's row is waited
+  // for in two steps, and each would have the whole time.
+  await manager.query(`SET LOCAL statement_timeout = '${PLACE_WAIT_MS}ms'`);
+  await leave();
+  await queueOn(context, open);
+  const full = await placeCalls(context, beat, { open, runId });
+  const refusing = full.find(({ limit }) => limit.mode !== "warn");
+  const told = async ({ limit, value, active }: (typeof full)[number]) => ({
+    ...(await fullBy(
+      context,
+      { limit, value },
+      await holders(context, limit, value, beat),
+    )),
+    active,
+  });
+  if (!refusing) {
+    const [first] = full;
+    return {
+      ...asked,
+      warned: asked.warned ?? (first ? await told(first) : null),
+    };
+  }
+  // Its locks are given back with the rest, before the holder is looked up.
+  await manager.query("ROLLBACK TO SAVEPOINT settling");
+  return { refused: await told(refusing), warned: null, calls: [] };
 }
 
 /** A limit whose places one call holds, not its session: a full one ends no session. */
@@ -402,34 +354,45 @@ function covers(limit: RunLimit, beat: Beat, calls: ReadonlySet<string>) {
   return countsCalls(limit) ? calls.has(limit.id) : startsDispatch(beat);
 }
 
-/** The admission under each limit, in id order: the first that refuses wins. */
+/**
+ * The admission under each limit, in id order: the first that refuses wins.
+ * `open`: the places still to be taken, of limits that count calls.
+ */
 async function admitUnder(
   context: RuntimeContext,
   beat: Beat,
   { limits, calls }: { limits: RunLimit[]; calls: ReadonlySet<string> },
-): Promise<Admission> {
+): Promise<
+  Admission & {
+    dispatches: { limit: RunLimit; value: string }[];
+    open: Open[];
+  }
+> {
   const sorted = limits
     .filter((limit) => covers(limit, beat, calls))
     .sort((a, b) => (a.id < b.id ? -1 : 1));
   const warned: RunLimitRefusal[] = [];
   const dispatches: { limit: RunLimit; value: string }[] = [];
-  const held: typeof dispatches = [];
+  const opened: Open[] = [];
   for (const limit of sorted) {
     const counted = limitCount(limit);
-    const { value, full } = await check(context, beat, limit);
+    const { value, full, open } = await check(context, beat, limit);
     if (full && limit.mode !== "warn") {
       if (!perCall(limit)) await letGo(context, beat);
-      return { refused: full, warned: null, calls: [] };
+      return { refused: full, warned: null, calls: [], dispatches, open: [] };
     }
     if (full) warned.push(full);
     if (value !== null && counted === "dispatches")
       dispatches.push({ limit, value });
-    if (value !== null && counted === "calls")
-      held.push({ limit, value: digest(context, value) });
+    if (value !== null && open) opened.push({ limit, value });
   }
-  await holdDispatches(context, beat, dispatches);
-  await holdCalls(context, beat, held);
-  return { refused: null, warned: warned[0] ?? null, calls: [...calls] };
+  return {
+    refused: null,
+    warned: warned[0] ?? null,
+    calls: [...calls],
+    dispatches,
+    open: opened,
+  };
 }
 
 /** Whether the host's policy (pinned, or live) has run limits. */

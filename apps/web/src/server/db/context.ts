@@ -148,6 +148,9 @@ const sqlStateOf = (error: unknown) => {
 export const isContention = (error: unknown) =>
   ["55P03", "40P01", "40001"].includes(sqlStateOf(error) ?? "");
 
+/** Whether a statement ran past its `statement_timeout`. */
+export const isOutOfTime = (error: unknown) => sqlStateOf(error) === "57014";
+
 function translate(error: unknown): unknown {
   const sqlState = sqlStateOf(error);
   if (isContention(error)) return new AppError("BUSY");

@@ -311,6 +311,8 @@ export const COORDINATION_NEEDS_CONNECTION =
  */
 export type RunLimitHolder = {
   run: string | null;
+  /** Its page in the console, when the run has no name to show. */
+  url?: string;
   session?: string | null;
   idle_seconds: number;
   expires_in_seconds: number;
@@ -369,17 +371,20 @@ function missingReason(limit: FullRunLimit) {
   return `run limit ${limit.id} counts ${UNITS[limitCount(limit)][1]} per ${limit.per}, and this call has no value for it. ${how}`;
 }
 
+/** A holder as a person can find it: by its page, or as the console lists it. */
+function whose({ run, url, session }: RunLimitHolder) {
+  if (url) return `the run at ${url}`;
+  if (run)
+    return `run ${/^[0-9a-f]{32}$/.test(run) ? run.slice(0, 12) : run}'s`;
+  return session ? `session ${session}'s` : "another run's";
+}
+
 /** Who holds the oldest place, and how it is freed. */
 function holderReason(limit: FullRunLimit) {
   const { holder } = limit;
   const count = limitCount(limit);
-  const who = holder?.run
-    ? `run ${holder.run}`
-    : holder?.session
-      ? `session ${holder.session}`
-      : "another run";
   const oldest = holder
-    ? `; the oldest is ${who}'s, last active ${ago(holder.idle_seconds)}`
+    ? `; the oldest is ${whose(holder)}, last active ${ago(holder.idle_seconds)}`
     : "";
   if (!holder) return { oldest, free: "" };
   const lapse = `else its lease runs out ${within(holder.expires_in_seconds)} from now if it stays quiet.`;

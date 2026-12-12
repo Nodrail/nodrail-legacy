@@ -127,6 +127,10 @@ export const fullRunLimit = z.object({
         .describe(
           "Its key when that names a branch or a set run, else its digest; null when it isn't known",
         ),
+      url: z
+        .url()
+        .optional()
+        .describe("Its page in the console, when `run` is only a digest"),
       idle_seconds: z.number().int().nonnegative(),
       expires_in_seconds: z.number().int().nonnegative(),
     })

@@ -250,10 +250,16 @@ a project or an environment, and takes a policy with a limit
   control plane, which leaves it to the hook, so nothing counts it and no
   call is refused. No released version does this, only builds from source.
   Update those before publishing a limit `across: machine`.
-- A limit that counts calls and is too busy to count one within 250 ms
-  answers 409 `LIMIT_BUSY`. Session and dispatch limits still answer 503,
+- A call's place is counted and taken in one statement, the last before the
+  commit, under the limit's lock. A call that waits more than 1.2 s for it
+  gets 409 `LIMIT_BUSY`. While it waits it keeps one of its process's
+  database connections. Session and dispatch limits still answer 503,
   which a hook takes for an outage and, with `unreachable: allow`, goes past. An older hook blocks the call on any 409,
   with a message about access status instead of this one's.
+- `run_limit.holder.url` is the holding run's page in the console, when
+  `run` is only a digest. An older hook ignores it and shows the digest.
+- A request that only says what ended is refused (429) past 1,200 requests a
+  minute from its installation, not past 600 as others are.
 - Hosts on different versions of a policy never pass a limit together when
   one counts it across their project and the other across the environment.
   All server processes must have this change for that.

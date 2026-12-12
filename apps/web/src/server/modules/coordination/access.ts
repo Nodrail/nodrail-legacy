@@ -2,6 +2,7 @@ import "server-only";
 import {
   AppError,
   isContention,
+  isOutOfTime,
   type RuntimeContext,
 } from "@/server/db/context";
 import { admitRun, limitsRuns } from "./admission";
@@ -27,7 +28,8 @@ export async function coordinateRun(
   try {
     return await coordinate(context, beat, pinned);
   } catch (error) {
-    if (!beat?.calls?.length || !isContention(error)) throw error;
+    if (!beat?.calls?.length || !(isContention(error) || isOutOfTime(error)))
+      throw error;
     throw new AppError(
       "LIMIT_BUSY",
       "Run limits are being counted for other calls right now, so this call wasn't let in. Retry it.",
@@ -64,7 +66,7 @@ async function coordinate(
     ? { refused: null, warned: null, calls: [] }
     : await admitRun(context, beat, pinned);
   const run_limit = admitted.refused;
-  if (beat.event === "SessionEnd" || (!pinned.refused && !run_limit))
+  if (pinned.refused && beat.event === "SessionEnd")
     await heartbeat(context, beat);
   // A full limit that only warns: the run goes ahead, and is told so.
   return {

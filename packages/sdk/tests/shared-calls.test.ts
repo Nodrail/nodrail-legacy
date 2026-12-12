@@ -53,6 +53,8 @@ type Server = {
   /** Counts the call, then loses the answer; or doesn't answer at all. */
   lost?: boolean;
   down?: boolean;
+  /** Takes requests and never answers them. */
+  hangs?: boolean;
   paused?: boolean;
   /** What the access check answers instead: its status and error code. */
   fails?: [status: number, code: string];
@@ -91,8 +93,14 @@ function count(state: Server, sent: Record<string, string>) {
 }
 
 const controlPlane = (state: Server, policy: string) =>
-  vi.fn(async (url: string) => {
+  vi.fn(async (url: string, init?: RequestInit) => {
     if (state.down) throw refused();
+    if (state.hangs)
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal!.reason as Error),
+        );
+      });
     const { pathname, searchParams } = new URL(url);
     if (pathname.endsWith("/runtime/policy"))
       return Response.json({
@@ -409,6 +417,15 @@ describe("what the hook says has ended", () => {
     apply(POLICY(limit().replace("./heavy.sh", "./other.sh")));
     await outcome("c1");
     expect(state.held.size).toBe(0);
+  });
+
+  test("a control plane that hangs holds up an outcome for a second at most", async () => {
+    const { shell, outcome, state } = connected(POLICY(limit()));
+    await shell("c1", "ls");
+    state.hangs = true;
+    const began = performance.now();
+    await outcome("c1", "ls");
+    expect(performance.now() - began).toBeLessThan(2_000);
   });
 
   test("an outcome says nothing of what ran, whether or not it held a place", async () => {

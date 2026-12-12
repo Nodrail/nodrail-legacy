@@ -8,7 +8,10 @@ import { parseEvent } from "./local-hook.ts";
 import { runLimitsOf, type PolicyDocument } from "./policies.ts";
 import { sharedCallLimits, sharedCalls } from "./shared-calls.ts";
 
-/** How long giving back a denied call's place may take. */
+/**
+ * How long giving a place back may take: the call's denial or its outcome
+ * waits for it, and most outcomes hold no place.
+ */
 const GIVE_BACK_TIMEOUT_MS = 1_000;
 
 /**
@@ -44,11 +47,7 @@ export async function endDispatch(
       sharedCalls(ended, input).sent.ended === "call");
   if (!over) return;
   try {
-    await input.access(
-      JSON.stringify(ended),
-      // A denied call waits for this: only as long as it is worth.
-      input.denied ? GIVE_BACK_TIMEOUT_MS : undefined,
-    );
+    await input.access(JSON.stringify(ended), GIVE_BACK_TIMEOUT_MS);
   } catch {
     // Not given back now, its place ends with its turn or its lease.
   }
