@@ -390,6 +390,11 @@ policy:
     otherwise: deny
 ```
 
+One session covers one ticket: its key is fixed by the branch it starts on.
+After `git switch` to another ticket's branch the gate holds, and says to start
+a new session there. A lead that works on several tickets needs one session for
+each. See [how a key works](objects/keys.md#how-it-is-enforced).
+
 The query counts reviews of the ticket, not of the latest change: a `ship`
 from before your last edit still counts. To ask for a review of the work as it
 is now, require `{ agent: reviewer, verdict: ship }` instead, which the next
