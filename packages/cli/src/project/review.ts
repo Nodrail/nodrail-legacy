@@ -2,7 +2,6 @@ import {
   checkChanges,
   compilePolicies,
   type DeclaredCheck,
-  isRemote,
   permissionChanges,
   renderPermissionChanges,
   unreachableAllowed,
@@ -11,7 +10,6 @@ import {
 import { spawnSync } from "node:child_process";
 import type { ContractsBaseline } from "../contracts/changes.ts";
 import { lineDiff } from "../diff.ts";
-import { parse } from "yaml";
 import {
   LOCK_FILE,
   MANIFEST_FILE,
@@ -20,6 +18,14 @@ import {
   type Lock,
 } from "./lockfile.ts";
 import type { ProjectPlan } from "./project.ts";
+import {
+  committedRemotes,
+  remoteLines,
+  remotesChanged,
+  remotesOnDisk,
+  type Remote,
+} from "./remote-review.ts";
+import { reviewableLine } from "@nodrail/sdk/ledger";
 
 const indent = (text: string) =>
   text
@@ -34,7 +40,9 @@ const indent = (text: string) =>
 export type Baseline = {
   text: string;
   source: string;
-  remotes?: Record<string, string>;
+  remotes?: Record<string, Remote>;
+  /** Why no remote servers can be compared with, when there are none. */
+  noRemotes?: string;
   /** The `subject: none` checks as last locked, when the lock records any. */
   checks?: Record<string, DeclaredCheck>;
   /** Why no checks can be compared with, when there are none. */
@@ -58,27 +66,37 @@ export function reviewBaseline(root: string, onDisk: Lock | null): Baseline {
       ? {
           text: last.lock.baseline,
           source: last.source,
-          remotes: committedRemotes(root),
+          ...committedRemotes(root, last.lock),
           ...checksIn(last.lock, `the last committed ${LOCK_FILE}`),
           ...staleLock(last.lock, committedManifest(root), last.source),
         }
-      : { text: "", source: last.source, remotes: {} };
+      : {
+          text: "",
+          source: last.source,
+          ...(last.damaged
+            ? { noRemotes: `the committed ${LOCK_FILE} can't be read` }
+            : {}),
+        };
+  const remotes = remotesOnDisk(root, onDisk);
   const checks = onDisk ? checksIn(onDisk, `${LOCK_FILE} on disk`) : {};
   if (!onDisk?.effective)
     return {
       text: "",
       source: "nothing yet: no policy was in effect",
+      ...remotes,
       ...checks,
     };
   return sha256(onDisk.baseline) === onDisk.effective.sha256
     ? {
         text: onDisk.baseline,
         source: `${LOCK_FILE} on disk (not a git repository)`,
+        ...remotes,
         ...checks,
       }
     : {
         text: "",
         source: `nothing: ${LOCK_FILE} on disk doesn't hold its own review`,
+        ...remotes,
       };
 }
 
@@ -134,12 +152,15 @@ function checksCompared(
  */
 function committedLock(
   root: string,
-): { lock: Lock; source: string } | { source: string } | null {
+): { lock: Lock; source: string } | { source: string; damaged?: true } | null {
   const committed = git(root, ["show", `HEAD:./${LOCK_FILE}`]);
   if (committed.status === 0) {
     const lock = readLock(committed.stdout);
     return typeof lock === "string"
-      ? { source: `nothing: the committed ${LOCK_FILE} can't be read` }
+      ? {
+          source: `nothing: the committed ${LOCK_FILE} can't be read`,
+          damaged: true,
+        }
       : { lock, source: `the last committed ${LOCK_FILE}` };
   }
   if (git(root, ["rev-parse", "--is-inside-work-tree"]).status === 0)
@@ -173,45 +194,6 @@ export function contractsReview(
 function committedManifest(root: string) {
   const committed = git(root, ["show", `HEAD:./${MANIFEST_FILE}`]);
   return committed.status === 0 ? committed.stdout : null;
-}
-
-/** The remote servers the last committed nodrail.yaml declared, by connection. */
-function committedRemotes(root: string): Record<string, string> {
-  const committed = committedManifest(root);
-  if (committed === null) return {};
-  let connections: unknown;
-  try {
-    connections = (parse(committed) as { connections?: unknown })?.connections;
-  } catch {
-    return {};
-  }
-  if (typeof connections !== "object" || connections === null) return {};
-  return Object.fromEntries(
-    Object.entries(connections).flatMap(([name, spec]) => {
-      const url = (spec as { url?: unknown } | null)?.url;
-      return typeof url === "string" ? [[name, url]] : [];
-    }),
-  );
-}
-
-/**
- * Each remote server agents may now reach that they couldn't at the last
- * review, or reach at another URL: a permission change, as a rule that
- * allows more is. Without a baseline, every one is new.
- */
-function remoteChanges(baseline: Baseline, plan: ProjectPlan) {
-  const before = baseline.remotes ?? {};
-  return plan.resolution.setup.connections.flatMap(({ name, spec }) => {
-    if (!isRemote(spec) || before[name] === spec.url) return [];
-    const operations = Object.keys(spec.operations).join(", ");
-    return before[name] === undefined
-      ? [
-          `+ connection ${name}: agents may call the remote server ${spec.url} (${operations})`,
-        ]
-      : [
-          `~ connection ${name}: the remote server is now ${spec.url}, was ${before[name]} (${operations})`,
-        ];
-  });
 }
 
 /**
@@ -249,9 +231,9 @@ function reviewed(baseline: Baseline) {
 
 /** Whether the project differs from what was last reviewed. */
 export const changedSince = (baseline: Baseline, plan: ProjectPlan) =>
-  plan.effective !== null &&
-  (plan.effective.text !== baseline.text ||
-    checkChanges(baseline.checks ?? {}, plan.checks).length > 0);
+  (plan.effective !== null && plan.effective.text !== baseline.text) ||
+  checkChanges(baseline.checks ?? {}, plan.checks).length > 0 ||
+  remotesChanged(baseline, plan);
 
 /** A waiting module's own policy files, as they would be added. */
 function pendingSources(plan: ProjectPlan, use: ModuleUse) {
@@ -268,7 +250,7 @@ function pendingSources(plan: ProjectPlan, use: ModuleUse) {
       ...input.text
         .replace(/\n$/, "")
         .split("\n")
-        .map((line) => `    + ${line}`),
+        .map((line) => `    + ${reviewableLine(line)}`),
     ]),
   ];
 }
@@ -297,11 +279,14 @@ export function reviewText(baseline: Baseline, plan: ProjectPlan) {
     if (unanswered.length > 0)
       lines.push(
         `When the control plane can't answer, compared with ${baseline.source}:`,
-        ...indent(unanswered.join("\n")),
+        ...unanswered.map((line) => `  ${reviewableLine(line)}`),
       );
     const diff = lineDiff(baseline.text, plan.effective.text);
     if (diff.length > 0)
-      lines.push("Effective policy:", ...diff.map((line) => `  ${line}`));
+      lines.push(
+        "Effective policy:",
+        ...diff.map((line) => `  ${reviewableLine(line)}`),
+      );
   } else {
     lines.push("Permissions: pending until every module has its values.");
     if (checks.length > 0)
@@ -310,12 +295,7 @@ export function reviewText(baseline: Baseline, plan: ProjectPlan) {
         ...indent(renderPermissionChanges(checks)),
       );
   }
-  const remotes = remoteChanges(baseline, plan);
-  if (remotes.length > 0)
-    lines.push(
-      `Remote servers, compared with ${baseline.source}:`,
-      ...indent(remotes.join("\n")),
-    );
+  lines.push(...remoteLines(baseline, plan));
   for (const use of plan.pending) lines.push(...pendingSources(plan, use));
   return lines.join("\n");
 }

@@ -76,7 +76,7 @@ Every field, file or server Nodrail has no place for is listed under **Can't car
 - a field such as `color`, `memory`, `isolation` or Codex's `sandbox_mode`;
 - `permissionMode`: what an agent may do is your policy's to decide, on every call, so the host's permission mode isn't carried;
 - an agent's own `hooks` and `mcpServers`: put what the hooks check in rules or [checks](objects/checks.md), and declare the servers under `connections`;
-- a remote MCP server at an `http://` URL, or an SSE one: a connection reaches a remote server only at an `https://` URL, over streamable HTTP. One at an `https://` URL is carried with its headers, each read from the variable it names (`Bearer ${TOKEN}` becomes `bearer`), and Codex's `bearer_token_env_var` and `env_http_headers` too;
+- a remote MCP server at an `http://` URL, or an SSE one: a connection reaches a remote server only at an `https://` URL, over streamable HTTP, never SSE. One that signs in with OAuth is carried as its URL alone: add [`sign_in: host`](objects/connections.md#remote-servers-that-sign-in-with-oauth) to it, so the host signs in. One at an `https://` URL is carried with its headers, each read from the variable it names (`Bearer ${TOKEN}` becomes `bearer`), and Codex's `bearer_token_env_var` and `env_http_headers` too;
 - a value written into a remote server's header: it is never copied, and the connection reads it from a variable named after the header;
 - an MCP server no agent's tools name: a connection lists the tools agents may call (`mcp__<server>__<tool>`), so add it under `connections` with its operations;
 - a value written into an MCP server's `env`: it is never copied, and the connection reads the variable of the same name from your environment;

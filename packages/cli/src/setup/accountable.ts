@@ -11,7 +11,9 @@ import {
   isAccountable,
   limitsOf,
   pathLocksOf,
+  countedByServer,
   countedLocally,
+  countsCalls,
   limitCount,
   type RunLimit,
   runLimitsOf,
@@ -247,8 +249,9 @@ export const evidenceText = (line: EvidenceLine) =>
  * Run limits and path locks (engine level 6) count what no machine sees
  * alone, so a control-plane-managed connection enforces them; anywhere
  * else the hook would deny what they cover, so plan refuses to activate
- * them. A limit across the project that counts sessions or dispatches is
- * the exception: this machine keeps its leases. Connected, a limit per key
+ * them. A limit across the project that counts sessions, dispatches or
+ * calls, or any across this machine, is the exception: this machine keeps
+ * its leases. Connected, a limit per key
  * counts only a key shared with the control plane (`share: cloud`), the
  * only values it ever sees. A limit that only warns says it isn't counted
  * and denies nothing.
@@ -262,17 +265,13 @@ function coordinationProblems(
   const dispatching = (limit: RunLimit) => limitCount(limit) === "dispatches";
   if (connected)
     return [
-      ...unsharedKeyLimits(document, limits),
-      // Counted only by the hook on this machine, which a connected
-      // project's hook doesn't do: the control plane counts its limits.
+      // One across this machine is counted here: its key may stay here.
+      ...unsharedKeyLimits(document, limits.filter(countedByServer)),
       ...runLimitsOf(document)
-        .filter(
-          (limit) =>
-            limitCount(limit) === "calls" || limit.across === "machine",
-        )
+        .filter(({ wait }) => wait !== undefined)
         .map(
-          ({ id, across }) =>
-            `Run limit ${id} ${across === "machine" ? "counts across this machine" : "counts calls"}, which only a hook without a control plane counts; a project connected with decide: cloud can't use it yet.`,
+          ({ id }) =>
+            `Run limit ${id} waits for a slot (wait), which only a hook without a control plane does; a project connected with decide: cloud can't use wait yet.`,
         ),
     ];
   return [
@@ -280,7 +279,7 @@ function coordinationProblems(
       .filter((limit) => !countedLocally(limit))
       .map(
         (limit) =>
-          `Run limit ${limit.id}: ${COORDINATION_NEEDS_CONNECTION}; the hook would deny every ${dispatching(limit) ? "dispatch" : "call"}.`,
+          `Run limit ${limit.id}: ${COORDINATION_NEEDS_CONNECTION}; the hook would deny every ${dispatching(limit) ? "dispatch" : countsCalls(limit) ? "call it matches" : "call"}.`,
       ),
     ...pathLocksOf(document).map(
       ({ id }) =>

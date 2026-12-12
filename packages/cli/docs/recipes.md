@@ -509,8 +509,9 @@ It is a small mutex, not a job queue:
 - **A background call is denied**, since it ends before its work does.
 - **It sees how a command is spelled.** A script that runs the suite under
   another name isn't counted. Name that script in the limit too.
-- **It is this machine's.** Two machines don't share it, and a project
-  connected with `decide: cloud` can't use it yet.
+- **It is this machine's.** Two machines don't share it. A project connected
+  with `decide: cloud` can count `across: project` instead, on every machine,
+  without `wait`.
 
 In [audit mode](objects/connect.md#audit-mode-no-server) the limit holds
 nothing back, and `nodrail runs audit` lists the calls it would have denied.

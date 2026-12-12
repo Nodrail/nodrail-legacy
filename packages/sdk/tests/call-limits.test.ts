@@ -89,13 +89,13 @@ describe("compiling a limit that counts calls", () => {
     expect(JSON.stringify(old)).toContain("required_engine_version: 12");
   });
 
-  test("a matcher without count: calls, calls without a matcher, and calls across the environment are refused", () => {
+  test("a matcher without count: calls, and calls without a matcher, are refused", () => {
     const cases = [
       ["  max_active_runs: 1\n  command: { prefix: x }", "set count: calls"],
       ["  max_active_runs: 1\n  count: calls", "says which"],
       [
-        "  max_active_runs: 1\n  count: calls\n  across: environment\n  command: { prefix: x }",
-        "on this machine",
+        "  max_active_runs: 1\n  count: calls\n  across: environment\n  wait: 5\n  command: { prefix: x }",
+        "wait",
       ],
       [
         "  max_active_runs: 1\n  count: calls\n  tool: shell",

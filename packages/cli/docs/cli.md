@@ -69,7 +69,7 @@ A local import is a `.yaml` file inside the project, written as `./` or `../` an
 nodrail policy lock
 ```
 
-`lock` compiles the project, prints who gains or loses which actions since the last lock, then the lines of the effective policy that changed, and records the result in `nodrail.lock.yaml`. When nothing changed it prints `nodrail.lock.yaml is up to date.` and writes nothing.
+`lock` compiles the project, prints who gains or loses which actions since the last lock, then the lines of the effective policy that changed, and records the result in `nodrail.lock.yaml`. When the lock already matches it prints `nodrail.lock.yaml is up to date.` and writes nothing; it still shows a change to the policy or to a remote server that isn't committed yet.
 
 It refuses when a catalog module's files don't match the hashes in the lock at the same version, when a value isn't valid, such as a wildcard where a module needs one exact repository, or when the project doesn't compile.
 
@@ -540,7 +540,7 @@ lists the runs on one issue, and `GET /api/v1/insights/spend?by=key.issue`, `/in
 
 ## Run limit leases
 
-Without a control plane, a [run limit](../../sdk/docs/rules.md#run-limits-and-path-locks) that counts sessions, dispatches or calls across the project keeps its leases in this Git clone, and one `across: machine` in `~/.nodrail/leases/<repository>/` (`--machine`). A session's lease is given back at its end, a dispatch's at its outcome or at the end of its session's turn (`Stop`, the next prompt, `SessionEnd`, or a resume), and a counted call's the same, except that on Codex a turn's end gives none back. A session's lease runs out 10 minutes after its last sign of life, a dispatch's an hour after its session's, so a live session silent for 10 minutes loses its place too: a permission prompt left waiting, a long shell command, or a laptop asleep. To free a place sooner, a person (never an agent) lists the leases and releases a session they have checked has ended:
+Without a control plane, a [run limit](../../sdk/docs/rules.md#run-limits-and-path-locks) that counts sessions, dispatches or calls across the project keeps its leases in this Git clone, and one `across: machine` in `~/.nodrail/leases/<repository>/` (`--machine`). A session's lease is given back at its end, a dispatch's at its outcome or at the end of its session's turn (`Stop`, the next prompt, `SessionEnd`, or a resume), and a counted call's the same, except that on Codex a turn's end gives none back, and Copilot reports no end of a turn or a session. A session's lease runs out 10 minutes after its last sign of life, a dispatch's an hour after its session's, so a live session silent for 10 minutes loses its place too: a permission prompt left waiting, a long shell command, or a laptop asleep. These are the places kept on the machine: one the control plane counts isn't listed, and [stopping its run in the console](objects/run-limits.md#calls-counted-across-machines) frees it. To free a place sooner, a person (never an agent) lists the leases and releases a session they have checked has ended:
 
 ```sh
 nodrail leases list

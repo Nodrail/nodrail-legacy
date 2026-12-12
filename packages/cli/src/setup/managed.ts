@@ -113,16 +113,29 @@ export function pluginOnly(
   return value === true || (Array.isArray(value) && value.includes(surface));
 }
 
-type Server = { name: string; command: string[] };
+/** A server by its command line, or a remote one by the URL the host calls. */
+type Server =
+  { name: string; command: string[] } | { name: string; url: string };
 
-/** Whether a managed MCP entry names this server, by its name or exact command line. */
+/** Whether a URL fits an administrator's pattern, whose `*` is any text. */
+function urlFits(pattern: string, url: string) {
+  const parts = pattern
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(`^${parts.join(".*")}$`).test(url);
+}
+
+/** Whether a managed MCP entry names this server: its name, exact command line or URL. */
 function names(entry: unknown, server: Server) {
   const each = object(entry);
   if (!each) return false;
   if (typeof each.serverName === "string")
     return each.serverName === server.name;
+  if (typeof each.serverUrl === "string")
+    return "url" in server && urlFits(each.serverUrl, server.url);
   if (Array.isArray(each.serverCommand))
     return (
+      "command" in server &&
       JSON.stringify(each.serverCommand) === JSON.stringify(server.command)
     );
   return false;
@@ -141,7 +154,10 @@ function serverRefusal(managed: Json, server: Server, folder: string) {
   if ((list("disabledMcpjsonServers") ?? []).includes(server.name))
     return "managed disabledMcpjsonServers names it";
   const allowed = list("allowedMcpServers");
-  if (allowed && !allowed.some((entry) => names(entry, server)))
+  // Once an allowlist says URLs, a remote server's name alone isn't enough.
+  const byUrl = allowed?.filter((entry) => object(entry)?.serverUrl);
+  const asked = "url" in server && byUrl?.length ? byUrl : allowed;
+  if (asked && !asked.some((entry) => names(entry, server)))
     return "managed allowedMcpServers doesn't name it";
   return null;
 }
@@ -227,10 +243,13 @@ function serverChecks(
   folder: string,
 ) {
   return Object.entries(settings.mcpServers).flatMap(([name, entry]) => {
-    const server = entry as { command: string; args: string[] };
+    const server = entry as
+      { url: string } | { command: string; args: string[] };
     const why = serverRefusal(
       managed,
-      { name, command: [server.command, ...server.args] },
+      "url" in server
+        ? { name, url: server.url }
+        : { name, command: [server.command, ...server.args] },
       folder,
     );
     return why ? [blocked(`connection ${name}`, why, ASK)] : [];

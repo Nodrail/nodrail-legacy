@@ -1,7 +1,8 @@
 // Run limits that count calls (engine level 12): which tool calls hold a
 // slot, by the limit's matcher, which the rule compiler compiled as a
 // rule's; and which outcome gives the slot back. The hook counts them on
-// this machine (hook-run-limit.ts, lease-store.ts).
+// this machine (hook-run-limit.ts, lease-store.ts), or asks the control
+// plane to (shared-calls.ts).
 import { describeToolCall, nonEmptyText, type ToolInput } from "./actions.ts";
 import {
   countedLocally,

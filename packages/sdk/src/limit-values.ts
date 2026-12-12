@@ -4,6 +4,7 @@
 // access check, which sends a brief field only as its digest.
 import { createHash } from "node:crypto";
 import {
+  countedByServer,
   limitCount,
   limitPer,
   runLimitReason,
@@ -169,7 +170,7 @@ export function dispatchValues(
 ) {
   const event = parseEvent(stdin) as Record<string, unknown> | null;
   const limits = runLimitsOf(place.document).filter(
-    (limit) => limitCount(limit) === "dispatches",
+    (limit) => limitCount(limit) === "dispatches" && countedByServer(limit),
   );
   const start =
     event && limits.length ? dispatchStart(event, place.host) : null;
