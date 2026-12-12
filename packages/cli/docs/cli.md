@@ -535,10 +535,10 @@ nodrail leases list
 nodrail leases release 3f9a0c2e7b41 --confirm-ended   # the short session ref a refusal and the list show
 ```
 
-| Command                                    | Does                                                                                                                                                                                                              |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `leases list`                              | Lists each lease: its session ref, whether a session, a dispatch or a call holds it, limit, start, last sign of life and expiry. `--machine`: this machine's leases for the repository (limits `across: machine`) |
-| `leases release <session> --confirm-ended` | Releases every lease of that session, named by its short ref or its full host session id; `--machine` in this machine's store                                                                                     |
+| Command                                    | Does                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `leases list`                              | Lists each lease: its session ref, whether a session, a dispatch or a call holds it, limit, start, last sign of life and expiry; then, by limit, the calls of this clone that waited for a slot in the last 7 days and how long its calls take. `--machine`: this machine's leases for the repository (limits `across: machine`) |
+| `leases release <session> --confirm-ended` | Releases every lease of that session, named by its short ref or its full host session id; `--machine` in this machine's store                                                                                                                                                                                                    |
 
 A release frees everything that session holds, including the slot of a command still running, so check first that none is. It works while the session is still open too, such as to free the slot of a call rejected on Codex.
 

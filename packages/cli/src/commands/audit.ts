@@ -3,11 +3,19 @@
 // ledger, grouped by the rule, gate, budget, guard, run limit or path lock
 // that would have denied, with which calls they were;
 // and what went ahead while the control plane couldn't answer, grouped by
-// the entries marked `unreachable: allow` it went past.
+// the entries marked `unreachable: allow` it went past; and how long calls
+// waited for run limits' slots (limit-waits.ts).
 import { ledgerDirectory, readRuns } from "@nodrail/sdk/ledger";
 import type { Command } from "../context.ts";
 import { table } from "../format.ts";
 import { UsageError } from "../io.ts";
+import {
+  durationsIn,
+  fullRunNotes,
+  waitsOf,
+  waitsText,
+  type Waits,
+} from "../limit-waits.ts";
 
 export const AUDIT_USAGE =
   "Usage: nodrail runs audit [--since <24h|7d|30d>] [--json]";
@@ -61,14 +69,25 @@ export type Audit = {
   groups: AuditGroup[];
   /** Calls that went ahead while the control plane couldn't answer. */
   unreachable: { total: number; groups: UnreachableGroup[] };
+  /** Calls that waited for a run limit's slot, by limit. */
+  waits: Waits;
   notes: string[];
 };
 
 type Runs = ReturnType<typeof readRuns>;
 
+/** When a window that ends now began (epoch ms). */
+export const windowStart = (since: Window, now: Date) =>
+  now.getTime() - WINDOWS[since] * 24 * 60 * 60 * 1000;
+
 /** The watched calls of `runs` at or after `now - window`, grouped. */
-export function auditOf(runs: Runs, since: Window, now: Date): Audit {
-  const after = now.getTime() - WINDOWS[since] * 24 * 60 * 60 * 1000;
+export function auditOf(
+  runs: Runs,
+  since: Window,
+  now: Date,
+  durations: Parameters<typeof waitsOf>[2] = [],
+): Audit {
+  const after = windowStart(since, now);
   const groups = new Map<string, AuditGroup>();
   const unanswered = new Map<string, UnreachableGroup>();
   let total = 0;
@@ -124,17 +143,7 @@ export function auditOf(runs: Runs, since: Window, now: Date): Audit {
     since,
     total,
     runs: active,
-    groups: [...groups.values()]
-      .map((group) => ({
-        ...group,
-        what: group.what.sort(
-          (a, b) => b.calls - a.calls || a.call.localeCompare(b.call),
-        ),
-      }))
-      .sort(
-        (a, b) =>
-          b.calls - a.calls || (a.rule ?? "").localeCompare(b.rule ?? ""),
-      ),
+    groups: ranked([...groups.values()]),
     unreachable: {
       total: unreachable,
       groups: [...unanswered.values()].sort(
@@ -142,9 +151,23 @@ export function auditOf(runs: Runs, since: Window, now: Date): Audit {
           b.calls - a.calls || a.entries.join().localeCompare(b.entries.join()),
       ),
     },
+    waits: waitsOf(runs, after, durations),
     notes: [],
   };
 }
+
+/** Groups with the most calls first, and each one's calls the same way. */
+const ranked = (groups: AuditGroup[]) =>
+  groups
+    .map((group) => ({
+      ...group,
+      what: group.what.sort(
+        (a, b) => b.calls - a.calls || a.call.localeCompare(b.call),
+      ),
+    }))
+    .sort(
+      (a, b) => b.calls - a.calls || (a.rule ?? "").localeCompare(b.rule ?? ""),
+    );
 
 /** One more call in a group: its agent, operation and time. */
 function tally(
@@ -170,8 +193,8 @@ export function localAudit(
   const runs = readRuns(ledgerDirectory(cwd, env), (file, why) =>
     notes.push(`Skipped ${file}: ${why}`),
   );
-  const audit = auditOf(runs, since, now);
-  return { ...audit, notes };
+  const audit = auditOf(runs, since, now, durationsIn(cwd, env, now));
+  return { ...audit, notes: [...notes, ...fullRunNotes(runs)] };
 }
 
 const list = (items: string[], max = 3) =>
@@ -205,13 +228,17 @@ function groupRows(group: AuditGroup) {
 }
 
 export function auditText(audit: Audit) {
-  const { unreachable } = audit;
-  // Nothing watched, but calls went ahead unanswered: the hook enforces,
-  // so what watch mode would have denied says nothing here.
-  if (!audit.total && unreachable.total)
+  const { unreachable, waits } = audit;
+  const beside = [
+    ...(unreachable.total ? [unreachableText(unreachable)] : []),
+    ...(waits.total ? [auditedWaits(waits)] : []),
+  ];
+  // Nothing watched, but calls went ahead unanswered or waited for a slot:
+  // the hook enforces, so what watch mode would have denied says nothing here.
+  if (!audit.total && beside.length)
     return [
       `${audit.source} · last ${audit.since}`,
-      ...unreachableText(unreachable),
+      beside.map((lines) => lines.join("\n")).join("\n\n"),
       ...audit.notes,
     ].join("\n");
   const lines = [
@@ -229,10 +256,16 @@ export function auditText(audit: Audit) {
       "No calls recorded in this window. Audit mode records only where the hook watches: connect: { decide: local, enforce: watch } in nodrail.yaml, then nodrail apply.",
     );
   else lines.push("Nothing would have been denied.");
-  if (unreachable.total) lines.push("", ...unreachableText(unreachable));
+  for (const each of beside) lines.push("", ...each);
   lines.push(...audit.notes);
   return lines.join("\n");
 }
+
+/** The calls that waited for a run limit's slot. */
+const auditedWaits = (waits: Waits) => [
+  `${waits.total} call${waits.total === 1 ? "" : "s"} waited for a run limit's slot`,
+  ...waitsText(waits),
+];
 
 /** The calls that went ahead while the control plane couldn't answer. */
 function unreachableText(unreachable: Audit["unreachable"]) {

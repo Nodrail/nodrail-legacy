@@ -7,6 +7,7 @@ import { refused } from "./hook-answer.ts";
 import type { HostDenial } from "./host-denial.ts";
 import type { Judged, LocalHookOptions } from "./local-hook.ts";
 import { runName } from "./policies.ts";
+import { writtenWait } from "./run-waited.ts";
 
 /**
  * Why a watched call would have been denied: a rule said so, a gate needed
@@ -132,10 +133,12 @@ export const runUnreachableEvent = z.object({
 const written = z.discriminatedUnion("type", [
   runWatchedEvent.extend({ reason: z.enum(watchedReasons) }).strict(),
   runUnreachableEvent.strict(),
+  writtenWait,
 ]);
+const RECORDS = new Set<string>(
+  written.options.map((option) => option.shape.type.value),
+);
 
 /** One of these records as this version writes it: anything else throws. */
 export const writtenRecord = (event: { type: string }) =>
-  event.type === "run.watched" || event.type === "run.unreachable"
-    ? written.parse(event)
-    : null;
+  RECORDS.has(event.type) ? written.parse(event) : null;

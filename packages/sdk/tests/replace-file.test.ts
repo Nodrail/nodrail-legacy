@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
@@ -109,6 +115,31 @@ test("one that stays open refuses the call, and no slot is lost or freed", () =>
   expect(readdirSync(root)).toEqual([STORE]);
   open(0);
   expect(take(root, "c").full[0]?.holder.run).toBe("a");
+});
+
+test("a store another hook wrote between two tries is never replaced", () => {
+  on("win32");
+  const { root, store } = held();
+  const theirs = JSON.stringify({ leases: [] });
+  let tries = 0;
+  vi.mocked(renameSync).mockImplementation((from, to) => {
+    if (!onStore(to) || (tries += 1) > 1) return real.renameSync(from, to);
+    // It took over the lock meanwhile, then closed the file.
+    writeFileSync(join(root, STORE), theirs);
+    throw Object.assign(new Error("EPERM: held open"), { code: "EPERM" });
+  });
+  const other = { ...limit, id: "other" };
+  expect(() =>
+    admitLeases(root, {
+      session: "b",
+      run: "b",
+      now: new Date(),
+      claims: [{ limit: other, value: "all" }],
+      counted: [other.id],
+    }),
+  ).toThrow("changed while this nodrail was stalled");
+  expect(store()).toBe(theirs);
+  expect(readdirSync(root)).toEqual([STORE]);
 });
 
 test("elsewhere the same failure is a real one: not tried again", () => {

@@ -11,6 +11,7 @@ import {
   type Requirement,
 } from "./policies.ts";
 import { runKeyEvent } from "./run-keys.ts";
+import { runWaitedEvent } from "./run-waited.ts";
 import { runUnreachableEvent, runWatchedEvent } from "./run-watched.ts";
 import { issueList, mediatedCall } from "./run-mediated.ts";
 export {
@@ -185,6 +186,8 @@ export const runEvent = z.discriminatedUnion("type", [
   runWatchedEvent,
   /** A call that went ahead while the control plane couldn't answer. */
   runUnreachableEvent,
+  /** A call that waited for a run limit's slot: see run-waited.ts. */
+  runWaitedEvent,
   /** A declared key's value for the run (`issue` = `ENG-123`): see run-keys.ts. */
   runKeyEvent,
   /** A job's attempt started, how it ended, a limit refused it: see run-lifecycle.ts. */

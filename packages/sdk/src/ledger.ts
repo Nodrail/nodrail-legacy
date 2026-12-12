@@ -115,9 +115,15 @@ export function readWholeRun(directory: string, run: string): RunEvent[] {
     .map((item) => item.event);
 }
 
-/** Every event of a run, in the order recorded. */
+/**
+ * Every event of a run a decision may read, in the order recorded. A wait
+ * for a slot is none (run-waited.ts), so it doesn't count toward the most
+ * events a run may have; record-wait.ts bounds how many are kept.
+ */
 export function readRun(directory: string, run: string): RunEvent[] {
-  const events = readWholeRun(directory, run);
+  const events = readWholeRun(directory, run).filter(
+    ({ type }) => type !== "run.waited",
+  );
   if (events.length >= MAX_EVENTS)
     throw new Error(
       `Run "${run}" has ${MAX_EVENTS} events. Start a new run with NODRAIL_RUN.`,
@@ -180,10 +186,15 @@ export function record(directory: string, run: string, event: RunEvent) {
  * Runs `work` while no other hook works on this run, so reading the history,
  * deciding and recording are one step. Throws when the run stays busy.
  */
-export function withRunLock<T>(directory: string, run: string, work: () => T) {
+export function withRunLock<T>(
+  directory: string,
+  run: string,
+  work: () => T,
+  wait = LOCK_WAIT_MS,
+) {
   mkdirSync(directory, { recursive: true });
   return withProcessLock(`${runFile(directory, run)}.lock`, work, undefined, {
-    wait: LOCK_WAIT_MS,
+    wait,
     busy: `Run "${run}" is busy`,
   });
 }
