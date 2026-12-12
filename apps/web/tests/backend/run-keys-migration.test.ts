@@ -112,8 +112,9 @@ test(
           ),
         ).toEqual([{ kept: 20, bare: 20 }]);
 
-        // Down and up again: each safe to run twice over.
-        revertMigrationsThrough(ownerUrl, "RunKeys");
+        // Down and up again: each safe to run twice over. Only RunKeys was
+        // applied again above, so only it is undone.
+        await owner.undoLastMigration();
         expect(await shape("keys")).toEqual([]);
         await owner.runMigrations();
         expect(await shape("keys")).toEqual(keyed);
