@@ -13,6 +13,7 @@ import {
   locked,
   project,
   RESOURCES,
+  windows,
 } from "./support/setup-project.ts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -558,6 +559,9 @@ describe("a server of the same name in the person's own settings", () => {
     write('[mcp_servers.my_docs]\nurl = "https://mine.example.com/mcp"\n');
     expect((await p.run("plan")).out).toContain(said("my_docs"));
     write('[mcp_servers."my-docs"]\nurl = "https://mine.example.com/mcp"\n');
+    expect((await p.run("plan")).out).toContain(said("my-docs"));
+    // Codex can't be set up on Windows yet, so there is no status there.
+    if (windows) return;
     const applied = await p.run("apply", "--yes");
     expect(applied.code, applied.err).toBe(0);
     expect((await p.run("status")).out).toContain(said("my-docs"));
