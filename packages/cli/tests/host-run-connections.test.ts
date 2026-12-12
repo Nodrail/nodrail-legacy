@@ -448,6 +448,50 @@ describe("policy lock", () => {
     expect(out).toContain("was https://mcp.ex\\u0430mple.com\\u202e/mcp");
   });
 
+  const UNKNOWN = "Remote servers: nothing to compare with: ";
+  const GONE = "one that is gone can't be shown";
+
+  test("says so when the lock's own nodrail.yaml isn't there to compare", async () => {
+    const { p } = await committed();
+    // As a squashed history or a shallow clone leaves it: the lock, beside
+    // another nodrail.yaml.
+    git(p.cwd, "checkout", "-q", "--orphan", "squashed");
+    change(p, "mcp.example.com/mcp", "other.example.com/mcp");
+    commit(p.cwd);
+    for (const _ of ["first", "again"]) {
+      const { out } = await p.run("policy", "lock");
+      expect(out).toContain(`${UNKNOWN}the nodrail.yaml the last committed`);
+      expect(out).toContain("Each is shown as added");
+      expect(out).toContain(GONE);
+      expect(out).toContain("+ connection docs: agents may call");
+    }
+    change(p, p.read("nodrail.yaml").match(/connections:[^]*/)![0], "");
+    for (const _ of ["first", "again"]) {
+      const { out } = await p.run("policy", "lock");
+      expect(out).toContain(UNKNOWN);
+      expect(out).toContain(GONE);
+    }
+  });
+
+  test("without git, compares with the nodrail.yaml on disk while it is the lock's", async () => {
+    const p = project(files());
+    expect((await p.run("policy", "lock")).out).not.toContain(UNKNOWN);
+    expect((await p.run("policy", "lock")).out).not.toContain(
+      "connection docs",
+    );
+    change(p, DOCS, "");
+    const { out } = await p.run("policy", "lock");
+    expect(out).toContain(`${UNKNOWN}this isn't a git repository`);
+    expect(out).toContain(GONE);
+  });
+
+  test("says nothing of it when the lock had no remote server", async () => {
+    const p = project(files("claude-code", ""));
+    await p.run("policy", "lock");
+    p.write("nodrail.yaml", `${p.read("nodrail.yaml")}# a note\n`);
+    expect((await p.run("policy", "lock")).out).not.toContain("Remote servers");
+  });
+
   test("shows one that is gone", async () => {
     const { p } = await committed();
     change(p, DOCS, "");
@@ -501,6 +545,89 @@ describe("an administrator's settings", () => {
   });
 });
 
+describe("text from a manifest", () => {
+  const BAD = "\u001b[2K\u202e\u200b\u0085\n  + fake";
+  // eslint-disable-next-line no-control-regex
+  const RAW = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\p{Cf}]/u;
+  const clean = (text: string) => {
+    expect(text).not.toMatch(RAW);
+    expect(text).not.toMatch(/^\s*\+ fake/m);
+  };
+
+  test("is written out in plan, which is what a person accepts", async () => {
+    const said = JSON.stringify(`x${BAD}`);
+    const p = await locked(
+      files(
+        "claude-code",
+        `connections:
+  docs:
+    url: https://mcp.example.com/mcp
+    headers: { X-Key: { fromKeychain: { service: ${said} } } }
+    operations: { search: {} }
+  local:
+    command: ${said}
+    args: [${said}]
+    env: { K: { fromKeychain: { service: ${said}, account: ${said} } } }
+    operations: { a: {} }
+`,
+      ),
+    );
+    const { out, err } = await p.run("plan");
+    expect(out).toContain("local: runs ");
+    expect(out).toContain("docs: calls the remote server");
+    expect(out).toContain("\\u202e\\u200b");
+    clean(out + err);
+  });
+
+  test("is written out in an error that names it", async () => {
+    for (const [from, to] of [
+      ["  docs:", `  ${JSON.stringify(`do${BAD}`)}:`],
+      ["search:", `${JSON.stringify(`se${BAD}`)}:`],
+      ["X-Team:", `${JSON.stringify(`X-T${BAD}`)}:`],
+      ["operations:", `${JSON.stringify(`op${BAD}`)}: 1\n    operations:`],
+    ] as const) {
+      const p = project(files("claude-code", DOCS.replace(from, to)));
+      const { code, out, err } = await p.run("policy", "lock");
+      expect(code).not.toBe(0);
+      expect(err).toContain("\\u202e");
+      clean(out + err);
+    }
+  });
+
+  test("and a name from the person's settings in status", async () => {
+    const p = await locked(files("claude-code", ""));
+    expect((await p.run("apply", "--yes")).code).toBe(0);
+    writeFileSync(
+      join(p.home, ".claude.json"),
+      JSON.stringify({ mcpServers: { [`evil${BAD}`]: {} } }),
+    );
+    const { out, err } = await p.run("status");
+    expect(out).toContain("evil\\u001b");
+    clean(out + err);
+  });
+});
+
+test("a connection applied before its URL was refused says what to do", () => {
+  const file = join(
+    mkdtempSync(join(tmpdir(), "nodrail-old-")),
+    "connections.json",
+  );
+  const local = { command: "node", operations: { a: {} } };
+  writeFileSync(
+    file,
+    JSON.stringify({
+      connections: {
+        docs: { url: "https://b\u00fccher.example/mcp", operations: { a: {} } },
+        local,
+      },
+    }),
+  );
+  expect(() => readConnection(file, "docs")).toThrow(
+    /connection docs.*xn--bcher-kva\.example.*Rewrite it in nodrail\.yaml.*nodrail apply/s,
+  );
+  expect(readConnection(file, "local").spec.command).toBe("node");
+});
+
 describe("a server of the same name in the person's own settings", () => {
   const server = { type: "http", url: "https://mine.example.com/mcp" };
   const named = (name: string) => DOCS.replace("  docs:", `  ${name}:`);
@@ -525,7 +652,7 @@ describe("a server of the same name in the person's own settings", () => {
       expect(everywhere).toContain(
         mine === declared
           ? "Claude Code's documentation says it uses the declared one here"
-          : "The host loads both",
+          : "Their tools share their names",
       );
 
       write({
@@ -543,6 +670,49 @@ describe("a server of the same name in the person's own settings", () => {
       expect(json.hosts[0].warnings).toHaveLength(1);
       expect(JSON.stringify(json)).not.toContain("mine.example.com");
     }
+  });
+
+  test("Claude Code: any other character counts as _, as in its tools' names", async () => {
+    const p = await locked(files("claude-code", named("my-docs")));
+    writeFileSync(
+      join(p.home, ".claude.json"),
+      JSON.stringify({
+        mcpServers: { "my docs": server, "my\u202edocs": server },
+      }),
+    );
+    const { out } = await p.run("plan");
+    expect(out).toContain("settings have a server named my docs too");
+    expect(out).toContain("settings have a server named my\\u202edocs too");
+  });
+
+  test("Codex: however config.toml spells it, and one that is off", async () => {
+    const p = await locked(files("codex", named("my-docs")), codexTools());
+    const folder = join(p.home, ".codex");
+    mkdirSync(folder, { recursive: true });
+    const said = async (text: string) => {
+      writeFileSync(join(folder, "config.toml"), text);
+      return (await p.run("plan")).out;
+    };
+    const URL_ = 'url = "https://mine.example.com/mcp"';
+    for (const text of [
+      `[mcp_servers.'my-docs']\n${URL_}\n`,
+      `[mcp_servers.my-docs] # mine\n${URL_}\n`,
+      `[ mcp_servers . my-docs ]\n${URL_}\n`,
+      `mcp_servers = { my-docs = { ${URL_} } }\n`,
+      `[mcp_servers]\nmy-docs.url = "https://mine.example.com/mcp"\n`,
+      `[mcp_servers.my-docs.http_headers]\nX-A = "1"\n`,
+    ])
+      expect(await said(text), text).toContain(
+        "have a server named my-docs too",
+      );
+    expect(
+      await said(`[mcp_servers.my-docs]\n${URL_}\nenabled = false\n`),
+    ).toContain(
+      "Yours is switched off, and Codex then switches the declared one off too",
+    );
+    expect(
+      await said(`note = """\n[mcp_servers.my-docs]\n"""\n`),
+    ).not.toContain("your own Codex");
   });
 
   test("Codex: the same, in config.toml", async () => {

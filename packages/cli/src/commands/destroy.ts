@@ -94,7 +94,7 @@ export async function destroy(command: Command) {
     : await legacyEnrollment(io.home, root, reviewed);
   const bindings = legacy ? [legacy] : saved;
   if (!values.json) {
-    io.out(destroyText(reviewed));
+    command.say(destroyText(reviewed));
     if (bindings.length)
       io.out(
         "Destroy disconnects this machine for every runtime using this project's enrollment.",

@@ -36,7 +36,12 @@ const PLAIN_RULE =
 const PLAIN = /^[a-z]+:\/\/(?![/\\])[\x21-\x5b\x5d-\x7e]+$/;
 
 function addressProblem(value: string) {
-  if (!PLAIN.test(value)) return PLAIN_RULE;
+  if (!PLAIN.test(value)) {
+    const host = parsedUrl(value)?.hostname ?? "";
+    return /(?:^|\.)xn--/.test(host)
+      ? `${PLAIN_RULE}. This host is ${host}`
+      : PLAIN_RULE;
+  }
   const url = parsedUrl(value);
   return url !== null &&
     (isHttps(value) || isLoopback(value)) &&
@@ -92,7 +97,7 @@ const looksSecret = (name: string, value: string, text: string) =>
 /** Whether part of the URL is one: its query as the server decodes it. */
 const secretInUrl = (url: string) =>
   redact(url) !== url ||
-  [...new URL(url).searchParams].some(([name, value]) =>
+  [...(parsedUrl(url)?.searchParams ?? [])].some(([name, value]) =>
     looksSecret(name, value, `${name}=${value}`),
   );
 

@@ -10,7 +10,13 @@ import type { ContractsBaseline } from "../contracts/changes.ts";
 import { lineDiff } from "../diff.ts";
 import { LOCK_FILE, readLock, sha256, type Lock } from "./lockfile.ts";
 import type { ProjectPlan } from "./project.ts";
-import { lockedRemotes, remoteChanges, type Remote } from "./remote-review.ts";
+import {
+  committedRemotes,
+  remoteLines,
+  remotesChanged,
+  remotesOnDisk,
+  type Remote,
+} from "./remote-review.ts";
 import { reviewableLine } from "@nodrail/sdk/ledger";
 
 const indent = (text: string) =>
@@ -27,6 +33,8 @@ export type Baseline = {
   text: string;
   source: string;
   remotes?: Record<string, Remote>;
+  /** Why no remote servers can be compared with, when there are none. */
+  noRemotes?: string;
 };
 
 const git = (root: string, args: string[]) =>
@@ -44,19 +52,32 @@ export function reviewBaseline(root: string, onDisk: Lock | null): Baseline {
       ? {
           text: last.lock.baseline,
           source: last.source,
-          remotes: lockedRemotes(root, last.lock),
+          ...committedRemotes(root, last.lock),
         }
-      : { text: "", source: last.source, remotes: {} };
+      : {
+          text: "",
+          source: last.source,
+          ...(last.damaged
+            ? { noRemotes: `the committed ${LOCK_FILE} can't be read` }
+            : {}),
+        };
+  const remotes = remotesOnDisk(root, onDisk);
   if (!onDisk?.effective)
-    return { text: "", source: "nothing yet: no policy was in effect" };
+    return {
+      text: "",
+      source: "nothing yet: no policy was in effect",
+      ...remotes,
+    };
   return sha256(onDisk.baseline) === onDisk.effective.sha256
     ? {
         text: onDisk.baseline,
         source: `${LOCK_FILE} on disk (not a git repository)`,
+        ...remotes,
       }
     : {
         text: "",
         source: `nothing: ${LOCK_FILE} on disk doesn't hold its own review`,
+        ...remotes,
       };
 }
 
@@ -66,12 +87,15 @@ export function reviewBaseline(root: string, onDisk: Lock | null): Baseline {
  */
 function committedLock(
   root: string,
-): { lock: Lock; source: string } | { source: string } | null {
+): { lock: Lock; source: string } | { source: string; damaged?: true } | null {
   const committed = git(root, ["show", `HEAD:./${LOCK_FILE}`]);
   if (committed.status === 0) {
     const lock = readLock(committed.stdout);
     return typeof lock === "string"
-      ? { source: `nothing: the committed ${LOCK_FILE} can't be read` }
+      ? {
+          source: `nothing: the committed ${LOCK_FILE} can't be read`,
+          damaged: true,
+        }
       : { lock, source: `the last committed ${LOCK_FILE}` };
   }
   if (git(root, ["rev-parse", "--is-inside-work-tree"]).status === 0)
@@ -137,7 +161,7 @@ function reviewed(baseline: Baseline) {
 /** Whether the project differs from what was last reviewed. */
 export const changedSince = (baseline: Baseline, plan: ProjectPlan) =>
   (plan.effective !== null && plan.effective.text !== baseline.text) ||
-  remoteChanges(baseline.remotes ?? {}, plan).length > 0;
+  remotesChanged(baseline, plan);
 
 /** A waiting module's own policy files, as they would be added. */
 function pendingSources(plan: ProjectPlan, use: ModuleUse) {
@@ -189,12 +213,7 @@ export function reviewText(baseline: Baseline, plan: ProjectPlan) {
   } else {
     lines.push("Permissions: pending until every module has its values.");
   }
-  const remotes = remoteChanges(baseline.remotes ?? {}, plan);
-  if (remotes.length > 0)
-    lines.push(
-      `Remote servers, compared with ${baseline.source}:`,
-      ...remotes.map((line) => `  ${line}`),
-    );
+  lines.push(...remoteLines(baseline, plan));
   for (const use of plan.pending) lines.push(...pendingSources(plan, use));
   return lines.join("\n");
 }

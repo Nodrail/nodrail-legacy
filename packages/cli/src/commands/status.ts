@@ -1,4 +1,4 @@
-import { ledgerDirectory, readRuns } from "@nodrail/sdk/ledger";
+import { ledgerDirectory, readRuns, reviewableLine } from "@nodrail/sdk/ledger";
 import { hookStatus } from "../setup/status.ts";
 import { projectPolicyStatus } from "../setup/policy-status.ts";
 import { HOST_NAMES } from "../setup/state.ts";
@@ -80,8 +80,10 @@ function hostText(status: HostStatus, connected: boolean) {
       ? ["  Since apply: nothing changed."]
       : [
           "  Since apply:",
-          ...status.drift.map(
-            (each) => `    ${MARK[each.change]} ${each.path}  ${each.detail}`,
+          ...status.drift.map((each) =>
+            reviewableLine(
+              `    ${MARK[each.change]} ${each.path}  ${each.detail}`,
+            ),
           ),
         ]),
   );
@@ -95,8 +97,8 @@ function hostText(status: HostStatus, connected: boolean) {
       if (items.length > 0)
         lines.push(
           `    ${scope === "project" ? "This folder" : "Yours, in every folder"}:`,
-          ...items.map(
-            (each) => `      ${each.kind} ${each.name}  (${each.where})`,
+          ...items.map((each) =>
+            reviewableLine(`      ${each.kind} ${each.name}  (${each.where})`),
           ),
         );
     }

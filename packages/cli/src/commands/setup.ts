@@ -315,7 +315,7 @@ async function connectionsStart(
   if (reviewed.connections.length === 0) return;
   const checks = await startChecks({ root, setup: reviewed, env: io.env });
   if (!values.json)
-    io.out(
+    command.say(
       [
         "",
         "Connections, started once to list their tools",

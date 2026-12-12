@@ -2,12 +2,18 @@
 // nodrail.yaml the last committed lock was made from, and what it is now.
 // Text from a manifest is written out, so none of it can hide or move what
 // the reviewer reads.
-import { remoteAddress } from "@nodrail/sdk/yaml";
+import {
+  REMOTE_CONNECTION_ENGINE_LEVEL,
+  remoteAddress,
+} from "@nodrail/sdk/yaml";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parse } from "yaml";
 import { reviewableAddress, reviewableLine } from "@nodrail/sdk/ledger";
 import { LOCK_FILE, MANIFEST_FILE, sha256, type Lock } from "./lockfile.ts";
 import type { ProjectPlan } from "./project.ts";
+import type { Baseline } from "./review.ts";
 
 const git = (root: string, args: string[]) =>
   spawnSync("git", args, { cwd: root, encoding: "utf8" });
@@ -23,38 +29,92 @@ export type Remote = {
   operations: Record<string, string>;
 };
 
+/** The remote servers as last reviewed, or why they can't be known. */
+export type Reviewed = { remotes: Remotes } | { noRemotes: string };
+type Remotes = Record<string, Remote>;
+
 /**
- * The remote servers of the nodrail.yaml the committed lock was made from,
- * by connection. That is the manifest the lock names by its digest: the one
- * at HEAD, or, when nodrail.yaml was committed again since without a new
- * lock, the one committed with the lock. Found in neither, nothing is taken
- * as reviewed, so every remote server shows as new.
+ * The remote servers of the nodrail.yaml a lock was made from, which it
+ * names by its digest, found among these texts. A lock below the level a
+ * remote server asks for had none, whatever is found.
  */
-export function lockedRemotes(
-  root: string,
+function remotesAsLocked(
   lock: Lock,
-): Record<string, Remote> {
+  texts: Iterable<string | null>,
+  missing: string,
+): Reviewed {
+  if (lock.engine < REMOTE_CONNECTION_ENGINE_LEVEL) return { remotes: {} };
+  for (const text of texts) {
+    if (text === null) continue;
+    // Git may keep the line ends of a file locked with Windows' own.
+    const digests = [text, text.replace(/\r?\n/g, "\r\n")].map(sha256);
+    if (!digests.includes(lock.manifest.sha256)) continue;
+    try {
+      const { connections } = record(parse(text));
+      return { remotes: remotesOf(Object.entries(record(connections))) };
+    } catch {
+      break;
+    }
+  }
+  return { noRemotes: missing };
+}
+
+/**
+ * For the lock as last committed: the nodrail.yaml at HEAD, or, when it was
+ * committed again since without a new lock, the one committed with the lock.
+ */
+export function committedRemotes(root: string, lock: Lock): Reviewed {
   const at = (revision: string) => {
     const shown = git(root, ["show", `${revision}:./${MANIFEST_FILE}`]);
-    if (shown.status !== 0) return null;
-    // Git may keep the line ends of a file locked with Windows' own.
-    const digests = [shown.stdout, shown.stdout.replace(/\r?\n/g, "\r\n")];
-    return digests.some((text) => sha256(text) === lock.manifest.sha256)
-      ? shown.stdout
-      : null;
+    return shown.status === 0 ? shown.stdout : null;
   };
-  const withLock = () =>
-    git(root, ["log", "-1", "--format=%H", "--", LOCK_FILE]).stdout.trim();
-  const text = at("HEAD") ?? at(withLock() || "HEAD");
-  if (text === null) return {};
-  let connections: unknown;
-  try {
-    connections = (parse(text) as { connections?: unknown })?.connections;
-  } catch {
-    return {};
+  function* texts() {
+    yield at("HEAD");
+    const commit = git(root, ["log", "-1", "--format=%H", "--", LOCK_FILE]);
+    if (commit.stdout) yield at(commit.stdout.trim());
   }
-  return remotesOf(Object.entries(record(connections)));
+  return remotesAsLocked(
+    lock,
+    texts(),
+    `the ${MANIFEST_FILE} the last committed ${LOCK_FILE} was made from isn't in this clone's history (a shallow clone, or the two were committed apart)`,
+  );
 }
+
+/** For the lock on disk, with no git: nodrail.yaml, until it is changed. */
+export function remotesOnDisk(root: string, lock: Lock | null): Reviewed {
+  if (lock === null) return { remotes: {} };
+  let text: string | null = null;
+  try {
+    text = readFileSync(join(root, MANIFEST_FILE), "utf8");
+  } catch {
+    // Not there: nothing to compare with.
+  }
+  return remotesAsLocked(
+    lock,
+    [text],
+    `this isn't a git repository, or git can't be run, so the ${MANIFEST_FILE} that was locked isn't kept`,
+  );
+}
+
+/** The review's lines on remote servers, after what they are compared with. */
+export function remoteLines(
+  { remotes, noRemotes, source }: Baseline,
+  plan: ProjectPlan,
+) {
+  const changes = remoteChanges(remotes ?? {}, plan).map((line) => `  ${line}`);
+  if (noRemotes !== undefined)
+    return [
+      `Remote servers: nothing to compare with: ${noRemotes}. Each is shown as added, and one that is gone can't be shown.`,
+      ...changes,
+    ];
+  return changes.length > 0
+    ? [`Remote servers, compared with ${source}:`, ...changes]
+    : [];
+}
+
+/** Whether there is something to say of them. */
+export const remotesChanged = (baseline: Baseline, plan: ProjectPlan) =>
+  remoteLines(baseline, plan).length > 0;
 
 const record = (value: unknown) =>
   typeof value === "object" && value !== null
@@ -125,10 +185,7 @@ const HOST_RUN =
  * operations agents may call. Each is a permission change, as a rule that
  * allows more is. Without a baseline, every one is new.
  */
-export function remoteChanges(
-  baseline: Record<string, Remote>,
-  plan: ProjectPlan,
-) {
+function remoteChanges(baseline: Record<string, Remote>, plan: ProjectPlan) {
   const before = table(Object.entries(baseline));
   const after = remotesOf(
     plan.resolution.setup.connections.map(({ name, spec }) => [name, spec]),

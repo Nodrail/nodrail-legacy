@@ -3,15 +3,23 @@
 // Only names are read out: never an address, a header or a command.
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { parse as parseToml } from "smol-toml";
+import { reviewableLine } from "@nodrail/sdk/ledger";
 import type { Env } from "../config.ts";
 import { CONNECTIONS_FILE } from "./connections.ts";
-import { json, object } from "./hook-settings.ts";
+import { json, object, type Json } from "./hook-settings.ts";
 import { HOST_NAMES, type Runtime } from "./state.ts";
 
 type Place = { root: string; home: string; env: Env };
 
 /** A server of the person's: its name, its file, and whether it is only for this folder. */
-export type OwnServer = { name: string; file: string; here: boolean };
+export type OwnServer = {
+  name: string;
+  file: string;
+  here: boolean;
+  /** Switched off in that file (Codex). */
+  off?: boolean;
+};
 
 /**
  * Claude Code's: ~/.claude.json, or .claude.json in CLAUDE_CONFIG_DIR,
@@ -31,46 +39,45 @@ export function claudeOwnServers({ root, home, env }: Place): OwnServer[] {
   return [...named(state?.mcpServers, false), ...named(here?.mcpServers, true)];
 }
 
-/** The file Codex reads the person's settings from, and how to show it. */
+/** The person's own Codex settings, and how to show where they are. */
 export function codexOwnConfig({ home, env }: Pick<Place, "home" | "env">) {
   const file = `${env.CODEX_HOME ?? "~/.codex"}/config.toml`;
   const path = join(env.CODEX_HOME ?? join(home, ".codex"), "config.toml");
   try {
-    return { file, tables: tables(readFileSync(path, "utf8")) };
+    return { file, settings: object(parseToml(readFileSync(path, "utf8"))) };
   } catch {
-    return { file, tables: [] };
+    // None, or one Codex can't read either.
+    return { file, settings: null };
   }
 }
 
-/** Codex's: the `mcp_servers` tables of config.toml that aren't off. */
+/** The entries of one of its tables, and whether each is switched off. */
+export const codexEntries = (settings: Json | null, key: string) =>
+  Object.entries(object(settings?.[key]) ?? {}).map(([name, value]) => ({
+    name,
+    off: object(value)?.enabled === false,
+  }));
+
+/** Codex's: the `mcp_servers` of config.toml, also those switched off. */
 export function codexOwnServers(place: Place): OwnServer[] {
-  const config = codexOwnConfig(place);
-  return config.tables.flatMap(({ name: table, off }) => {
-    const name = off ? null : /^mcp_servers\.([^.]+)$/.exec(table)?.[1];
-    return name ? [{ name, file: config.file, here: false }] : [];
-  });
+  const { file, settings } = codexOwnConfig(place);
+  return codexEntries(settings, "mcp_servers").map(({ name, off }) => ({
+    name,
+    file,
+    here: false,
+    off,
+  }));
 }
 
 /**
- * TOML tables such as `mcp_servers.docs`, read without a TOML parser, and
- * whether each is switched off (`enabled = false`).
+ * A server's name as the hook compares it in `mcp__<server>__<tool>`: `-` as
+ * `_`, and, as Claude Code's documentation says it names tools, every other
+ * character outside letters, digits and `_` as `_` too.
  */
-function tables(text: string) {
-  const heads = [...text.matchAll(/^[ \t]*\[([^\]]+)\][ \t]*$/gm)];
-  return heads.map((head, index) => {
-    const body = text.slice(
-      head.index + head[0].length,
-      heads[index + 1]?.index ?? text.length,
-    );
-    return {
-      name: head[1]!.trim().replace(/"/g, ""),
-      off: /^[ \t]*enabled[ \t]*=[ \t]*false\b/m.test(body),
-    };
-  });
-}
-
-/** `-` and `_` are one to Codex, and to the hook that reads its calls. */
-const alike = (name: string) => name.replaceAll("-", "_");
+const alike = (runtime: Runtime, name: string) =>
+  runtime === "claude-code"
+    ? name.replace(/[^A-Za-z0-9_]/g, "_")
+    : name.replaceAll("-", "_");
 
 /**
  * A warning for each server of the person's own with a declared
@@ -90,19 +97,23 @@ export function sameNameNotes(
         : [];
   return own.flatMap((server) => {
     const name = declared.find(
-      (each) => alike(each.name) === alike(server.name),
+      (each) => alike(runtime, each.name) === alike(runtime, server.name),
     )?.name;
     if (name === undefined) return [];
     const where = `${server.file}${server.here ? ", for this folder" : ""}`;
     return [
-      `connection ${name}: your own ${HOST_NAMES[runtime]} settings have a server named ${server.name} too (${where}). ${effect(runtime, name, server)} Rename or remove yours, unless you mean it.`,
+      reviewableLine(
+        `connection ${name}: your own ${HOST_NAMES[runtime]} settings have a server named ${server.name} too (${where}). ${effect(runtime, name, server)} Rename or remove yours, unless you mean it.`,
+      ),
     ];
   });
 }
 
 function effect(runtime: Runtime, name: string, server: OwnServer) {
   if (server.name !== name)
-    return "The host loads both, and the hook takes a call to either as the connection's.";
+    return "Their tools share their names, so the hook takes a call to either as the connection's.";
+  if (server.off)
+    return "Yours is switched off, and Codex then switches the declared one off too.";
   if (runtime === "codex")
     return "Codex merges the two, setting by setting, and doesn't start when they don't fit together.";
   return server.here

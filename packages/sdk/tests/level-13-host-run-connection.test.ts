@@ -130,7 +130,26 @@ describe("a remote server's address is the one a reviewer reads", () => {
       expect(refusal(fields)).toMatch(/printable ASCII/);
   });
 
+  test("one that is no address is refused, never thrown", () => {
+    for (const url of [
+      "https://h.example:99999/",
+      "https://[bad]/",
+      "https://1.2.3.999/",
+      "https://xn--a-ecp.example/",
+    ])
+      for (const fields of [{ url }, { url, sign_in: "host" }])
+        expect(refusal(fields), url).toContain("An https:// URL");
+  });
+
   test("a host in other letters is asked for in its xn-- form", () => {
+    for (const sign_in of [undefined, "host"])
+      expect(
+        refusal({ url: "https://b\u00fccher.example/mcp", sign_in }),
+      ).toContain("xn--bcher-kva.example");
+    // Nothing to suggest: the parser drops the zero-width character.
+    expect(refusal({ url: "https://mcp.exam\u200bple.com/mcp" })).not.toContain(
+      "mcp.example.com",
+    );
     expect(refusal({ url: "https://b\u00fccher.example/mcp" })).toContain(
       "xn--",
     );

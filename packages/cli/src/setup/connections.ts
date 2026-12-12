@@ -1,3 +1,4 @@
+import { reviewableLine } from "@nodrail/sdk/ledger";
 import { launcher } from "./launcher.ts";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
@@ -253,7 +254,8 @@ export function secretChecks(
   if (setup.telemetry?.traces?.bearer)
     add(setup.telemetry.traces.bearer, "the telemetry sender");
   return [...users].map(([key, { ref, given, host }]) => {
-    const name = `secret ${key}`;
+    // A Keychain service is the manifest's own text.
+    const name = reviewableLine(`secret ${key}`);
     if (!hasSecret(ref, env)) {
       const who = [...given, ...host].join(", ");
       return { name, ok: false, detail: `missing; ${who} needs it` };
@@ -275,7 +277,10 @@ export function secretChecks(
  * What a connection runs, as plan shows it before anything starts: its
  * command line, and its environment by name, secrets marked.
  */
-export function connectionLine({ name, spec }: SetupConnection) {
+export const connectionLine = (connection: SetupConnection) =>
+  reviewableLine(lineOf(connection));
+
+function lineOf({ name, spec }: SetupConnection) {
   if (spec.url !== undefined) {
     const operations = Object.keys(spec.operations).join(", ");
     const headers = [

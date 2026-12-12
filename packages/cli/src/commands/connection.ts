@@ -24,7 +24,9 @@ import { serveMediated } from "./connector.ts";
 import { bridgeRemote, remoteHeaders } from "../connectors/mcp-http.ts";
 
 const file = z.object({
-  connections: connectionsField,
+  // Each is read when it is asked for, so one that isn't accepted any more
+  // keeps no other from running.
+  connections: z.record(z.string(), z.unknown()),
   /** Written by apply for each connection with a declared input or output. */
   contracts: z
     .record(
@@ -47,8 +49,19 @@ const file = z.object({
 export function readConnection(path: string, name: string) {
   const parsed = file.safeParse(JSON.parse(readFileSync(path, "utf8")));
   if (!parsed.success) throw new Error(`${path} isn't a connections file`);
-  const spec = parsed.data.connections[name];
-  if (!spec) throw new Error(`${path} has no connection ${name}`);
+  const written = Object.hasOwn(parsed.data.connections, name)
+    ? parsed.data.connections[name]
+    : undefined;
+  if (written === undefined)
+    throw new Error(`${path} has no connection ${name}`);
+  const read = connectionsField.safeParse({ [name]: written });
+  if (!read.success) {
+    const [issue] = read.error.issues;
+    throw new Error(
+      `connection ${name} in ${path} isn't accepted any more: ${issue?.path.slice(1).join(".") || "it"}: ${issue?.message}. Rewrite it in nodrail.yaml, then run nodrail policy lock and nodrail apply`,
+    );
+  }
+  const spec = read.data[name]!;
   if (usesHostRunConnection(spec))
     throw new Error("the host connects to it itself (sign_in: host)");
   const declared = parsed.data.contracts?.[name];

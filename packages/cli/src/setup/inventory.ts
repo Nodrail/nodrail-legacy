@@ -2,6 +2,7 @@ import { hooksIn, json, object, textOf, type Json } from "./hook-settings.ts";
 import { readdirSync } from "node:fs";
 import {
   claudeOwnServers,
+  codexEntries,
   codexOwnConfig,
   codexOwnServers,
 } from "./own-servers.ts";
@@ -348,19 +349,19 @@ export function codexUnmanaged(input: {
     ),
   ];
   const config = codexOwnConfig(input);
-  for (const { name } of codexOwnServers(input))
-    found.push({
-      kind: "MCP server",
-      name,
-      scope: "user",
-      where: config.file,
-    });
-  for (const { name: table, off } of config.tables) {
-    const plugin = off ? null : /^plugins\.([^.]+@[^.]+)$/.exec(table);
-    if (plugin)
+  for (const { name, off } of codexOwnServers(input))
+    if (!off)
+      found.push({
+        kind: "MCP server",
+        name,
+        scope: "user",
+        where: config.file,
+      });
+  for (const { name, off } of codexEntries(config.settings, "plugins")) {
+    if (!off && name.includes("@"))
       found.push({
         kind: "plugin",
-        name: plugin[1]!,
+        name,
         scope: "user",
         where: config.file,
       });

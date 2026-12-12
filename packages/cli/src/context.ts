@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { NodrailApi, visibleLines } from "./api.ts";
+import { NodrailApi } from "./api.ts";
+import { reviewable } from "@nodrail/sdk/ledger";
 import {
   heldBackToken,
   resolveToken,
@@ -118,14 +119,13 @@ export async function commandFor(
       });
     },
     print(value, text) {
-      // JSON escapes control characters itself; text is checked once more.
-      io.out(
-        values.json ? JSON.stringify(value, null, 2) : visibleLines(text()),
-      );
+      // JSON escapes control characters itself; text is written out once more:
+      // what a plan says is what a person accepts.
+      io.out(values.json ? JSON.stringify(value, null, 2) : reviewable(text()));
     },
     say(text) {
-      if (values.json) io.err(visibleLines(text));
-      else io.out(visibleLines(text));
+      if (values.json) io.err(reviewable(text));
+      else io.out(reviewable(text));
     },
   };
 }
