@@ -446,10 +446,11 @@ for (const [name, outcome] of Object.entries(expected)) {
   // when the hook came to ask git for its folders and HEAD once, and to keep
   // the root commit it finds: 97,882 bytes then. Raised from 98,000 when
   // replacing a file another hook has open came to be tried again on
-  // Windows: 98,448 bytes then.
+  // Windows: 98,448 bytes then. Raised from 98,500 when it came to be tried
+  // between the clock's ticks too: 98,623 bytes then.
   const bundled = readFileSync(join(installed, "nodrail-hook.mjs"), "utf8");
   check(
-    Buffer.byteLength(bundled) <= 98_500,
+    Buffer.byteLength(bundled) <= 99_000,
     `the hook grew to ${Buffer.byteLength(bundled)} bytes`,
   );
   for (const marker of ["ZodError", "YAMLParseError"])
