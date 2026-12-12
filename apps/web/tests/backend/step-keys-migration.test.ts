@@ -85,9 +85,8 @@ test(
         await owner.runMigrations();
         expect(await shape()).toEqual(after);
         const again = owner.createQueryRunner();
-        await new StepKeys9999998000000()
-          .up(again)
-          .finally(() => again.release());
+        await new StepKeys9999998000000().up(again);
+        await again.release();
         expect(await shape()).toEqual(after);
         expect(await steps()).toEqual(kept);
 
