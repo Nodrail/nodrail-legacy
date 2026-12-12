@@ -69,6 +69,7 @@
       "connections.*.operations.*.resource",
       "connections.*.operations.*.resource.from",
       "connections.*.operations.*.resource.kind",
+      "connections.*.sign_in",
       "connections.*.url",
       "evidence",
       "evidence.*",

@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { startConnection } from "../src/commands/connection.ts";
 import { commandForDisplay } from "../src/format.ts";
-import { CONNECTIONS_FILE, pinChecks } from "../src/setup/connections.ts";
+import { pinChecks } from "../src/setup/connection-pins.ts";
+import { CONNECTIONS_FILE } from "../src/setup/connections.ts";
 import {
   codexTools,
   filesUnder,

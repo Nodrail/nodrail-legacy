@@ -16,7 +16,11 @@ import {
 import { realpathSync } from "node:fs";
 import { codexMarketplace, codexPluginLines } from "./plugins.ts";
 import { join } from "node:path";
-import type { ProjectSetup, SetupAgent } from "@nodrail/sdk/yaml";
+import {
+  usesHostRunConnection,
+  type ProjectSetup,
+  type SetupAgent,
+} from "@nodrail/sdk/yaml";
 import type { Env } from "../config.ts";
 import type { CompiledContracts } from "../contracts/engine.ts";
 import {
@@ -25,6 +29,8 @@ import {
   hookReads,
   runnerArgs,
 } from "./connections.ts";
+import { remoteTable } from "./host-run.ts";
+import { tomlString } from "./toml.ts";
 import type { Activation } from "./status.ts";
 import { hooksIn, json } from "./hook-settings.ts";
 import { askServer } from "./json-lines.ts";
@@ -50,9 +56,6 @@ const DENY = JSON.stringify({
       "Nodrail: the policy hook could not run. Check that nodrail is installed, then run nodrail plan.",
   },
 });
-
-/** A TOML basic string. JSON's escapes are all valid TOML ones. */
-const tomlString = (text: string) => JSON.stringify(text);
 
 /**
  * Codex's hook command. Codex runs hooks in the session's folder and lets a
@@ -234,6 +237,10 @@ function configFile(
   lines.push("", "[agents]", "enabled = true");
   const file = join(realpathSync(root), CONNECTIONS_FILE);
   for (const { name, spec } of setup.connections) {
+    if (usesHostRunConnection(spec)) {
+      lines.push("", `[mcp_servers.${tomlString(name)}]`, ...remoteTable(spec));
+      continue;
+    }
     lines.push(
       "",
       `[mcp_servers.${tomlString(name)}]`,
