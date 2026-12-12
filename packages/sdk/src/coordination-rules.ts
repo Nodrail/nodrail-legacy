@@ -332,6 +332,12 @@ export type FullRunLimit = {
   connected?: boolean;
   /** With `wait`: how long the call waited for a slot before it was denied. */
   waited_seconds?: number;
+  /**
+   * When a slot probably frees, estimated from how long `calls` recent calls
+   * under the limit took; `lease` when the holder's lease runs out sooner,
+   * and it is that. None with too few of them to say.
+   */
+  retry_after?: { seconds: number; calls: number; lease?: boolean };
 };
 
 const ago = (seconds: number) =>
@@ -398,6 +404,27 @@ function holderReason(limit: FullRunLimit) {
 }
 
 /**
+ * How long the call waited, and when to retry: an estimate, or said to be
+ * unknown. Nothing for a limit that only warns, as its call goes ahead.
+ */
+function retryReason({ mode, waited_seconds, retry_after }: FullRunLimit) {
+  if (mode === "warn") return "";
+  const waited =
+    waited_seconds === undefined
+      ? ""
+      : ` This call waited ${waited_seconds} s for a slot`;
+  if (retry_after) {
+    const { seconds, calls, lease } = retry_after;
+    const about =
+      seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
+    return `${waited ? `${waited}; retry` : " Retry"} after about ${about}, an estimate from how long ${calls} recent calls under this limit took${lease ? ", and at most until the holder's lease runs out" : ""}.`;
+  }
+  return waited
+    ? `${waited}. Retry after ${waited_seconds} s or more: too few recent calls say when a slot frees.`
+    : "";
+}
+
+/**
  * The reason the hook gives when a run limit is full; with `mode: warn`,
  * the warning it gives as the call goes ahead.
  */
@@ -406,13 +433,9 @@ export const runLimitReason = (limit: FullRunLimit) => {
   const { oldest, free } = holderReason(limit);
   const value =
     limit.value === undefined ? "" : ` with ${limit.per} ${limit.value}`;
-  const waited =
-    limit.waited_seconds === undefined
-      ? ""
-      : ` This call waited ${limit.waited_seconds} s for a slot; retry after about ${limit.waited_seconds} s.`;
   const said = limit.missing_value
     ? missingReason(limit)
-    : `run limit ${limit.id}: ${limit.active} of ${limit.max} ${many}${value} are active in ${limit.across}${oldest}.${waited}`;
+    : `run limit ${limit.id}: ${limit.active} of ${limit.max} ${many}${value} are active in ${limit.across}${oldest}.${retryReason(limit)}`;
   if (limit.mode === "warn")
     return `Nodrail: warning: ${said} This call goes ahead: the limit only warns.`;
   if (limit.missing_value) return `Nodrail: ${said}`;

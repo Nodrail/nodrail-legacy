@@ -289,7 +289,7 @@
     "run-spend no run: Budget run-spend needs a run to count USD, and this action has none."
    ]
   },
-  "packages/sdk/docs/runs.md#15": {
+  "packages/sdk/docs/runs.md#16": {
    "document": "2669959094e84e50",
    "digests": [],
    "decisions": [

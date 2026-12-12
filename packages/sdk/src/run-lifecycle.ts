@@ -155,7 +155,8 @@ export const lifecycleEvents = [
 
 /**
  * The run's own events, stopped and resumed, its keys, and a job's
- * lifecycle, which belong to no agent or step.
+ * lifecycle, which belong to no agent or step; and a wait for a run limit's
+ * slot, which names the agent that waited but is none of its work.
  */
 export type RunStateEvent = Extract<
   RunEvent,
@@ -167,7 +168,8 @@ export type RunStateEvent = Extract<
       | "run.started"
       | "run.finished"
       | "run.session"
-      | "run.limited";
+      | "run.limited"
+      | "run.waited";
   }
 >;
 const RUN_STATE_TYPES = new Set<RunEvent["type"]>([
@@ -178,6 +180,7 @@ const RUN_STATE_TYPES = new Set<RunEvent["type"]>([
   "run.finished",
   "run.session",
   "run.limited",
+  "run.waited",
 ]);
 /** Everything an agent did in the run: every event but the run's own. */
 export type AgentEvent = Exclude<RunEvent, RunStateEvent>;

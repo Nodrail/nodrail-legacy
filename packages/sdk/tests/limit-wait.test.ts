@@ -123,7 +123,7 @@ describe("a call that waits for a slot", () => {
     expect(took).toBeLessThan(3000);
     expect(refused.refusal).toContain("the oldest is session ");
     expect(refused.refusal).toContain(
-      "This call waited 1 s for a slot; retry after about 1 s.",
+      "This call waited 1 s for a slot. Retry after 1 s or more: too few recent calls say when a slot frees.",
     );
   });
 

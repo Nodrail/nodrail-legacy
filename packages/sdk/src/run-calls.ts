@@ -36,7 +36,10 @@ const SUBAGENT_TOOLS = new Set(["Agent", "Task"]);
 const KEY = /^[a-z][a-z0-9-]{0,31}:[\x21-\x7e]{1,200}$/;
 
 /** The call's key, `host:tool_use_id`, or null when the host gave no id. */
-export function callKey(event: Event, options: OutcomeOptions) {
+export function callKey(
+  event: Event,
+  options: Pick<OutcomeOptions, "host" | "keyHost">,
+) {
   const id = nonEmptyText(event.tool_use_id);
   const key = `${options.keyHost ?? options.host ?? "claude-code"}:${id}`;
   return id && KEY.test(key) ? key : null;

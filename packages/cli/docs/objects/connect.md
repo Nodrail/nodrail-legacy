@@ -145,7 +145,7 @@ The residual risk: an agent that can cut the machine's network gets past exactly
 - `nodrail connect <url> --workspace <slug> --environment <slug>`: write `connect`, sign in, lock and plan. `--watch` sets `enforce: watch`.
 - `nodrail connect --local [--watch]`: `decide: local`, no server; without `--watch`, `enforce: on`.
 - `nodrail import --watch`: a new `nodrail.yaml` already in audit mode.
-- `nodrail runs audit [--since 24h|7d|30d] [--json]`: what audit mode would have denied, by rule, with which calls, and what went ahead while the control plane couldn't answer.
+- `nodrail runs audit [--since 24h|7d|30d] [--json]`: what audit mode would have denied, by rule, with which calls, what went ahead while the control plane couldn't answer, and how long calls waited for a [run limit's](run-limits.md#is-the-wait-long-enough) slot.
 - `nodrail login --url <url>`: sign in for management commands; `--token-stdin` for CI.
 - `nodrail apply`: publish and enroll this machine. `nodrail status`: the last connected policy check, and the last call that went ahead without an answer.
 

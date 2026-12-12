@@ -23,8 +23,10 @@ import type { HostDenial } from "./host-denial.ts";
 import { dispatchStart } from "./host-dispatch.ts";
 import { currentKeys } from "./hook-keys.ts";
 import { legacyGroup } from "./lease-carry.ts";
-import type { LeaseClaim } from "./lease-store.ts";
+import type { FullLease, LeaseClaim } from "./lease-store.ts";
+import { callDurations } from "./lease-durations.ts";
 import { admitWaiting, fullAnswer } from "./limit-wait.ts";
+import { noting, recordWait } from "./record-wait.ts";
 import {
   admitAcross,
   countsOnMachine,
@@ -32,6 +34,7 @@ import {
   releaseAcross,
   renewAcross,
   peekAcross,
+  type LeaseStore,
 } from "./lease-stores.ts";
 import { ledgerDirectory, readWholeRun } from "./ledger.ts";
 import {
@@ -46,6 +49,7 @@ import { parseEvent } from "./local-hook.ts";
 import { keysOf, runLimitsOf, type PolicyDocument } from "./policies.ts";
 import { runKey, type Environment } from "./run-key.ts";
 import { latestStop } from "./run-stop.ts";
+import type { LimitWait } from "./run-waited.ts";
 import type { WatchedDenial } from "./run-watched.ts";
 
 export { dispatchValues, type RunLimitAnswer } from "./limit-values.ts";
@@ -184,6 +188,28 @@ function renew(event: Record<string, unknown>, place: Here) {
 }
 
 /**
+ * What each full limit says of the call. How long its recent calls took is
+ * read only here, once one is full.
+ */
+function fullAnswers(
+  fulls: readonly FullLease[],
+  claims: readonly Claim[],
+  {
+    at,
+    wait,
+    stores,
+  }: { at: Date; wait: LimitWait | null; stores: readonly LeaseStore[] },
+) {
+  if (!fulls.length) return [];
+  const waited = wait?.outcome === "denied" ? wait.wait : null;
+  const took = stores.flatMap(({ directory }) => callDurations(directory, at));
+  return fulls.map((full) => {
+    const claim = claims.find((each) => each.limit.id === full.limit.id)!;
+    return fullAnswer(full, claim.value, at, { ...claim.of, waited, took });
+  });
+}
+
+/**
  * The limits this machine counts, for one sign of life of a session: the
  * leases its run and, on a dispatch, the dispatch take, keep or give back,
  * and the limits it finds full. Locally any declared key counts, shared or
@@ -223,10 +249,13 @@ function countHere(
   if (answers.some((answer) => answer.refusal)) return combined(answers);
   const cwd = nonEmptyText(event.cwd) ?? process.cwd();
   let result: ReturnType<typeof admitAcross>;
-  let waited: number | null;
+  let wait: LimitWait | null;
   let at = place.now;
+  let stores: LeaseStore[];
+  let ledger: string;
   try {
-    const stores = leaseStores(cwd, place.env, countsOnMachine(limits));
+    ledger = ledgerDirectory(cwd, place.env);
+    stores = leaseStores(cwd, place.env, countsOnMachine(limits));
     const base = {
       session: named.session,
       run: named.run,
@@ -234,10 +263,10 @@ function countHere(
       counted: limits.filter((limit) => !perCall(limit)),
       attempt: place.attemptId,
       agent: nonEmptyText(event.agent_id) ?? undefined,
-      stopped: stoppedIn(ledgerDirectory(cwd, place.env)),
+      stopped: stoppedIn(ledger),
       keyLimits: keyLimitsOf(place.document),
     };
-    ({ result, waited, at } = admitWaiting(
+    ({ result, wait, at } = admitWaiting(
       {
         admit: (now, lockWait) =>
           admitAcross(stores, { ...base, now, lockWait }),
@@ -251,16 +280,17 @@ function countHere(
     const why = `its lease couldn't be kept (${(error as Error).message})`;
     return combined([...answers, ...claims.map(({ of }) => cannot(of, why))]);
   }
-  for (const full of result.full) {
-    const claim = claims.find((each) => each.limit.id === full.limit.id)!;
-    answers.push(fullAnswer(full, claim.value, at, { ...claim.of, waited }));
-  }
+  answers.push(...fullAnswers(result.full, claims, { at, wait, stores }));
   const dispatched =
     result.created && claims.some((claim) => claim.call !== undefined);
-  return combined([
-    ...answers,
-    ...(dispatched ? [{ dispatchClaims: [place.attemptId] }] : []),
-  ]);
+  const { run } = named;
+  return noting(
+    combined([
+      ...answers,
+      ...(dispatched ? [{ dispatchClaims: [place.attemptId] }] : []),
+    ]),
+    recordWait(event, wait, { ledger, run, host: place.host, at }),
+  );
 }
 
 /** Gives back the leases one admission took, once its call is denied after all. */

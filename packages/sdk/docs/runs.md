@@ -435,6 +435,26 @@ In a connected project whose policy marks run limits or shared budgets `unreacha
 
 `entries` are the run limits and budgets the call went past uncounted. It is empty when the call needed none, and only its run's stop and pause went unconfirmed within the 30-second grace. `nodrail runs audit` groups these entries, and `nodrail status` shows the last one. They are records and decide no call; older readers skip them.
 
+### Calls that waited for a slot
+
+A call held by a run limit's [`wait`](../../cli/docs/objects/run-limits.md#a-call-that-waits-for-a-slot) adds a `run.waited` entry, when it gets a slot and when it is denied one:
+
+```json
+{
+  "type": "run.waited",
+  "agent": "main",
+  "step": null,
+  "at": "2026-12-12T10:00:10.000Z",
+  "key": "claude-code:toolu_01",
+  "limits": ["heavy"],
+  "waited_ms": 10004,
+  "wait": 10,
+  "outcome": "denied"
+}
+```
+
+`limits` are the run limits that held it: those still full when it was denied, or every one it waited on. `waited_ms` is measured, `wait` is the seconds the limits let it wait, and `outcome` is `admitted` or `denied`. A call admitted here can still be denied by a rule. The entry never has the command, its arguments or a key's value, and it is never sent to a control plane. `nodrail runs audit` and `nodrail leases list` sum these entries up by limit. It decides no call and counts as no agent's work, so no gate or budget reads it, and it doesn't count toward a run's 20,000 events; a run keeps 1,000 of them at most, and past that the two commands note that later ones are missing. A reader accepts an `outcome` or a field a later nodrail added, and readers from before it skip it. An entry that can't be written changes no answer, and the hook says so.
+
 ### Testing gates
 
 A cases file can carry the history a case runs in, so gates and budgets are tested in CI like rules. `run` lists what happened, in order:
@@ -601,4 +621,4 @@ Two numbers are involved, and neither is the package version:
 
 - The run key, steps and receipts are what your integration reports. The engine does not authenticate them, just as it does not authenticate `agent` or `installation`.
 - A receipt is what the agent said. An agent told to say `pass` will. The gate guarantees the step happened and reported, in order, not that its judgement was right.
-- Up to 200 compiled gates, 50 budgets and 20,000 events in one decision. The local ledger refuses a run that reaches 20,000 events, which blocks its next action: start a new run with `NODRAIL_RUN`. In audit mode the action goes ahead instead, unrecorded, and the hook warns on stderr. `nodrail stop` and `nodrail resume` work on a run of any length.
+- Up to 200 compiled gates, 50 budgets and 20,000 events in one decision. The local ledger refuses a run that reaches 20,000 events (`run.waited` entries aside), which blocks its next action: start a new run with `NODRAIL_RUN`. In audit mode the action goes ahead instead, unrecorded, and the hook warns on stderr. `nodrail stop` and `nodrail resume` work on a run of any length.
