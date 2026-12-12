@@ -48,7 +48,7 @@ Each object, command and host hook is in one of three tiers:
 
 ## Authoring with an AI
 
-These pages are written so that a person or an agent can write a whole setup from them. An agent writing one should follow this order and check each step with the commands at the end; never guess a field: every field `nodrail.yaml`, a resources file and a rule file accept is in a Fields table here, and anything else is refused.
+Start with a pinned CLI version and a small working project. The [guided workflow](https://nodrail.com/docs/build-a-workflow) shows a complete example and how an operator verifies it. Use the field references below to edit the smallest relevant part of a project. Hand the operator the proposed diff, expected outcomes and the lock and plan commands before any apply or live run.
 
 ### File layout
 
@@ -75,10 +75,10 @@ skills/<name>/SKILL.md
 Put the schema on the first line of the file, for the YAML language server (VS Code's YAML extension, and editors and agents that use it):
 
 ```text
-# yaml-language-server: $schema=https://unpkg.com/@nodrail/cli/schemas/nodrail.schema.json
+# yaml-language-server: $schema=https://unpkg.com/@nodrail/cli@0.13.2/schemas/nodrail.schema.json
 ```
 
-Or point at the installed package, `./node_modules/@nodrail/cli/schemas/nodrail.schema.json`, to match the `nodrail` you run. A schema checks each file alone; `nodrail policy lock` and `nodrail plan` still check what spans files, such as a receipt that names a shape, or an agent a rule names.
+Replace the version in the URL with the CLI you use. Or point at the installed package, `./node_modules/@nodrail/cli/schemas/nodrail.schema.json`, to match the `nodrail` you run. A schema checks each file alone; `nodrail policy lock` and `nodrail plan` still check what spans files, such as a receipt that names a shape, or an agent a rule names.
 
 ### The order to declare things
 

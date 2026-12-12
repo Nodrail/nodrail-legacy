@@ -1,6 +1,14 @@
-# Nodrail: the open control plane for AI coding agents
+# Nodrail
 
-Nodrail is the open control plane for AI coding agents. A team declares objects in files it commits: its agents and team, skills, tool connections, its own data types, rules, gates, budgets and jobs, with no built-in meanings. `nodrail plan` shows what that changes on Claude Code, Codex and GitHub Copilot (preview), `nodrail apply` sets it up the same way on every machine, locked in `nodrail.lock.yaml`, and a hook enforces it on every tool call, before it runs. Every run is recorded on the machine, and shared through your own Nodrail server or Nodrail Cloud.
+**Define your coding-agent setup in Git.** Import your existing agents, skills and tool connections, review the plan, and apply the same locked configuration on supported hosts. Declare the evidence your team needs and use it to hold covered actions until it matches. Run locally or connect the open-source control plane to share run history.
+
+| I want to… | Start here |
+| --- | --- |
+| Set up a coding-agent host | [Install the CLI and try the example](https://nodrail.com/docs/get-started) or [import an existing setup](packages/cli/docs/import.md) |
+| Build a governed workflow | [Build a workflow](https://nodrail.com/docs/build-a-workflow) and [check host coverage](https://nodrail.com/docs/compatibility) |
+| Integrate my own tools or harness | [TypeScript SDK](packages/sdk/README.md) |
+| Connect a standalone Claude Code or Codex host | [Plugin marketplace](https://github.com/Nodrail/agent-plugins) |
+| Share run history and operate the server | [Connect a project](https://nodrail.com/docs/get-started#connect) or [self-host](https://nodrail.com/docs/self-hosting) |
 
 This is the source repository for all of it: the `nodrail` CLI, the `@nodrail/sdk` engine and hook, the server and console, and the Claude Code and Codex plugins. Development, issues, pull requests, CI and releases live here.
 
@@ -34,7 +42,7 @@ You name the data and the rules; Nodrail is the engine that enforces them and th
 - **Gates, limits and budgets on that data.** A gate opens only on a valid, current receipt or check result that matches your `where`. A run limit counts sessions per value of any key, or subagent dispatches per brief field (Claude Code only; on Codex such a limit can only warn). Budgets count calls or sum a field of their input or result, per step or run. Loop guards deny the same call made again and again and can stop the run, and a person stops or resumes any run in the console or with `nodrail stop` and `nodrail resume`.
 - **One setup for every host.** Agents, skills, MCP connections and the hook that enforces the rules go to Claude Code, Codex and Copilot (preview) from the same file, and `nodrail import` brings an existing setup in.
 - **Every run, read your way.** Each run shows its steps, receipts, decisions and measured cost: for Claude Code, `nodrail apply` asks once before it turns on the agent's own usage telemetry, and prompts, responses and tool content stay off. Saved queries group steps by any field or key, the same on the machine, in the console and over MCP (`nodrail mcp`); a scorecard is one of them.
-- **Work that starts on its own (preview).** Jobs say what starts an agent (a GitHub event, a schedule, a person), with what brief, where it runs (this machine, a GitHub Actions workflow `nodrail apply` writes, or your own launcher) and for how long. Nodrail schedules no compute and waits for nobody: the hook holds each job's agent to your rules, each attempt's outcome reaches your control plane, and signed webhooks tell your systems. A learnings job, for one, proposes a change to a Skill from your runs as a pull request people review.
+- **Work that starts on its own (preview).** Jobs say what starts an agent (a GitHub event, a schedule, a person), with what brief, where it runs (this machine, a GitHub Actions workflow `nodrail apply` writes, or your own launcher) and for how long. Nodrail schedules no compute and waits for nobody: local and GitHub Actions jobs require an active project hook, and an external launcher owns remote setup and lifecycle. A connected project can report attempt outcomes to the control plane. A learnings job, for one, proposes a change to a Skill from your runs as a pull request people review.
 - **Parallel agents and real spend.** Path locks let one run at a time change matching files, and the console's Live view shows overlaps and a merge order; only sha256 digests of paths leave the machine. Telemetry budgets limit measured spend or tokens. A GitHub Actions job reports which merged pull requests survive, as counts only, for cost per surviving PR.
 
 [Recipes](packages/cli/docs/recipes.md) show common team needs as configuration: grouping runs by a ticket, one session per ticket, a scorecard, opt-in sharing of reasons, gates backed by evidence or by your own receipt fields, and [learnings](packages/cli/docs/learnings.md), a job that improves a Skill from your runs.
