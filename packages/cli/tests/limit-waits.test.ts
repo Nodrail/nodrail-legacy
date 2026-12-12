@@ -18,7 +18,7 @@ const ago = (minutes: number) =>
   new Date(Date.now() - minutes * 60_000).toISOString();
 
 const waited = (
-  outcome: "admitted" | "denied",
+  outcome: "admitted" | "denied" | "unanswered",
   seconds: number,
   wait = 10,
   at = ago(5),
