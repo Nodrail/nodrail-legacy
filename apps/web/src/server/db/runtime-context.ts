@@ -137,7 +137,8 @@ async function countCall(
  *
  * `admitted` runs once the credential is checked and before the call's own
  * transaction opens: work that waits on the caller, such as reading a
- * request body, holds no connection and no lock while it waits.
+ * request body or a turn, holds no connection and no lock while it waits.
+ * What it returns runs once that transaction is over.
  */
 export async function withRuntime<T>(
   token: string,
@@ -151,7 +152,7 @@ export async function withRuntime<T>(
     mode?: "disconnect" | "normal";
     /** It only says what ended, and starts nothing. */
     ends?: boolean;
-    admitted?: () => Promise<void>;
+    admitted?: () => Promise<(() => void) | void>;
   } = {},
 ): Promise<T> {
   const [, prefix, secret] = credentialPattern.exec(token) ?? [];
@@ -176,8 +177,20 @@ export async function withRuntime<T>(
         ends ? RUNTIME_ENDS_PER_MINUTE : RUNTIME_CALLS_PER_MINUTE,
       );
   });
-  await admitted?.();
+  const over = await admitted?.();
+  try {
+    return await decided(auth, workspaceId, run);
+  } finally {
+    over?.();
+  }
+}
 
+/** The call's own transaction: its credential again, what it holds, its answer. */
+async function decided<T>(
+  auth: RuntimeAuth,
+  workspaceId: string,
+  run: (context: RuntimeContext) => Promise<T>,
+): Promise<T> {
   const result = await transaction({ workspaceId }, async (manager) => {
     const found = await authenticated(manager, auth);
 
@@ -188,7 +201,7 @@ export async function withRuntime<T>(
     );
     await manager.query(
       `SELECT 1 FROM nodrail.agents
-       WHERE workspace_id = $1 AND id = $2 FOR ${confirmDisconnect ? "UPDATE" : "SHARE"}`,
+       WHERE workspace_id = $1 AND id = $2 FOR ${auth.confirmDisconnect ? "UPDATE" : "SHARE"}`,
       [workspaceId, found.agent_id],
     );
     // Revoking takes the agent lock first, so this answer cannot go stale.

@@ -332,6 +332,40 @@ describe("a run limit that counts calls", () => {
     expect(await held(w)).toBe(0);
   });
 
+  test("calls behind a stuck limit hold up no other request, and each is answered in time", async () => {
+    const { w, token, second } = await published(limit("heavy", "", 99));
+    const other = admin.createQueryRunner();
+    await other.startTransaction();
+    await other.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `run-limit:${w.id}:${w.environmentId}:heavy::${sha(`${w.id}\n`)}`,
+    ]);
+    const timed = async (asked: Promise<Answer>) => {
+      const began = performance.now();
+      const { status } = await asked;
+      return { status, ms: performance.now() - began };
+    };
+    try {
+      // More than the process has database connections.
+      const calls = Array.from({ length: 24 }, (_, i) =>
+        timed(starts(token, at(`feat/${i}`), `claude-code:c${i}`)),
+      );
+      await new Promise((done) => setTimeout(done, 400));
+      const unmatched = await timed(
+        starts(second, at("feat/ls"), "claude-code:ls", { calls: "" }),
+      );
+      expect(unmatched.status).toBe(200);
+      expect(unmatched.ms).toBeLessThan(600);
+      for (const { status, ms } of await Promise.all(calls)) {
+        expect(status).toBe(409);
+        // A hook gives its check 3 s.
+        expect(ms).toBeLessThan(2_900);
+      }
+    } finally {
+      await other.rollbackTransaction();
+      await other.release();
+    }
+  });
+
   test("waits out other calls that hold the limit for a moment", async () => {
     const { w, token } = await published(limit("heavy", "", 5));
     const other = admin.createQueryRunner();

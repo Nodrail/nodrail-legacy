@@ -17,7 +17,7 @@ import {
   subagentRef,
 } from "@/contracts/v1/coordination";
 import { AppError, parseInput, type RuntimeContext } from "@/server/db/context";
-import { coordinateRun } from "@/server/modules/coordination";
+import { coordinateRun, takeTurn } from "@/server/modules/coordination";
 import { admissionId } from "@/server/modules/runtime/admission";
 import { runtimeCaller } from "@/server/modules/runtime/caller";
 import { readRuntimeBinding } from "@/server/modules/runtime/identity";
@@ -38,8 +38,13 @@ const onlyEnds = ({ nextUrl: { searchParams } }: NextRequest) =>
   !searchParams.has("calls") &&
   searchParams.get("event") !== "PreToolUse";
 
+/** A call that run limits count takes its turn: its wait holds a connection. */
+const countedTurn = async ({ nextUrl }: NextRequest) =>
+  nextUrl.searchParams.get("calls") ? takeTurn() : undefined;
+
 export const GET = runtimeRoute("policy:read", answerAccess, {
   ends: onlyEnds,
+  turn: countedTurn,
 });
 
 async function answerAccess(

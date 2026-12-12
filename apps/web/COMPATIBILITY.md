@@ -253,7 +253,10 @@ a project or an environment, and takes a policy with a limit
 - A call's place is counted and taken in one statement, the last before the
   commit, under the limit's lock. A call that waits more than 1.2 s for it
   gets 409 `LIMIT_BUSY`. While it waits it keeps one of its process's
-  database connections. Session and dispatch limits still answer 503,
+  database connections, so a process decides at most 6 such calls at once,
+  for all its workspaces. Others wait up to 1.2 s for their turn without a
+  connection, then get the same 409. Stops, heartbeats and the console keep
+  the other connections. Session and dispatch limits still answer 503,
   which a hook takes for an outage and, with `unreachable: allow`, goes past. An older hook blocks the call on any 409,
   with a message about access status instead of this one's.
 - `run_limit.holder.url` is the holding run's page in the console, when

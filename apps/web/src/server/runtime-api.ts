@@ -21,10 +21,13 @@ export function runtimeRoute<Params = object>(
   {
     mode,
     ends,
+    turn,
   }: {
     mode?: "disconnect";
     /** Whether a request only says what ended, and starts nothing. */
     ends?: (request: NextRequest) => boolean;
+    /** What the call waits for before it takes a connection. */
+    turn?: (request: NextRequest) => Promise<(() => void) | void>;
   } = {},
 ) {
   return (
@@ -39,7 +42,11 @@ export function runtimeRoute<Params = object>(
         token,
         scope,
         (context) => handler(context, { body, request, params }),
-        { mode, ends: ends?.(request) },
+        {
+          mode,
+          ends: ends?.(request),
+          admitted: async () => turn?.(request),
+        },
       );
     });
 }
