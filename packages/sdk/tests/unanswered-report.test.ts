@@ -3,6 +3,7 @@
 // call came from; kept in the queue until the control plane has them; and
 // sent to none that doesn't take them.
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { copilotEvents } from "../src/copilot-hook";
 import {
   decisionDestination,
@@ -225,8 +226,15 @@ describe("what is told of a call", () => {
   });
 });
 
+/** Sets the clock on by `seconds`. */
+function later(seconds: number) {
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + seconds * 1000);
+}
+
 const remove: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const folder of remove.splice(0))
     rmSync(folder, { recursive: true, force: true });
 });
@@ -277,10 +285,18 @@ function queue() {
   })!;
   return {
     folder,
-    tell: (count: number, from = 0) => {
+    tell: (count: number, from = 0, run = "feat/a") => {
       for (let index = 0; index < count; index += 1)
-        sink.step("feat/a", went({ key: `claude-code:t${from + index}` }));
+        sink.step(
+          run,
+          went({
+            key: `claude-code:t${from + index}`,
+            at: new Date().toISOString(),
+          }),
+        );
     },
+    write: (...lines: string[]) =>
+      appendFileSync(join(folder, "spool.jsonl"), `${lines.join("\n")}\n`),
     step: () =>
       sink.step("feat/a", {
         type: "step.started",
@@ -353,6 +369,7 @@ describe("sending them", () => {
     await send(plane);
     expect(batches(folder)).toHaveLength(1);
     plane.answer = undefined;
+    later(31);
     await send(plane);
     expect(plane.kept.size).toBe(3);
     expect(readStatus(folder)).toMatchObject({ sent: 3 });
@@ -369,8 +386,100 @@ describe("sending them", () => {
     await send(plane);
     expect(plane.paths).not.toContain("/runs/unanswered");
     expect(plane.paths).toContain("/steps");
-    expect(readStatus(folder)).toMatchObject({ sent: 1, rejected: 0 });
+    expect(readStatus(folder)).toMatchObject({
+      sent: 1,
+      rejected: 0,
+      unsupported: 2,
+    });
     expect(batches(folder)).toEqual([]);
+  });
+
+  test("a line that can't be read is dropped and counted, and the rest go", async () => {
+    const { tell, step, write, send, folder } = queue();
+    tell(1);
+    write("{not json", "null", '"text"', '{"type":"step"}', '{"type":"new"}');
+    write('{"type":"outcome","key":"c:1","settlements":5}');
+    tell(1, 1);
+    step();
+    const plane = controlPlane(TAKES);
+    await send(plane);
+    expect(plane.kept.size).toBe(2);
+    expect(plane.paths).toContain("/steps");
+    expect(readStatus(folder)).toMatchObject({
+      sent: 3,
+      rejected: 6,
+      lastRejection: "UNREADABLE",
+    });
+    expect(readStatus(folder)?.error).toBeUndefined();
+    expect(batches(folder)).toEqual([]);
+  });
+
+  test.each([
+    ["a time with an offset", { at: "2026-12-12T10:00:00+20:00" }],
+    ["a time that isn't one", { at: "2026-02-31T10:00:00.000Z" }],
+    ["a command for a tool", { tool: "git push" }],
+    ["an operation that isn't a name", { operation: "a\nb" }],
+    ["entries that aren't ids", { entries: ["src/secret.ts"] }],
+    ["no entries", { entries: undefined }],
+    ["a digest that isn't one", { digest: "toolu_1" }],
+  ])(
+    "one with %s, which the server never takes, is dropped alone",
+    async (_label, wrong) => {
+      const { tell, write, send, folder } = queue();
+      tell(2);
+      const { run_ref, call } = unansweredItem("feat/a", went({ key: "c:x" }));
+      write(
+        JSON.stringify({
+          type: "unanswered",
+          item: { run_ref, call: { ...call, ...wrong } },
+        }),
+      );
+      const plane = controlPlane(TAKES);
+      await send(plane);
+      expect(plane.kept.size).toBe(2);
+      expect(readStatus(folder)).toMatchObject({
+        sent: 2,
+        rejected: 1,
+        lastRejection: "INVALID_INPUT",
+      });
+      expect(batches(folder)).toEqual([]);
+    },
+  );
+
+  test("ones the server keeps failing on hold up nothing behind them, rest between tries, and are dropped after a day", async () => {
+    const { tell, step, send, folder } = queue();
+    const failing = unansweredItem("feat/a", went()).run_ref;
+    const plane = controlPlane(TAKES, ({ run_ref }) =>
+      run_ref === failing ? new Response("broken", { status: 503 }) : null,
+    );
+    tell(2);
+    tell(1, 2, "feat/b");
+    await send(plane);
+    // The other run's went; the failing ones wait on their own.
+    expect(plane.kept.size).toBe(1);
+    expect(readStatus(folder)).toMatchObject({ sent: 1, rejected: 0 });
+    expect(readStatus(folder)?.retryAfter).toBeUndefined();
+
+    const tries = () =>
+      plane.paths.filter((path) => path === "/runs/unanswered").length;
+    const before = tries();
+    step();
+    await send(plane);
+    expect(plane.paths.at(-1)).toBe("/steps");
+    expect(tries()).toBe(before);
+    later(31);
+    await send(plane);
+    expect(tries()).toBe(before + 1);
+    expect(batches(folder)).toHaveLength(1);
+
+    later(25 * 3_600);
+    await send(plane);
+    expect(batches(folder)).toEqual([]);
+    expect(readStatus(folder)).toMatchObject({
+      sent: 2,
+      rejected: 2,
+      lastRejection: "HTTP_503",
+    });
   });
 
   test("one upgraded during the outage is asked again, and gets them", async () => {

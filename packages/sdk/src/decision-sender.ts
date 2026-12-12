@@ -24,13 +24,8 @@ import {
   type Features,
 } from "./capabilities.ts";
 import { decisionDestination } from "./decision-destination.ts";
-import {
-  batches,
-  countsOf,
-  readStatus,
-  writeStatus,
-  type Counts,
-} from "./telemetry.ts";
+import { putAside, readBatch, readyBatches } from "./decision-queue.ts";
+import { countsOf, readStatus, writeStatus, type Counts } from "./telemetry.ts";
 import { sendUnanswered } from "./unanswered-report.ts";
 
 /** What one request carries at most: the control plane's limits, with room. */
@@ -85,11 +80,15 @@ async function askedAgain(server: Server) {
   return [...server.features].sort().join() !== before;
 }
 
-/** A request to the runtime API: a POST of `body`, or a GET without one. */
+/**
+ * A request to the runtime API: a POST of `body`, or a GET without one.
+ * A 5xx is a Retry, unless `retried` leaves it to the caller.
+ */
 async function post(
   sender: Pick<Sender, "base" | "credential" | "send">,
   path: string,
   body?: unknown,
+  retried = (status: number) => status >= 500,
 ) {
   let response: Response;
   try {
@@ -108,7 +107,7 @@ async function post(
   }
   const json: unknown = await response.json().catch(() => null);
   if (
-    response.status >= 500 ||
+    retried(response.status) ||
     response.status === 429 ||
     response.status === 408
   )
@@ -235,7 +234,10 @@ async function sendRunEvent(
   let answer = await send();
   if (answer && !answer.ok && (await renewed(sender.server, answer.code)))
     answer = await send();
-  if (!answer) return;
+  if (!answer) {
+    sender.counts.unsupported = (sender.counts.unsupported ?? 0) + 1;
+    return;
+  }
   if (answer.ok) sender.counts.sent += 1;
   else {
     sender.counts.rejected += 1;
@@ -337,29 +339,28 @@ function writeIds(folder: string, ids: Record<string, string>) {
 /**
  * One batch file: its decisions first, then the outcomes they answer.
  * Counted only once the whole file is through, so a retry counts nothing
- * twice; the rows it got stay known meanwhile.
+ * twice; the rows it got stay known meanwhile. A line no one can read is
+ * counted as refused. Answers with what of it to try again later.
  */
 async function sendBatch(sender: Sender, path: string) {
-  const entries = readFileSync(path, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Queued);
+  const { entries, unreadable } = readBatch(path);
   const tally: Sender = {
     ...sender,
-    counts: { sent: 0, rejected: 0, unknown: 0 },
+    counts: { sent: 0, rejected: unreadable, unknown: 0 },
   };
+  if (unreadable) tally.counts.lastRejection = "UNREADABLE";
   const digest = await sendHistory(tally, entries);
   await sendOutcomes(
     tally,
     entries.filter((entry): entry is QueuedOutcome => entry.type === "outcome"),
   );
-  await sendUnanswered(
+  const again = await sendUnanswered(
     entries.flatMap((entry) =>
       entry.type === "unanswered" ? [entry.item] : [],
     ),
     {
       takes: () => takesUnanswered(tally.server),
-      send: (body) => post(tally, "/runs/unanswered", body),
+      send: (body) => post(tally, "/runs/unanswered", body, () => false),
       counts: tally.counts,
       limits: { items: MAX_ITEMS, bytes: MAX_BODY },
     },
@@ -377,8 +378,11 @@ async function sendBatch(sender: Sender, path: string) {
   counts.sent += tally.counts.sent;
   counts.rejected += tally.counts.rejected;
   counts.unknown += tally.counts.unknown;
+  if (tally.counts.unsupported)
+    counts.unsupported = (counts.unsupported ?? 0) + tally.counts.unsupported;
   if (tally.counts.lastRejection)
     counts.lastRejection = tally.counts.lastRejection;
+  return again;
 }
 
 /** How the queue is sent: the fetch, and the home its credential is read from. */
@@ -447,14 +451,20 @@ export async function sendDecisionQueue(
         },
       },
     };
-    let waiting = batches(folder);
+    let waiting = readyBatches(folder);
     while (waiting.length > 0 && Date.now() < until) {
       for (const name of waiting) {
-        await sendBatch(sender, join(folder, name));
-        rmSync(join(folder, name), { force: true });
+        const path = join(folder, name);
+        const again = await sendBatch(sender, path);
+        if (again.length)
+          putAside(
+            path,
+            again.map((item) => ({ type: "unanswered", item })),
+          );
+        else rmSync(path, { force: true });
         writeIds(folder, ids);
       }
-      waiting = batches(folder);
+      waiting = readyBatches(folder);
     }
   } catch (failure) {
     error = (failure as Error).message;

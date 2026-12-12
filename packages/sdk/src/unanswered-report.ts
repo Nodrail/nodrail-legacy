@@ -51,6 +51,42 @@ export function unansweredItem(
   };
 }
 
+const ID = /^[a-z0-9][a-z0-9_.-]{0,127}$/;
+
+/** A time as a hook writes it, in UTC. */
+const isTime = (at: unknown) => {
+  const time = new Date(typeof at === "string" ? at : NaN);
+  return time.getTime() >= 0 && time.toISOString() === at;
+};
+
+/**
+ * Whether the control plane takes the item, by its own rules (its
+ * `unansweredInput`): one it would refuse is never sent, as it would take
+ * the others of its request with it.
+ */
+export function sendable(item: unknown): item is UnansweredItem {
+  const { run_ref, call } = item as Record<string, unknown>;
+  const { digest, tool, operation, entries, at } = (call ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const named = (
+    [
+      [run_ref, /^[0-9a-f]{32}$/],
+      [digest, /^[0-9a-f]{64}$/],
+      [tool, /^[a-z0-9_-]{1,64}$/],
+      [operation, /^[a-z0-9_.-]{1,128}$/],
+    ] as const
+  ).every(([value, form]) => typeof value === "string" && form.test(value));
+  return (
+    named &&
+    isTime(at) &&
+    Array.isArray(entries) &&
+    entries.length <= 200 &&
+    entries.every((id) => typeof id === "string" && ID.test(id))
+  );
+}
+
 /** One request's body: calls of one run. */
 export type UnansweredRequest = {
   run_ref: string;
@@ -82,31 +118,56 @@ export function unansweredRequests(
   return out;
 }
 
+/** How long a call the control plane keeps failing on is tried: a day. */
+const TRIED_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Sends the items, counting what became of each. A control plane that
- * doesn't take them is sent none, and the run's ledger keeps them all the
- * same. A failure worth trying again is thrown by `send`, and the queue
- * then keeps them; each other answer is final, and holds up nothing after.
+ * Sends the items, counting what became of each, and answers with those to
+ * try again later: the control plane failed on their request, though it
+ * answers. They hold up nothing else, and after a day they are dropped. A
+ * control plane that doesn't take such calls is sent none, and the run's
+ * ledger keeps them all the same. One that can't be reached at all is
+ * thrown by `send`: the queue then keeps everything. Each other answer is
+ * final.
  */
 export async function sendUnanswered(
-  items: readonly UnansweredItem[],
+  items: readonly unknown[],
   to: {
     takes: () => Promise<boolean>;
     send: (
       body: UnansweredRequest,
-    ) => Promise<{ ok: boolean; code: string; json: unknown }>;
+    ) => Promise<{ ok: boolean; status: number; code: string; json: unknown }>;
     counts: Counts;
     limits: { items: number; bytes: number };
   },
-) {
-  if (!items.length || !(await to.takes())) return;
+): Promise<UnansweredItem[]> {
   const { counts } = to;
-  for (const body of unansweredRequests(items, to.limits)) {
+  const refuse = (count: number, code: string) => {
+    if (!count) return;
+    counts.rejected += count;
+    counts.lastRejection = code;
+  };
+  const good = items.filter(sendable);
+  refuse(items.length - good.length, "INVALID_INPUT");
+  if (!good.length) return [];
+  if (!(await to.takes())) {
+    counts.unsupported = (counts.unsupported ?? 0) + good.length;
+    return [];
+  }
+  const again: UnansweredItem[] = [];
+  for (const body of unansweredRequests(good, to.limits)) {
     const told = body.calls.length;
     const answer = await to.send(body);
+    if (answer.status >= 500) {
+      const recent = body.calls.filter(
+        ({ at }) => Date.now() - Date.parse(at) < TRIED_MS,
+      );
+      again.push(...recent.map((call) => ({ run_ref: body.run_ref, call })));
+      refuse(told - recent.length, answer.code);
+      continue;
+    }
     if (!answer.ok) {
-      counts.rejected += told;
-      counts.lastRejection = answer.code;
+      refuse(told, answer.code);
       continue;
     }
     const said = answer.json as { recorded?: unknown } | null;
@@ -117,8 +178,7 @@ export async function sendUnanswered(
     // Fewer than sent: the machine's room for the day is full.
     const kept = Math.min(said.recorded, told);
     counts.sent += kept;
-    if (kept === told) continue;
-    counts.rejected += told - kept;
-    counts.lastRejection = "LIMIT_REACHED";
+    refuse(told - kept, "LIMIT_REACHED");
   }
+  return again;
 }

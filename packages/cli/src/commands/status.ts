@@ -68,6 +68,27 @@ function policyText(policy: ReturnType<typeof projectPolicyStatus>) {
   return lines.join("\n");
 }
 
+/**
+ * The reports the control plane has none of, and why; null when it has them
+ * all, or will. They are records: what they tell of was decided all the same.
+ */
+export function reportsText(
+  reports: ReturnType<typeof projectPolicyStatus>["reports"],
+) {
+  if (!reports) return null;
+  const why = reports.lastRefusal ? ` (last: ${reports.lastRefusal})` : "";
+  const lost = (
+    [
+      [reports.refused, `refused${why}`],
+      [reports.dropped, "dropped, as the queue was full"],
+      [reports.unsupported, "not sent, as this control plane is older"],
+      [reports.stranded, "left under a credential since replaced"],
+    ] as const
+  ).flatMap(([count, what]) => (count ? [`${count} ${what}`] : []));
+  if (!lost.length) return null;
+  return `Reports the control plane doesn't have: ${lost.join("; ")}. The calls were decided all the same; nodrail runs and nodrail runs audit read this machine's own record.`;
+}
+
 function hostText(status: HostStatus, connected: boolean) {
   const lines = [
     `${HOST_NAMES[status.host]}${status.entry ? `: starts as ${status.entry}` : ""}`,
@@ -176,6 +197,7 @@ export async function status(command: Command) {
           (unanswered
             ? `\nUnanswered: the hook last let a call go ahead without the control plane at ${unanswered} (unreachable: allow); nodrail runs audit lists them.`
             : ""),
+        ...[reportsText(policy.reports)].filter((text) => text !== null),
         ...statuses.map((status) => hostText(status, policy.remote !== null)),
         lastLine(last),
       ].join("\n\n"),

@@ -134,7 +134,7 @@ export function decisionSpan(input: {
   };
 }
 
-const SPOOL = "spool.jsonl";
+export const SPOOL = "spool.jsonl";
 const DROPPED = "dropped";
 const LOCK = "sending";
 const STATUS = "status.json";
@@ -168,6 +168,8 @@ export type TelemetryStatus = {
   rejected?: number;
   /** Spans sent whose answer couldn't be read: kept or not, unknown. */
   unknown?: number;
+  /** Reports never sent, as an older control plane doesn't take them. */
+  unsupported?: number;
   /** The receiver's last word on what it refused, if any. */
   lastRejection?: string;
   error?: string;
@@ -355,12 +357,14 @@ const resourceOf = (config: TelemetryConfig): Record<string, string> => ({
 
 export type Counts = Required<
   Pick<TelemetryStatus, "sent" | "rejected" | "unknown">
-> & { lastRejection?: string };
+> &
+  Pick<TelemetryStatus, "unsupported" | "lastRejection">;
 
 export const countsOf = (status: TelemetryStatus | null): Counts => ({
   sent: status?.sent ?? 0,
   rejected: status?.rejected ?? 0,
   unknown: status?.unknown ?? 0,
+  ...(status?.unsupported ? { unsupported: status.unsupported } : {}),
   ...(status?.lastRejection ? { lastRejection: status.lastRejection } : {}),
 });
 

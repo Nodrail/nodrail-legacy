@@ -1,9 +1,17 @@
 // `nodrail status`: each host as apply set it up, next to what is there
 // now: drift since apply, the revision it came from, whether the hook runs,
 // and what the host loads that nodrail doesn't manage. It reads only.
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { spoolFolder } from "@nodrail/sdk/command-line";
+import { CONNECT_FILE } from "../src/setup/connect.ts";
 import { appliedCodexHook } from "../src/setup/inventory.ts";
 import {
   codexTools,
@@ -40,6 +48,55 @@ describe("nodrail status", () => {
     };
     expect(json.inStep).toBe(true);
     expect(json.hosts.map((host) => host.host)).toEqual(["claude-code"]);
+  });
+
+  test("says which reports the control plane doesn't have, and why, over every credential", async () => {
+    const p = await locked();
+    await p.run("apply", "--yes");
+    const status = async () => (await p.run("status")).out;
+    const LOST = "Reports the control plane doesn't have:";
+    p.write(CONNECT_FILE, JSON.stringify({ decide: "cloud" }));
+    expect(await status()).not.toContain(LOST);
+
+    const queues = spoolFolder(p.home, join(p.cwd, CONNECT_FILE), "decisions");
+    const queue = (name: string, files: Record<string, string>) => {
+      mkdirSync(join(queues, name), { recursive: true });
+      for (const [file, text] of Object.entries(files))
+        writeFileSync(join(queues, name, file), text);
+    };
+    // Sent whole, with one more to go: nothing is lost.
+    queue("now", {
+      "status.json": JSON.stringify({ sent: 9, rejected: 0, unknown: 0 }),
+      "spool.jsonl": "{}\n",
+    });
+    expect(await status()).not.toContain(LOST);
+
+    queue("before", {
+      "status.json": JSON.stringify({
+        sent: 1,
+        rejected: 3,
+        unsupported: 4,
+        lastRejection: "LIMIT_REACHED",
+      }),
+      dropped: "xx",
+      "batch-1-1.jsonl": "{}\n{}\n{}\n{}\n{}\n",
+    });
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(queues, "before"), old, old);
+    expect(await status()).toContain(
+      `${LOST} 3 refused (last: LIMIT_REACHED); 2 dropped, as the queue was full; 4 not sent, as this control plane is older; 5 left under a credential since replaced.`,
+    );
+    const { policy } = JSON.parse((await p.run("status", "--json")).out) as {
+      policy: { reports: unknown };
+    };
+    expect(policy.reports).toEqual({
+      refused: 3,
+      lastRefusal: "LIMIT_REACHED",
+      dropped: 2,
+      unsupported: 4,
+      waiting: 1,
+      stranded: 5,
+    });
   });
 
   test("drift since apply: edited, missing, and nodrail's settings changed", async () => {

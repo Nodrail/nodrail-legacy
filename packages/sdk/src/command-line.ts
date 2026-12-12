@@ -446,6 +446,7 @@ export { evidencePins } from "./evidence-pins.ts";
 export { forServer, type Features } from "./capabilities.ts";
 export { recordAppliedHook, removeAppliedHook } from "./applied-hook.ts";
 export { POLICY_CHECK_FILE } from "./hook-policy-status.ts";
+export { reportsStanding, type ReportsStanding } from "./decision-queue.ts";
 
 export { acquireLocalLock, LocalLockBusy, processAlive } from "./local-lock.ts";
 export {
