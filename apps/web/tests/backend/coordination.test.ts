@@ -1558,7 +1558,9 @@ describe("an enrolled project next to installations for the whole environment", 
   test("a limit across the environment never names another project's run", async () => {
     const { tokens, check } = await enrolled(POLICY(1));
     const p1 = { run: "feat/p1", session: session() };
-    const e1 = { run: "feat/e1", session: session() };
+    // Named by its page in the console, where its name isn't sent.
+    const e1 = { run: "session:e1", session: session() };
+    await dispatch(tokens.environment, "dev", { key: e1.run });
     expect((await check(tokens.environment, e1)).json.run_limit).toBeNull();
     const refused = await check(tokens.project, p1);
     expect(refused.json.run_limit).toMatchObject({
@@ -1568,6 +1570,7 @@ describe("an enrolled project next to installations for the whole environment", 
       holder: { run: null },
     });
     expect(JSON.stringify(refused.json)).not.toContain(ref(e1.run));
+    expect(refused.json.run_limit).not.toHaveProperty("holder.url");
     // Its lease is renewed as it works: no latest end is claimed.
     expect(refused.json.run_limit).not.toHaveProperty("retry_after");
   });

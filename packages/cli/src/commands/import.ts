@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import {
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { SETUP_PLACES } from "@nodrail/sdk/yaml";
+import { visible } from "../api.ts";
 import type { Command } from "../context.ts";
 import { CliError, confirm, UsageError } from "../io.ts";
 import {
@@ -19,8 +21,10 @@ import {
   readAdopted,
 } from "../setup/adopted.ts";
 import { HOST_NAMES, type Runtime } from "../setup/state.ts";
+import { folderHost } from "../project/host.ts";
 import { readBytes } from "../setup/steps.ts";
 import { discover } from "../import/discover.ts";
+import { PROJECT } from "../import/places.ts";
 import { linkText } from "../import/sources.ts";
 import { importPlan, type ImportPlan } from "../import/plan.ts";
 
@@ -62,15 +66,36 @@ export function checkImportArgs(values: Command["values"]) {
     );
 }
 
+/**
+ * A line as the terminal shows it: a name read from someone's files can't
+ * start a line of its own, move the cursor or turn the text around.
+ */
+const plain = (line: string) =>
+  visible(line).replace(
+    /[\p{Cf}\p{Zl}\p{Zp}]/gu,
+    (each) => `\\u{${each.codePointAt(0)!.toString(16)}}`,
+  );
+
 const list = (title: string, lines: string[], mark: string) =>
-  lines.length ? ["", title, ...lines.map((line) => `  ${mark} ${line}`)] : [];
+  lines.length
+    ? ["", title, ...lines.map((line) => `  ${mark} ${plain(line)}`)]
+    : [];
+
+/** The first files of a skill, how many more there are, and how to see them. */
+const shortList = (files: string[], most = 10) =>
+  files.length > most
+    ? `${files.slice(0, most).join(", ")} and ${files.length - most} more (nodrail import … --dry-run --json lists every file)`
+    : files.join(", ");
 
 function importText(plan: ImportPlan, root: string) {
   const width = Math.max(
     0,
-    ...[...plan.agents, ...plan.skills, ...plan.connections].map(
-      (each) => each.name.length,
-    ),
+    ...[
+      ...plan.agents,
+      ...plan.skills,
+      ...plan.projectSkills,
+      ...plan.connections,
+    ].map((each) => each.name.length),
   );
   const row = (name: string, from: string) =>
     `${name.padEnd(width)}  from ${from}`;
@@ -89,6 +114,15 @@ function importText(plan: ImportPlan, root: string) {
       plan.skills.map((each) => row(each.name, each.from)),
       "+",
     ),
+    ...(plan.projectSkills.length > 0
+      ? list(
+          `Project skills (${plan.projectSkills.length})`,
+          plan.projectSkills.map(({ name, from, to, files }) =>
+            row(name, `${from}, to ${to}: ${shortList(files)}`),
+          ),
+          "+",
+        )
+      : []),
     ...list(
       `Connections (${plan.connections.length})`,
       plan.connections.map((each) => row(each.name, each.from)),
@@ -109,6 +143,15 @@ function importText(plan: ImportPlan, root: string) {
     ...list("Notes", plan.notes, "·"),
     ...list("Stops the import", plan.problems, "✗"),
   ].join("\n");
+}
+
+/** The folders in a folder, none when it isn't there. */
+function foldersIn(folder: string) {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
 }
 
 /** Files import would write over that hold something else. */
@@ -151,6 +194,8 @@ export async function importSetup(command: Command) {
       prefer: values.prefer ? PREFER[values.prefer]! : null,
       copy: values.copy === true,
       watch: values.watch === true,
+      allowSkills: values["allow-skill"] ?? [],
+      skillFolders: foldersIn(join(root, PROJECT["claude-code"].skills)),
     },
   );
   const blocked = blockers(root, plan, values);
@@ -189,6 +234,18 @@ function blockers(root: string, plan: ImportPlan, values: Command["values"]) {
     blocked.push(
       `--strict: ${plan.skipped.length} file${plan.skipped.length === 1 ? " was" : "s were"} skipped (above). Point import at the agent files alone.`,
     );
+  // Copied into the host's own folder, which may be a link to anywhere.
+  const host = folderHost(root);
+  blocked.push(
+    ...plan.projectSkills.flatMap(({ to, files }) => {
+      const linked = files
+        .map((file) => `${to}/${file}`)
+        .find((path) => host.real(path) !== path);
+      return linked === undefined
+        ? []
+        : [`${linked} goes through a link, so the skill isn't copied there.`];
+    }),
+  );
   const taken = overwrites(root, plan);
   if (taken.length > 0 && !values.force)
     blocked.push(

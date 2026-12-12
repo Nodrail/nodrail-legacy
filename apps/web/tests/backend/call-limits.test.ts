@@ -4,8 +4,10 @@
 // by what its hook says ended, or by its lease.
 import { createHash, randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
+import pg from "pg";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { GET as accessRoute } from "@/app/api/v1/runtime/access/route";
+import { RUNTIME_CALLS_PER_MINUTE } from "@/contracts/v1/runtime";
 import { withWorkspace } from "@/server/db/context";
 import { pauseAgent } from "@/server/modules/agents";
 import { sweepCoordination } from "@/server/maintenance/coordination";
@@ -51,7 +53,7 @@ type Full = {
   active: number;
   across: string;
   count?: string;
-  holder?: { run: string | null; expires_in_seconds: number };
+  holder?: { run: string | null; url?: string; expires_in_seconds: number };
   retry_after?: { seconds: number; lease: true };
 };
 type Answer = {
@@ -330,6 +332,141 @@ describe("a run limit that counts calls", () => {
     expect(await held(w)).toBe(0);
   });
 
+  test("waits out other calls that hold the limit for a moment", async () => {
+    const { w, token } = await published(limit("heavy", "", 5));
+    const other = admin.createQueryRunner();
+    await other.startTransaction();
+    await other.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `run-limit:${w.id}:${w.environmentId}:heavy::${sha(`${w.id}\n`)}`,
+    ]);
+    const asked = starts(token, at("feat/a"), "claude-code:c1");
+    await new Promise((done) => setTimeout(done, 600));
+    await other.commitTransaction();
+    await other.release();
+    expect((await asked).json.calls_counted).toEqual(["heavy"]);
+  });
+
+  test.each(["project", "environment"])(
+    "across: %s, counts and takes its place in one statement under the limit's lock",
+    async (across) => {
+      const { w, token } = await published(
+        limit("heavy", `  across: ${across}\n`, 5),
+      );
+      const ran: string[] = [];
+      const spy = vi.spyOn(pg.Client.prototype, "query");
+      await starts(token, at("feat/a"), "claude-code:c1");
+      for (const [query] of spy.mock.calls as unknown as [unknown][])
+        if (typeof query === "string") ran.push(query);
+      spy.mockRestore();
+      const locked = ran.findIndex((query) => /advisory_xact_lock/.test(query));
+      expect(locked).toBeGreaterThan(0);
+      // Each takes a trip to the database while every other call waits.
+      expect(ran.slice(locked + 1)).toEqual([
+        expect.stringContaining("INSERT INTO nodrail.active_calls"),
+        "COMMIT",
+      ]);
+      expect(await held(w)).toBe(1);
+    },
+  );
+
+  test.each(["0 seconds", "40 seconds"])(
+    "a session's calls don't queue on its own note, made %s ago",
+    async (ago) => {
+      const { w, token } = await published(limit("heavy", "", 5));
+      const a = at("feat/a");
+      await starts(token, a, "claude-code:c1");
+      await admin.query(
+        `UPDATE nodrail.run_sessions
+         SET first_seen_at = first_seen_at - $2::interval,
+             last_seen_at = last_seen_at - $2::interval
+         WHERE workspace_id = $1`,
+        [w.id, ago],
+      );
+      const other = admin.createQueryRunner();
+      await other.startTransaction();
+      try {
+        // As another call of the session does until it is answered.
+        await other.query(
+          "SELECT 1 FROM nodrail.run_sessions WHERE workspace_id = $1 FOR UPDATE",
+          [w.id],
+        );
+        expect(
+          (await starts(token, a, "claude-code:c2")).json.calls_counted,
+        ).toEqual(["heavy"]);
+      } finally {
+        await other.rollbackTransaction();
+        await other.release();
+      }
+    },
+  );
+
+  test("one that loses the last place while it waits leaves nothing behind", async () => {
+    const { w, token, second } = await published();
+    const a = at("feat/a");
+    const b = at("feat/b");
+    await starts(token, a, "claude-code:c1");
+    const [{ row }] = await admin
+      .query(
+        `DELETE FROM nodrail.active_calls c WHERE workspace_id = $1
+       RETURNING to_jsonb(c) AS row`,
+        [w.id],
+      )
+      .then(([rows]) => rows as { row: object }[]);
+    const other = admin.createQueryRunner();
+    await other.startTransaction();
+    await other.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `run-limit:${w.id}:${w.environmentId}:heavy::${sha(`${w.id}\n`)}`,
+    ]);
+    const asked = starts(second, b, "claude-code:c2");
+    await new Promise((done) => setTimeout(done, 400));
+    await other.query(
+      `INSERT INTO nodrail.active_calls
+       SELECT * FROM jsonb_populate_record(NULL::nodrail.active_calls, $1)`,
+      [row],
+    );
+    await other.commitTransaction();
+    await other.release();
+    const refused = await asked;
+    expect(refused.json.run_limit).toMatchObject({
+      id: "heavy",
+      active: 1,
+      holder: { run: ref(a.run) },
+      retry_after: { seconds: expect.any(Number), lease: true },
+    });
+    expect(refused.json.calls_counted).toBeUndefined();
+    expect(await held(w)).toBe(1);
+    const sessions = await admin.query(
+      `SELECT session_ref FROM nodrail.active_sessions WHERE workspace_id = $1`,
+      [w.id],
+    );
+    expect(sessions).toEqual([{ session_ref: a.session }]);
+  });
+
+  test("a run on the default branch is named by its page in the console", async () => {
+    const { w, token, second } = await published();
+    const a = at("session:5f0e");
+    await starts(token, a, "claude-code:c1");
+    const refusal = async (call: string) =>
+      (await starts(second, at("feat/b"), call)).json.run_limit!.holder!;
+    // Not recorded yet: it has no page.
+    expect(await refusal("claude-code:c2")).not.toHaveProperty("url");
+    await dispatch(token, "dev", { key: a.run });
+    const [run] = await admin.query(
+      `SELECT r.id, w.slug AS workspace, e.slug AS environment
+       FROM nodrail.runs r
+       JOIN nodrail.workspaces w ON w.id = r.workspace_id
+       JOIN nodrail.environments e ON e.id = r.environment_id
+       WHERE r.workspace_id = $1`,
+      [w.id],
+    );
+    const holder = await refusal("claude-code:c3");
+    expect(holder).toMatchObject({
+      run: ref(a.run),
+      url: `${origin}/app/${run.workspace}/${run.environment}/activity/runs/${run.id}`,
+    });
+    expect(JSON.stringify(holder)).not.toContain("5f0e");
+  });
+
   test("takes none of several limits when one is full", async () => {
     const { w, token, second } = await published(
       limit("a-wide", "", 5),
@@ -482,6 +619,32 @@ describe("a counted call's place", () => {
     await ends(token, a, "call", { call: "claude-code:c1" });
     expect(await full()).toBeNull();
     expect(await held(w)).toBe(1);
+  });
+
+  test("a host past its calls a minute can still give a place back", async () => {
+    const { w, token } = await published();
+    const a = at("feat/a");
+    await starts(token, a, "claude-code:c1");
+    const spent = (calls: number) =>
+      admin.query(
+        `UPDATE nodrail.runtime_rate_windows
+         SET calls = $2, window_start = date_trunc('minute', clock_timestamp())
+         WHERE workspace_id = $1`,
+        [w.id, calls],
+      );
+    await spent(RUNTIME_CALLS_PER_MINUTE);
+    expect((await starts(token, a, "claude-code:c2")).status).toBe(429);
+    // Nor does saying something ended let a call start.
+    expect(
+      (await starts(token, a, "claude-code:c2", { ended: "call" })).status,
+    ).toBe(429);
+    const given = await ends(token, a, "call", { call: "claude-code:c1" });
+    expect(given.status).toBe(200);
+    expect(await held(w)).toBe(0);
+    await spent(2 * RUNTIME_CALLS_PER_MINUTE);
+    expect(
+      (await ends(token, a, "call", { call: "claude-code:c1" })).status,
+    ).toBe(429);
   });
 
   test("no other session, installation or workspace can give it back", async () => {

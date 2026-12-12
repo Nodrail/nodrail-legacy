@@ -40,8 +40,17 @@ export type Tried = {
   admitted?: true;
 };
 
-const secondsOf = ({ full }: Tried, limits: readonly RunLimit[]) =>
-  limits.find(({ id }) => id === full)?.wait ?? 0;
+/**
+ * The limits a refused call waits on, none to be denied at once: the full
+ * one, if it waits, or, with another admission in the way, each that does,
+ * as the control plane doesn't say which is busy.
+ */
+const holding = ({ full, undecided }: Tried, limits: readonly RunLimit[]) =>
+  limits.filter(
+    ({ id, wait }) => wait && (undecided === "busy" || id === full),
+  );
+const least = (limits: readonly RunLimit[]) =>
+  Math.min(...limits.map(({ wait }) => wait!));
 
 /** How long until the next try, and whether it is the last. */
 function pauseFor(left: number) {
@@ -56,15 +65,15 @@ function pauseFor(left: number) {
   };
 }
 
-function outcomeOf({ admitted, unanswered }: Tried): LimitWait["outcome"] {
-  if (admitted) return "admitted";
-  return unanswered ? "unanswered" : "denied";
+function outcomeOf(tried: Tried): LimitWait["outcome"] {
+  if (tried.admitted) return "admitted";
+  return tried.unanswered ? "unanswered" : "denied";
 }
 
 /**
- * Asks, and while a limit that waits is full, asks again: within the least
- * `wait` of the limits that refused it, from its first try on, and within
- * the hook's own time. `ask` is told how long its answer may take. The last
+ * Asks, and while a limit that waits is full or busy, asks again: within the
+ * least `wait` of the limits that held it, from its first try on, and within
+ * the hook's own time. `limits` are those that cover the call. `ask` is told how long its answer may take. The last
  * answer that decided the call, its wait, if it waited, and whether a later
  * look was cut short: the control plane may have let that one in.
  */
@@ -75,7 +84,8 @@ export async function askWaiting<T extends Tried>(
   const began = performance.now();
   const ends = began + hookTimeLeft() - KEPT_AFTER_WAIT_MS;
   let tried = await ask();
-  let wait = secondsOf(tried, limits);
+  let on = holding(tried, limits);
+  let wait = least(on);
   const held = new Set<string>();
   const until = () => Math.min(began + wait * 1000, ends);
   const ended = (): LimitWait => ({
@@ -84,10 +94,10 @@ export async function askWaiting<T extends Tried>(
     wait,
     outcome: outcomeOf(tried),
   });
-  let last = !wait;
+  let last = !on.length;
   let cut = false;
   while (!last && until() > performance.now()) {
-    held.add(tried.full!);
+    for (const { id } of on) held.add(id);
     const pause = pauseFor(until() - performance.now());
     ({ last } = pause);
     await sleep(pause.ms);
@@ -97,9 +107,9 @@ export async function askWaiting<T extends Tried>(
     cut ||= next.undecided === "cut";
     if (next.undecided) continue;
     tried = next;
-    const seconds = secondsOf(tried, limits);
-    if (!seconds) return { tried, wait: ended(), cut };
-    wait = Math.min(wait, seconds);
+    on = holding(tried, limits);
+    if (!on.length) return { tried, wait: ended(), cut };
+    wait = Math.min(wait, least(on));
   }
   return { tried, wait: held.size ? ended() : null, cut };
 }

@@ -10,6 +10,8 @@ import type { Asked } from "./access-reply.ts";
 import { nonEmptyText } from "./actions.ts";
 import {
   countedByServer,
+  countsCalls,
+  limitCount,
   SESSION_HEARTBEAT_EVENTS,
 } from "./coordination-rules.ts";
 import { callKey } from "./decision-report.ts";
@@ -118,7 +120,7 @@ export function accessChecks(
         (within = timeoutMs) =>
           checkAccess(config, settings, { ...asking, timeoutMs: within }),
         // Watched, a full limit refuses nothing, so nothing waits for it.
-        waits ? sharedLimits(document) : [],
+        waits ? covering(document, place, calls) : [],
       ),
       event,
       { place, env, host, now },
@@ -126,9 +128,23 @@ export function accessChecks(
   };
 }
 
-/** The limits whose slots the control plane counts. */
-const sharedLimits = (document: PolicyDocument | undefined) =>
-  document ? runLimitsOf(document).filter(countedByServer) : [];
+/**
+ * The limits the control plane counts this call under: those that count
+ * calls it matches, dispatches when it starts one, and any run or session.
+ */
+function covering(
+  document: PolicyDocument | undefined,
+  place: Place,
+  { limits }: Asked,
+) {
+  if (!document) return [];
+  const matched = new Set(limits.map(({ id }) => id));
+  return runLimitsOf(document).filter((limit) => {
+    if (!countedByServer(limit)) return false;
+    if (countsCalls(limit)) return matched.has(limit.id);
+    return limitCount(limit) !== "dispatches" || !!place.dispatch;
+  });
+}
 
 /** What the last answer lets the call do, its wait recorded, if it waited. */
 function settled(

@@ -216,6 +216,15 @@ describe("what the hook says has ended", () => {
     expect(state.held.size).toBe(0);
   });
 
+  test("a control plane that hangs holds up an outcome for a second at most", async () => {
+    const { shell, outcome, state } = connected(POLICY(limit()));
+    await shell("c1", "ls");
+    state.slow = 60_000;
+    const began = performance.now();
+    await outcome("c1", "ls");
+    expect(performance.now() - began).toBeLessThan(2_000);
+  });
+
   test("an outcome says nothing of what ran, whether or not it held a place", async () => {
     const { shell, outcome, state } = connected(POLICY(limit()));
     await shell("c1", "ls secret-folder");

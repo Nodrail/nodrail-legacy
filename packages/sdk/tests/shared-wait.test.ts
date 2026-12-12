@@ -148,6 +148,53 @@ describe("how often a waiting call asks", () => {
   });
 });
 
+describe("a first look that finds another admission in the way", () => {
+  test("is a try like any other: asked again within its wait", async () => {
+    const hook = connected(waiting(4));
+    hook.state.busy = 1;
+    const call = await hook.shell("c1");
+    expect(call.denied).toBe(false);
+    expect(hook.state.asked).toHaveLength(2);
+    expect(hook.waits()).toMatchObject([
+      { limits: ["heavy"], wait: 4, outcome: "admitted" },
+    ]);
+  });
+
+  test("finds it full next, and waits on for the slot", async () => {
+    const hook = connected(waiting(5));
+    await hook.shell("c1");
+    hook.state.busy = 1;
+    setTimeout(() => hook.state.held.clear(), 2_500);
+    expect((await hook.shell("c2")).denied).toBe(false);
+  });
+
+  test("still in the way when its wait is up: denied as busy, though unreachable: allow", async () => {
+    const hook = connected(waiting(2, "  unreachable: allow\n"));
+    hook.state.busy = 99;
+    const call = await timed(hook.shell("c1"));
+    expect(call.denied).toBe(true);
+    expect(call.stdout).toContain("Counted elsewhere. Retry.");
+    expect(call.took).toBeGreaterThan(1_000);
+    expect(call.took).toBeLessThan(3_500);
+    expect(hook.waits()).toMatchObject([
+      { limits: ["heavy"], wait: 2, outcome: "denied" },
+    ]);
+  });
+
+  test("denies at once without wait, also when only a limit it doesn't match waits", async () => {
+    const hook = connected(
+      POLICY(
+        limit(),
+        limit("  wait: 5\n", "other").replace("./heavy.sh", "./other.sh"),
+      ),
+    );
+    hook.state.busy = 1;
+    expect((await hook.shell("c1")).denied).toBe(true);
+    expect(hook.state.asked).toHaveLength(1);
+    expect(hook.waits()).toEqual([]);
+  });
+});
+
 describe("what ends a wait early", () => {
   test("a stop: the call is refused for it at once", async () => {
     const hook = connected(waiting(8));

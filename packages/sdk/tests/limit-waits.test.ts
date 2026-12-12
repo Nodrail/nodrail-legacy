@@ -498,16 +498,23 @@ describe("retry-after", () => {
 
   test("a limit across this machine learns from its own store", async () => {
     const p = project(rules("  across: machine\n"));
+    // What the calls really took: a slow machine adds to each one's 1.1 s.
+    let longest = 0;
     for (const id of ["a1", "a2", "a3"]) {
+      const started = performance.now();
       p.start("a", id);
       await new Promise((done) => setTimeout(done, 1100));
       p.send("PostToolUse", "a", id);
+      longest = Math.max(longest, (performance.now() - started) / 1000);
     }
     expect(callDurations(p.store, new Date())).toEqual([]);
     p.start("a", "a4");
-    expect(p.start("b", "b1").refusal).toMatch(
-      /Retry after about [12] s, an estimate from how long 3 recent calls/,
-    );
+    const [, seconds] =
+      /Retry after about (\d+) s, an estimate from how long 3 recent calls/.exec(
+        p.start("b", "b1").refusal ?? "",
+      ) ?? [];
+    expect(Number(seconds)).toBeGreaterThanOrEqual(1);
+    expect(Number(seconds)).toBeLessThanOrEqual(Math.ceil(longest));
   });
 
   test("with too little history, nothing is claimed", () => {

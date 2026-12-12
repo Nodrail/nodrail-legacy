@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
 import { join } from "node:path";
 import {
   canonicalOrigin,
@@ -13,7 +15,25 @@ type Stored = {
   tokens: Record<string, string>;
   workspaceTokens?: Record<string, Record<string, string>>;
   origin?: string;
+  /**
+   * When each saved token expires (null: never), as the server last said,
+   * by the token's digest: another token, also one an older nodrail saves
+   * here, never takes over the last one's date.
+   */
+  expires?: Record<string, string | null>;
 };
+
+const digestOf = (token: string) =>
+  createHash("sha256").update(token).digest("hex");
+
+/** The digests of the tokens saved, for any origin or workspace. */
+const savedDigests = ({ tokens, workspaceTokens = {} }: Stored) =>
+  new Set(
+    [
+      ...Object.values(tokens),
+      ...Object.values(workspaceTokens).flatMap((each) => Object.values(each)),
+    ].map(digestOf),
+  );
 
 export const configPath = (home: string) => join(home, ".nodrail", "cli.json");
 
@@ -36,7 +56,38 @@ async function writeStored(home: string, stored: Stored) {
     removeSecretFile(path);
     return;
   }
-  writeSecretFile(path, `${JSON.stringify(stored, null, 2)}\n`);
+  const saved = savedDigests(stored);
+  const { expires = {}, ...rest } = stored;
+  const known = Object.entries(expires).filter(([digest]) => saved.has(digest));
+  const next: Stored =
+    known.length > 0 ? { ...rest, expires: Object.fromEntries(known) } : rest;
+  writeSecretFile(path, `${JSON.stringify(next, null, 2)}\n`);
+}
+
+/**
+ * Keeps when a saved token expires, so `nodrail status` can say it offline.
+ * A token that isn't saved here, such as NODRAIL_TOKEN, leaves no trace.
+ */
+export async function recordExpiry(
+  home: string,
+  token: string,
+  expiresAt: string | null,
+) {
+  const stored = await readStored(home);
+  const digest = digestOf(token);
+  if (!savedDigests(stored).has(digest)) return;
+  if (stored.expires?.[digest] === expiresAt) return;
+  stored.expires = { ...stored.expires, [digest]: expiresAt };
+  await writeStored(home, stored);
+}
+
+/** A date and time with its offset, the one form that names one moment. */
+const moment = z.iso.datetime({ offset: true });
+
+/** When a token expires, null for never, undefined when it isn't recorded. */
+export async function savedExpiry(home: string, token: string) {
+  const at = (await readStored(home)).expires?.[digestOf(token)];
+  return at === null ? null : moment.safeParse(at).data;
 }
 
 export function normalizeUrl(value: string) {

@@ -32,7 +32,8 @@ export type PermissionChange = {
   impact: PermissionImpact;
   /** Removes a deny or something a gate waited for: read these first. */
   warning: boolean;
-  entry: "rule" | "gate" | "budget";
+  /** A check: one `checks:` declares with `subject: none` (checkChanges). */
+  entry: "rule" | "gate" | "budget" | "check";
   id: string;
   /** The id it had before, when only its id and name changed. */
   renamedFrom: string | null;
@@ -40,7 +41,7 @@ export type PermissionChange = {
   /** Null: every agent. */
   agent: string | null;
   installation: string | null;
-  /** `tool.operation`; null for a budget, which covers every operation. */
+  /** `tool.operation`; null for a budget, which covers every operation, and a check. */
   operation: string | null;
   /** The resource scope, or for a budget what it counts. */
   resource: string;
@@ -297,14 +298,100 @@ export function permissionChanges(
   return sortChanges(changes);
 }
 
-const order = { rule: 0, gate: 1, budget: 2 } as const;
+/** What a declared check runs, as nodrail.yaml says it. */
+export type DeclaredCheck = {
+  command: readonly string[];
+  subject?: string;
+  setup?: { command: readonly string[] };
+};
+
+/** An argument a shell would take as one word as it is; any other is quoted. */
+const shownArg = (arg: string) =>
+  /^[\w./:=@%+,-]+$/.test(arg) ? arg : JSON.stringify(arg);
+const shownCommand = (argv: readonly string[]) => argv.map(shownArg).join(" ");
+
+/**
+ * How the checks that are about nothing in the code (`subject: none`)
+ * change between two nodrail.yaml. Each runs a command as the person who
+ * starts the check runner, to look at something outside the work, so one
+ * added, or running something else, is reviewed as a permission is. Any
+ * other check runs on the reviewed code and isn't listed.
+ */
+export function checkChanges(
+  before: Readonly<Record<string, DeclaredCheck>>,
+  after: Readonly<Record<string, DeclaredCheck>>,
+): PermissionChange[] {
+  const outside = (checks: Readonly<Record<string, DeclaredCheck>>) =>
+    new Map(
+      Object.entries(checks).filter(([, check]) => check.subject === "none"),
+    );
+  const was = outside(before);
+  const is = outside(after);
+  const entry = (
+    name: string,
+    impact: PermissionImpact,
+    summary: string,
+    check: DeclaredCheck,
+  ): PermissionChange => ({
+    impact,
+    warning: false,
+    entry: "check",
+    id: name,
+    renamedFrom: null,
+    name,
+    agent: null,
+    installation: null,
+    operation: null,
+    resource: "commands run as you, outside the policy",
+    summary,
+    details: [
+      ...(check.setup ? [`setup: ${shownCommand(check.setup.command)}`] : []),
+      `command: ${shownCommand(check.command)}`,
+    ],
+  });
+  return sortChanges([
+    ...[...is].flatMap(([name, check]) => {
+      const old = was.get(name);
+      if (!old)
+        return [
+          entry(
+            name,
+            "granted",
+            "added with subject: none: it runs as you, with what your account can reach",
+            check,
+          ),
+        ];
+      return canonical(old) === canonical(check)
+        ? []
+        : [
+            entry(
+              name,
+              "needs_review",
+              "changed, with subject: none: it runs as you, with what your account can reach",
+              check,
+            ),
+          ];
+    }),
+    ...[...was]
+      .filter(([name]) => !is.has(name))
+      .map(([name, check]) =>
+        entry(name, "revoked", "no longer runs with subject: none", check),
+      ),
+  ]);
+}
+
+const order = { rule: 0, gate: 1, budget: 2, check: 3 } as const;
 
 /** Plain code unit order, never the locale's, so every machine agrees. */
 function sortKey(change: PermissionChange) {
   return [
     change.agent ?? "",
     change.installation ?? "",
-    change.operation === null ? "1" : `0${change.operation}`,
+    change.operation === null
+      ? change.entry === "check"
+        ? "2"
+        : "1"
+      : `0${change.operation}`,
     change.resource,
     String(order[change.entry]),
     change.id,

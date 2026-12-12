@@ -3,7 +3,9 @@ import { hookStatus } from "../setup/status.ts";
 import { projectPolicyStatus } from "../setup/policy-status.ts";
 import { HOST_NAMES } from "../setup/state.ts";
 import { resolve } from "node:path";
+import { savedExpiry } from "../config.ts";
 import type { Command } from "../context.ts";
+import { loginLine, type LoginExpiry } from "../format.ts";
 import { CliError, UsageError } from "../io.ts";
 import type { Drift } from "../setup/inventory.ts";
 import {
@@ -131,6 +133,24 @@ function lastUnanswered(root: string, env: Record<string, string | undefined>) {
 }
 
 /**
+ * When the login this project uses expires, from what login and whoami
+ * recorded; null when there is none. Nothing of the token is in it.
+ */
+async function loginExpiry(
+  command: Command,
+  root: string,
+): Promise<LoginExpiry | null> {
+  const { url, token } = await command.login(root);
+  if (token === null) return null;
+  const at = await savedExpiry(command.io.home, token);
+  return {
+    url,
+    expiry: at === undefined ? "unknown" : at === null ? "never" : "known",
+    expires_at: at ?? null,
+  };
+}
+
+/**
  * `nodrail status`: each host here as nodrail last set it up, next to what
  * is there now. It reads only, offline, and changes nothing. Exits 1 when
  * a host drifted, isn't from the locked revision, or doesn't enforce the
@@ -157,6 +177,7 @@ export async function status(command: Command) {
   const last = lastObservation(io.home, root);
   const policy = projectPolicyStatus(root, io.home);
   const unanswered = lastUnanswered(root, io.env);
+  const login = await loginExpiry(command, root);
   const ready =
     statuses.every(inStep) &&
     !policy.source &&
@@ -169,6 +190,7 @@ export async function status(command: Command) {
       lastObservation: last,
       policy,
       lastUnanswered: unanswered,
+      login,
     },
     () =>
       [
@@ -178,6 +200,7 @@ export async function status(command: Command) {
             : ""),
         ...statuses.map((status) => hostText(status, policy.remote !== null)),
         lastLine(last),
+        ...(login ? [loginLine(login)] : []),
       ].join("\n\n"),
   );
   if (!ready)
