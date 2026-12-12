@@ -1,3 +1,4 @@
+import { reviewableLines } from "@nodrail/sdk/ledger";
 import { removeAppliedHook } from "@nodrail/sdk/command-line";
 import { HOST_NAMES } from "./state.ts";
 import { existsSync, readdirSync, readFileSync, rmdirSync } from "node:fs";
@@ -407,10 +408,10 @@ export function destroySetup(
     pruneFolders(place.root, dirname(adoptedCopy(path)));
   if (left.length > 0)
     throw new CliError(
-      [
+      reviewableLines([
         "These changed meanwhile and were left as they are:",
         ...left.map((path) => `  ${path}`),
-      ].join("\n"),
+      ]),
     );
 }
 

@@ -4,13 +4,15 @@ import { effectiveDocument } from "./accountable.ts";
 import { agentUsage, CODEX_USAGE_NOTE } from "./agent-usage.ts";
 import { codexLosses } from "./codex.ts";
 import { copilotLosses } from "./copilot.ts";
+import { hostRunNotes, hostRunProblems } from "./host-run.ts";
 import { HOST_NAMES, type Runtime } from "./state.ts";
 
 /**
  * What the team's agents ask that this host can't set, each said, never
  * dropped quietly: the host offers them its defaults there instead. And
  * the run limits it can't count: dispatches, on a host other than Claude
- * Code. A note, while another runtime of the project enforces them; a
+ * Code; and the connections it runs itself, which Nodrail no longer holds to
+ * their URL. A note, while another runtime of the project enforces them; a
  * problem, when none does.
  */
 export function hostLosses(
@@ -34,8 +36,17 @@ export function hostLosses(
   const usage =
     runtime === "codex" && agentUsage(setup) ? [CODEX_USAGE_NOTE] : [];
   return {
-    notes: [...agents, ...limits.notes, ...calls, ...usage],
-    problems: limits.problems,
+    notes: [
+      ...agents,
+      ...limits.notes,
+      ...calls,
+      ...usage,
+      ...hostRunNotes(runtime, setup.connections),
+    ],
+    problems: [
+      ...limits.problems,
+      ...hostRunProblems(runtime, setup.connections),
+    ],
   };
 }
 

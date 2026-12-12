@@ -1,7 +1,12 @@
+import { reviewableLines } from "@nodrail/sdk/ledger";
 import { connectUrl } from "./connect.ts";
-import { isReady, type SetupPlan } from "./plan.ts";
+import { isReady, type Check, type SetupPlan } from "./plan.ts";
 import { remotePlanLines } from "./remote-plan-text.ts";
 import { changesUserSettings, type UserUsageStep } from "./user-usage.ts";
+
+/** What a check found; only one that says `lines` has more than one. */
+export const checkDetail = ({ detail, lines }: Check) =>
+  reviewableLines(lines ?? [detail]);
 
 export const setupChangeCount = (plan: SetupPlan) =>
   plan.steps.filter(({ action }) => action !== "keep" && action !== "conflict")
@@ -68,9 +73,11 @@ export function connectedPlanText(
     : files || options.publishes
       ? `Nothing was changed. ${options.apply} makes these changes.`
       : "Nothing to change. Nothing was changed.";
-  return [
-    connectedPlanHeading(plan, options.project),
-    ...live.map(({ ok, detail }) => `  ${ok ? "✓" : "!"} ${detail}`),
+  return reviewableLines([
+    connectedPlanHeading(plan, options.project) ?? "",
+    ...live.flatMap((check) =>
+      `  ${check.ok ? "✓" : "!"} ${checkDetail(check)}`.split("\n"),
+    ),
     ...remotePlanLines(plan, false),
     `Setup: ${setupChangesLabel(files)}${connect?.enforce === "watch" ? " (watch mode)" : ""}.`,
     ...(plan.connections.length
@@ -82,5 +89,5 @@ export function connectedPlanText(
     ...problems.map((problem) => `  ! ${problem}`),
     ...userUsageLines(plan.userUsage?.step),
     ...(options.footer ? [next, "Use --details for the full plan."] : []),
-  ].join("\n");
+  ]);
 }
