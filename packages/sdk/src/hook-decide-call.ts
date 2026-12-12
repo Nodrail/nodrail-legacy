@@ -6,8 +6,9 @@ import type { HookRun } from "./hook-command.ts";
 import type { HostDenial } from "./host-denial.ts";
 import type { HookPolicy } from "./hook-policy.ts";
 import type { budgetExecution } from "./hook-budget-execution.ts";
-import { withWarning } from "./hook-run-limit.ts";
+import { withWarning } from "./limit-on-access.ts";
 import {
+  deniesCall,
   sendTouches,
   touchPlan,
   type Coordination,
@@ -64,6 +65,8 @@ export async function decideCall(
     done: () => void;
     /** Gives back the dispatch leases the call's admission took. */
     giveBack: () => void;
+    /** The policy denied it, even when a watched call goes ahead. */
+    denied: () => void;
   },
 ) {
   const { run, base, env, watch, execution, runs } = input;
@@ -125,6 +128,7 @@ export async function decideCall(
       ),
       accessWarning,
     );
+    if (deniesCall(result)) context.denied();
     return watch && !held
       ? { ...(integrity ?? allowQuietly), stderr: result.stderr }
       : result;

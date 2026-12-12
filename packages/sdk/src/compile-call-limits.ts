@@ -52,13 +52,6 @@ export function callsOf(
         `count: calls needs required_engine_version: ${CALLS_ENGINE_LEVEL} in this file, so older engines refuse it.`,
       ],
     };
-  if (entry.across === "environment")
-    return {
-      problem: [
-        [["across"]],
-        "a limit that counts calls is counted by the hook on this machine: across project or machine, not environment.",
-      ],
-    };
   if (!set.length || !rules)
     return {
       problem: [

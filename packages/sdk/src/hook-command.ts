@@ -22,7 +22,9 @@ import type { Environment } from "./run-key.ts";
 import { hookGuards, type Guards } from "./hook-setup.ts";
 import { runOutcome } from "./run-hook.ts";
 import { settleTouches } from "./hook-touches.ts";
-import { accessChecks, endDispatch } from "./hook-access.ts";
+import { accessChecks } from "./hook-access.ts";
+import { endDispatch } from "./end-counted.ts";
+import type { RemoteConfig } from "./evidence-remote.ts";
 import { controlPlaneOrigin } from "./hook-credential.ts";
 import { recordWatchFailure } from "./watch-audit.ts";
 
@@ -288,6 +290,42 @@ async function effectivePolicy(
   }
 }
 
+/** What the control plane holds for a call that ended: its touches and places. */
+async function settleConnected(
+  event: string,
+  run: HookRun,
+  {
+    settings,
+    copilot,
+    env,
+    target,
+  }: {
+    settings: HookConnection;
+    copilot: boolean;
+    env: Environment;
+    target: RemoteConfig;
+  },
+) {
+  // A failed call takes back the touches it told before it ran; a call that
+  // ran keeps them.
+  if (!copilot) await settleTouches(event, { target, env });
+  const { document, now } = run;
+  const host = run.values.host ?? "claude-code";
+  // A dispatch or call the control plane counted has ended: its place is free.
+  await endDispatch(event, {
+    document,
+    host,
+    now,
+    access: accessChecks(target, settings, run.values.agent, {
+      host,
+      env,
+      keys: keysOf(document),
+      document,
+      now,
+    }),
+  });
+}
+
 async function finishOutcome(
   input: Omit<HookRun, "document">,
   io: HookIo,
@@ -313,26 +351,18 @@ async function finishOutcome(
       : undefined;
   const sink = sinkOf(run, io, settings, token);
   sink?.outcome(event);
-  // A failed call takes back the touches it told before it ran; a call that
-  // ran keeps them.
-  if (!copilot && settings?.decide === "cloud" && token) {
-    const target = {
-      url: controlPlaneOrigin(settings.url),
-      token,
-      workspaceRevision: settings.workspace_revision,
-      fetch: io.fetch ?? fetch,
-    };
-    await settleTouches(event, { target, env });
-    // A dispatch the control plane counted has ended: its place is free.
-    await endDispatch(event, {
-      document: run.document,
-      access: accessChecks(target, settings, run.values.agent, {
-        host: run.values.host,
-        env,
-        keys: keysOf(run.document),
-      }),
+  if (settings?.decide === "cloud" && token)
+    await settleConnected(event, run, {
+      settings,
+      copilot,
+      env,
+      target: {
+        url: controlPlaneOrigin(settings.url),
+        token,
+        workspaceRevision: settings.workspace_revision,
+        fetch: io.fetch ?? fetch,
+      },
     });
-  }
   const { report } = reporterOf(run, io, sink, {
     settings,
     session: sessionOf(event),

@@ -68,7 +68,7 @@ describe("a run limit across this machine", () => {
     );
   });
 
-  test("plan takes it locally, and refuses it for a project connected with decide: cloud", () => {
+  test("plan takes it locally, and in a project connected with decide: cloud", () => {
     const problems = (connected?: "cloud" | "local") =>
       accountablePlan({
         effective: MACHINE,
@@ -77,8 +77,6 @@ describe("a run limit across this machine", () => {
         connected,
       }).problems;
     expect(problems()).toEqual([]);
-    expect(problems("cloud")).toEqual([
-      "Run limit two-here counts across this machine, which only a hook without a control plane counts; a project connected with decide: cloud can't use it yet.",
-    ]);
+    expect(problems("cloud")).toEqual([]);
   });
 });

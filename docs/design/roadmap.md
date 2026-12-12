@@ -4,7 +4,7 @@
 
 - The control plane doesn't decide a gate on a saved query (feature `gate.query`). Each machine's hook decides it (M3a).
 - The control plane doesn't read evidence about a key, by age or by count (feature `evidence.keyed`), so such a gate can't ask for `externally-verified` (M3b).
-- The control plane doesn't count calls for a run limit (feature `limit.calls`) or answer with `retry_after` (feature `limit.retry_after`). A limit with `count: calls` works only on a hook without a control plane (M4a, M4c).
+- The control plane doesn't answer with `retry_after` (feature `limit.retry_after`), so no limit waits in a connected project (M4c).
 - `run.unreachable` records stay on the machine; they aren't sent once the control plane answers again (M2).
 - The control plane doesn't sign its "not stopped, not paused" answers (M2).
 
@@ -318,7 +318,7 @@ Three PRs in order. Stop after the second if the numbers say so.
 #### M4a. A limit that counts calls
 
 **Surface.** `run_limit.count: calls`, with the rule matcher fields (`tool`, `operation`, `command`, `resource`) saying which calls hold a slot. Held from the call's start to its outcome. `plan` refuses it on a host that reports no outcome for that kind of call, and says which.
-**Engine level** 12. **Protocol** feature `limit.calls`. **Not built yet** on the server: only a hook without a control plane counts calls, and a project connected with `decide: cloud` can't use such a limit.
+**Engine level** 12. **Protocol** feature `limit.calls`. Built on the server too: it counts calls across the project or the environment, in `active_calls`, by limit id and digests.
 **Declare-anything.** The Limit primitive already says "what to count"; this is one more value, and the matcher is the rule's own.
 **Files.** `packages/sdk/src/coordination-rules.ts`, `compile-coordination.ts`, `hook-run-limit.ts`, `lease-store.ts`, `run-lifecycle.ts`; `apps/web/src/server/modules/coordination`.
 **Size.** M.
@@ -327,7 +327,7 @@ Three PRs in order. Stop after the second if the numbers say so.
 
 **Surface.** `run_limit.across: machine`. Leases in `~/.nodrail/leases/<project id>.json`, same store, same lock.
 **Security.** The folder is already protected by the setup guard. Values and session ids are digests, as today. `nodrail leases list --machine`.
-**Compatibility.** A connected project counts `machine` locally and everything else on the server.
+**Compatibility.** A connected project counts `machine` locally and everything else on the server (built).
 **Size.** S.
 
 #### M4c. Bounded wait (only if M4a and M4b show wasteful retries)

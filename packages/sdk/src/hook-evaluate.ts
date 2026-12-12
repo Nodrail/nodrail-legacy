@@ -1,32 +1,20 @@
 import { revisionReader } from "./agent-revisions.ts";
-import { accessChecks, endDispatch } from "./hook-access.ts";
-import type { HostDenial } from "./host-denial.ts";
+import { accessChecks } from "./hook-access.ts";
+import { countedPlaces } from "./end-counted.ts";
+import { prepareCalls } from "./hook-prepare-calls.ts";
 import { allowQuietly, type HookResult } from "./actions.ts";
 import { jobContext } from "./job-hook.ts";
 import type { HookIo, HookRun } from "./hook-command.ts";
 import type { HookConnection } from "./hook-connection.ts";
 import type { HookPolicy } from "./hook-policy.ts";
-import {
-  answer,
-  decideForHost,
-  type HostEvent,
-  type PrepareTool,
-} from "./hook-host-event.ts";
+import { answer, decideForHost, type HostEvent } from "./hook-host-event.ts";
 import { budgetExecution } from "./hook-budget-execution.ts";
 import {
   startNotice,
-  telemetryDenial,
   telemetryRefusal,
   type StandingTarget,
 } from "./hook-budget-standing.ts";
-import { nonEmptyText } from "./text.ts";
-import {
-  releaseSubagentCalls,
-  rollbackDeniedDispatch,
-  runLimitGate,
-  runLimitPlace,
-  withRunLimits,
-} from "./hook-run-limit.ts";
+import { releaseSubagentCalls, runLimitPlace } from "./hook-run-limit.ts";
 import {
   deniesCall,
   touchSettling,
@@ -35,9 +23,9 @@ import {
 } from "./hook-touches.ts";
 import { reportingHooks, reportingSink } from "./hook-reporting.ts";
 import { told, type Observed } from "./hook-telemetry.ts";
-import { decideCall } from "./hook-decide-call.ts";
 import { reachOf, type Reach } from "./hook-unreachable.ts";
 import { homedir } from "node:os";
+import { countedByServer } from "./coordination-rules.ts";
 import { parseEvent, type LocalHookOptions } from "./local-hook.ts";
 import type { Environment } from "./run-key.ts";
 import type { Guards } from "./hook-setup.ts";
@@ -134,12 +122,8 @@ export async function evaluateHook(
   };
   const runs = run.document.version !== 1 || digest !== undefined || watch;
   const reach = reachFor(run, io, input.settings, connected);
-  const access = hookAccess(
-    run,
-    { ...input, reach, watch },
-    evidence,
-    copilot ? "copilot" : base.host,
-  );
+  const host = copilot ? "copilot" : base.host;
+  const access = hookAccess(run, { ...input, reach, watch }, evidence, host);
   const standing = standingTarget(input.settings, evidence, watch);
   const target = touchTarget(input.settings, evidence);
   const started = await beforeCalls(run, input.event, base, {
@@ -166,6 +150,13 @@ export async function evaluateHook(
     ? (item: Observed) => notices.push(item)
     : base.observe;
   const stops = connectedStops(evidence, input.settings);
+  const places = countedPlaces(input.event, {
+    document: run.document,
+    now: run.now,
+    host,
+    connected: !!target,
+    access,
+  });
   const prepare = prepareCalls({
     run,
     base: { ...base, observe, ...stops.options },
@@ -178,32 +169,17 @@ export async function evaluateHook(
     target,
     standing,
     reach,
+    places,
   });
   const finish = (result: HookResult, patch: boolean) =>
     reportPatch(execution.finish(result, patch), notices, base.observe);
-  const decided = await decideForHost(
-    input.event,
-    guards.connections,
-    prepare,
-    finish,
+  const decided = await places.keptUnless(() =>
+    decideForHost(input.event, guards.connections, prepare, finish),
   );
   await stops.tell((text) => io.writeError(text));
   // Denied after its touches were told: the change won't happen.
   await touches.settle(decided);
-  if (target && !copilot)
-    await endDenied(input.event.stdin, decided, run, access);
   return answer(io, decided);
-}
-
-/** Denied after the control plane counted its dispatch: it won't run. */
-async function endDenied(
-  stdin: string,
-  decided: HookResult,
-  run: HookRun,
-  access: ReturnType<typeof accessChecks>,
-) {
-  if (deniesCall(decided))
-    await endDispatch(stdin, { document: run.document, access, denied: true });
 }
 
 /** The access check of each call, which also beats for its session. */
@@ -222,7 +198,8 @@ function hookAccess(
   return accessChecks(evidence, input.settings, run.values.agent, {
     host,
     env: input.env,
-    runLimited: runLimitsOf(run.document).length > 0,
+    runLimited: runLimitsOf(run.document).some(countedByServer),
+    now: run.now,
     keys: keysOf(run.document),
     document: run.document,
     reach: input.reach,
@@ -314,119 +291,6 @@ function reportPatch(
         : item,
     );
   return result;
-}
-
-/**
- * The call's refusal before the rules, in order: a stopped run, a full run
- * limit or a paused agent (the access check); a run limit with no control
- * plane to count runs; then a used-up telemetry budget. None of them is
- * one a rule can lift. Watched, a run limit refuses nothing: the call goes
- * ahead past it, and telemetry budgets aren't asked.
- */
-async function callerOf(
-  event: string,
-  access: Awaited<ReturnType<ReturnType<typeof accessChecks>>>,
-  context: {
-    limited: Parameters<typeof runLimitGate>[1];
-    run: HookRun;
-    standing: StandingTarget | null | undefined;
-    env: Environment;
-    reach: Reach | null;
-  },
-) {
-  if (access.accessRefusal) return access;
-  const checked = withRunLimits(
-    access,
-    runLimitGate(event, context.limited),
-    context.limited.watch,
-  );
-  if (checked.accessRefusal) return checked;
-  let unanswered: string[] | undefined;
-  const budget =
-    context.standing === undefined
-      ? null
-      : await telemetryDenial(event, context.run, {
-          target: context.standing,
-          env: context.env,
-          reach: context.reach,
-          onUnanswered: (ids) => {
-            unanswered = ids;
-          },
-        });
-  if (unanswered)
-    return {
-      ...checked,
-      unanswered: [...(checked.unanswered ?? []), ...unanswered],
-    };
-  if (!budget) return checked;
-  return {
-    ...checked,
-    accessRefusal: budget.reason,
-    ...(budget.budget
-      ? {
-          accessDenial: {
-            kind: "telemetry_budget",
-            id: budget.budget,
-          } as HostDenial,
-        }
-      : {}),
-  };
-}
-
-function prepareCalls(input: {
-  run: HookRun;
-  base: LocalHookOptions;
-  env: Environment;
-  connected: HookPolicy | null;
-  watch: boolean;
-  access: ReturnType<typeof accessChecks>;
-  execution: ReturnType<typeof budgetExecution>;
-  runs: boolean;
-  target: TouchTarget;
-  /** Where telemetry budgets are asked about; undefined when watched. */
-  standing: StandingTarget | null | undefined;
-  reach: Reach | null;
-}): PrepareTool {
-  const { run, base, env, access } = input;
-  const limited = runLimitPlace(
-    run,
-    base,
-    { connected: !!input.target, watch: input.watch },
-    env,
-  );
-  return async (event) => {
-    // Dispatch leases are taken before the rules: until the call is
-    // decided, an exception gives them back, so none leaks a slot.
-    let claims: string[] | undefined;
-    let decided = false;
-    const giveBack = () => {
-      if (decided || !claims?.length) return;
-      const parsed = parseEvent(event) ?? {};
-      rollbackDeniedDispatch(
-        { cwd: nonEmptyText(parsed.cwd) ?? process.cwd(), env },
-        claims,
-      );
-    };
-    try {
-      const { accessWarning, ...caller } = await callerOf(
-        event,
-        await access(event),
-        { limited, run, standing: input.standing, env, reach: input.reach },
-      );
-      claims = (caller as { dispatchClaims?: string[] }).dispatchClaims;
-      return await decideCall(event, input, {
-        caller,
-        accessWarning,
-        done: () => {
-          decided = true;
-        },
-        giveBack,
-      });
-    } catch (error) {
-      giveBack();
-      throw error;
-    }
-  };
 }
 
 function deniedPatch(item: Observed, result: HookResult): Observed {

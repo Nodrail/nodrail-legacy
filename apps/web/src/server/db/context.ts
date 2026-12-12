@@ -28,6 +28,7 @@ export type ErrorCode =
   | "BILLING_ACTIVE"
   | "OWNS_WORKSPACE"
   | "VERSION_NOT_RENDERABLE"
+  | "LIMIT_BUSY"
   | "BUSY";
 
 const statusFor: Record<ErrorCode, number> = {
@@ -55,6 +56,9 @@ const statusFor: Record<ErrorCode, number> = {
   OWNS_WORKSPACE: 409,
   // The live version can't be written back as YAML yet (document version 4).
   VERSION_NOT_RENDERABLE: 409,
+  // It answered: a 5xx would read as an outage, past which a limit marked
+  // `unreachable: allow` lets its calls go.
+  LIMIT_BUSY: 409,
   BUSY: 503,
 };
 
@@ -132,14 +136,24 @@ const getAuthSource = sourceFor("AUTH_DATABASE_URL");
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function translate(error: unknown): unknown {
+const sqlStateOf = (error: unknown) => {
   const { code, driverError } = error as {
     code?: string;
     driverError?: { code?: string };
   };
-  const sqlState = driverError?.code ?? code;
-  if (sqlState === "55P03" || sqlState === "40P01" || sqlState === "40001")
-    return new AppError("BUSY");
+  return driverError?.code ?? code;
+};
+
+/** Whether another transaction was in this one's way: tried again, it may go through. */
+export const isContention = (error: unknown) =>
+  ["55P03", "40P01", "40001"].includes(sqlStateOf(error) ?? "");
+
+/** Whether a statement ran past its `statement_timeout`. */
+export const isOutOfTime = (error: unknown) => sqlStateOf(error) === "57014";
+
+function translate(error: unknown): unknown {
+  const sqlState = sqlStateOf(error);
+  if (isContention(error)) return new AppError("BUSY");
   if (sqlState === "23505") return new AppError("ALREADY_EXISTS");
   return error;
 }

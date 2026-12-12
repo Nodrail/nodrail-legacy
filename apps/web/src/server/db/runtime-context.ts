@@ -1,6 +1,9 @@
 import "server-only";
 import type { EntityManager } from "typeorm";
-import { RUNTIME_CALLS_PER_MINUTE } from "@/contracts/v1/runtime";
+import {
+  RUNTIME_CALLS_PER_MINUTE,
+  RUNTIME_ENDS_PER_MINUTE,
+} from "@/contracts/v1/runtime";
 import { matchesDigest } from "@/server/security/secrets";
 import {
   AppError,
@@ -105,8 +108,11 @@ async function authenticated(
 /** Kept in the database so the limit holds across every server instance. */
 async function countCall(
   manager: EntityManager,
-  workspaceId: string,
-  installationId: string,
+  {
+    workspaceId,
+    installationId,
+  }: Record<"workspaceId" | "installationId", string>,
+  most: number,
 ) {
   const [row]: { calls: number }[] = await manager.query(
     `INSERT INTO nodrail.runtime_rate_windows
@@ -120,8 +126,7 @@ async function countCall(
      RETURNING calls`,
     [workspaceId, installationId],
   );
-  if ((row?.calls ?? 0) > RUNTIME_CALLS_PER_MINUTE)
-    throw new AppError("RATE_LIMITED");
+  if ((row?.calls ?? 0) > most) throw new AppError("RATE_LIMITED");
 }
 
 /**
@@ -140,9 +145,12 @@ export async function withRuntime<T>(
   run: (context: RuntimeContext) => Promise<T>,
   {
     mode = "normal",
+    ends = false,
     admitted,
   }: {
     mode?: "disconnect" | "normal";
+    /** It only says what ended, and starts nothing. */
+    ends?: boolean;
     admitted?: () => Promise<void>;
   } = {},
 ): Promise<T> {
@@ -162,7 +170,11 @@ export async function withRuntime<T>(
     const found = await authenticated(manager, auth);
     // A retry with a revoked credential cannot consume a re-enrolled machine's limit.
     if (found.usable)
-      await countCall(manager, workspaceId, found.installation_id);
+      await countCall(
+        manager,
+        { workspaceId, installationId: found.installation_id },
+        ends ? RUNTIME_ENDS_PER_MINUTE : RUNTIME_CALLS_PER_MINUTE,
+      );
   });
   await admitted?.();
 
