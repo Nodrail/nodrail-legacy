@@ -25,6 +25,9 @@ export type RemoteConfig = {
   url: string;
   token: string;
   workspaceRevision: string;
+  /** What a deny names as `--workspace` and `-e`, when they are known here. */
+  workspaceId?: string;
+  environment?: string;
   runtime?: boolean;
   fetch?: typeof fetch;
   timeoutMs?: number;

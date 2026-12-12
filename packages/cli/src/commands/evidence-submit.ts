@@ -98,6 +98,8 @@ function aboutOf(
 const REFUSED: Record<string, string> = {
   "key-mismatch":
     "The value must be one the published key allows, and for a key with a branch: source the one the branch the job runs on gives.",
+  "policy-unpublished":
+    "The control plane has no published policy for this project in that environment, so it can't check the key: run nodrail apply in a project connected with decide: cloud, then run this job again.",
   "subject-mismatch":
     "The published evidence is about something else: run nodrail apply with this policy, then run this job again.",
   "project-required":

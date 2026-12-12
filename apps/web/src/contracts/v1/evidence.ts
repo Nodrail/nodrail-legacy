@@ -124,6 +124,11 @@ export const evidenceRejections = {
    * token's `ref` gives for a key read from a branch.
    */
   "key-mismatch": 422,
+  /**
+   * The evidence is pinned, but no policy published here for its project
+   * declares the key: the value can't be checked.
+   */
+  "policy-unpublished": 422,
   /** Several projects here read that evidence: `subject.project` says whose. */
   "project-required": 422,
   /** The body's contract isn't the one the intended revision published. */
@@ -197,6 +202,8 @@ export const evidenceReasons = [
   "invalid",
   "where_unmet",
   "too_few",
+  /** The latest is from a job that may not speak for the value as the key is declared now. */
+  "key_mismatch",
 ] as const;
 export type EvidenceReason = (typeof evidenceReasons)[number];
 

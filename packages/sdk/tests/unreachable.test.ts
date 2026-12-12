@@ -78,6 +78,27 @@ ${rule}- budget: Run spend
   across: run
   unreachable: allow
 `;
+/** Every shared entry goes ahead unanswered; the call also needs an approval. */
+const EVIDENCE_HOLDS = `- required_engine_version: 13
+- contracts:
+    keys:
+      issue: { from: [env:ISSUE], share: cloud }
+    shapes:
+      approval: { properties: { status: { values: [approved], report: true } } }
+    evidence:
+      approval:
+        shape: approval
+        subject: key.issue
+        producers: [{ class: externally-verified, verifier: ci }]
+${rule}- gate: Approved
+  id: approved
+  tool: outbox
+  operation: publish
+  resource: { kind: mcp_tool, match: any }
+  requires:
+    - { evidence: approval, authority: externally-verified, subject: key.issue }
+  otherwise: deny
+${budget("  unreachable: allow\n")}${limit("  unreachable: allow\n")}`;
 /** Today's policy: nothing goes ahead unanswered. */
 const DEFAULT = `- required_engine_version: 6
 ${rule}${budget()}${limit()}`;
@@ -144,6 +165,8 @@ type State = {
   reserve?: Down;
   start?: Down;
   standing?: Down;
+  /** The evidence status only; met when it answers. */
+  evidence?: Down;
 };
 
 function answer(down: Down, init: RequestInit) {
@@ -190,9 +213,19 @@ function server(state: State, asked: string[], policy: string) {
         ["/budgets/standing", state.standing],
         ["/budgets/reserve", state.reserve],
         ["/budgets/start", state.start],
+        ["/evidence/status", state.evidence],
       ] as const
     ).find(([path, how]) => url.includes(path) && how !== undefined);
     if (down) return answer(down[1]!, init);
+    if (url.includes("/evidence/status"))
+      return Response.json({
+        met: true,
+        reason_code: "met",
+        event_id: "e1",
+        verifier: { name: "ci", revoked_at: null },
+        received_at: new Date().toISOString(),
+        feature: "evidence.keyed",
+      });
     if (url.includes("/runtime/access") && state.access) return state.access();
     if (url.includes("/budgets/standing"))
       return Response.json({ budgets: [] });
@@ -242,6 +275,7 @@ function setup(policy: string, local = policy) {
   const env = {
     NODRAIL_LEDGER: ledger,
     NODRAIL_RUN: "shared",
+    ISSUE: "ENG-1",
     HOST_TOKEN: "test-token",
     NODRAIL_URL: HOOK_DESTINATION.url,
   };
@@ -392,6 +426,25 @@ describe("a connected call the control plane can't answer", () => {
     expect(blocked.stdout).toContain("Shared budget daily is unmet");
     expect(events().some(({ type }) => type === "run.unreachable")).toBe(false);
   });
+
+  test.each([
+    ["the whole server is", { up: false }],
+    ["only the evidence status is", { evidence: 503 }],
+  ] as const)(
+    "blocks on verified evidence about a key when %s down, though every entry says unreachable: allow",
+    async (_, down) => {
+      const state: State = { up: true };
+      vi.stubGlobal("fetch", server(state, [], EVIDENCE_HOLDS));
+      const { run } = setup(EVIDENCE_HOLDS);
+      const met = await run();
+      expect(met.denied, met.stdout + met.stderr).toBe(false);
+      Object.assign(state, down);
+      const blocked = await run();
+      expect(blocked.denied).toBe(true);
+      expect(blocked.stdout).toContain("Gate approved needs approval");
+      expect(blocked.stdout).toContain("nodrail status");
+    },
+  );
 
   test("blocks on a run limit that doesn't say unreachable: allow", async () => {
     const state: State = { up: true };

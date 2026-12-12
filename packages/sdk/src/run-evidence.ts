@@ -47,6 +47,15 @@ export type EvidenceReader = {
    * value when the requirement reads one, or null when not asked.
    */
   remote(gate: string, index: number, value?: string): RemoteStatus | null;
+  /** Where a verifier sends evidence, for the command a deny names. */
+  submitTo?: SubmitTo;
+};
+
+/** The workspace's id and the environment, and the keys a branch gives. */
+export type SubmitTo = {
+  workspaceId?: string;
+  environment?: string;
+  branchKeys?: ReadonlySet<string>;
 };
 
 const short = (digest: string) => digest.replace(/^sha256:/, "").slice(0, 12);
@@ -72,6 +81,8 @@ const REASONS: Record<
     `the latest ${need.evidence} ${words} doesn't meet the where conditions`,
   too_few: (need, _status, words) =>
     `fewer than ${need.count} passing ${need.evidence} in a row ${words}${need.max_age ? ` in the last ${need.max_age}` : ""}`,
+  key_mismatch: (need, _status, words) =>
+    `the latest ${need.evidence} ${words} is from a job that can't speak for it as the key is declared now`,
   unpublished: () => "the control plane can't read this requirement",
   unsupported: () =>
     `this control plane doesn't read evidence by key, age or count (it doesn't list ${EVIDENCE_KEYED_FEATURE})`,
@@ -251,19 +262,40 @@ export function evidenceRemedy(
 /** The control plane said nothing about the evidence: sending it again can't help. */
 const NO_ANSWER = new Set(["offline", "error", "unauthorized"]);
 
+/**
+ * Who sends evidence only a verifier may, and the command its job runs. A
+ * job alone can run it, so a person starts the workflow; for a key read from
+ * a branch, on that branch, the only one that may speak for the value.
+ */
+function submitRemedy(need: EvidenceNeed, subject: Subject, to: SubmitTo) {
+  const { workspaceId, environment, branchKeys } = to;
+  const about = subject.kind === "key" ? ` --for ${subject.value}` : "";
+  const on =
+    subject.kind !== "key"
+      ? "on this commit"
+      : `${branchKeys?.has(subject.key) ? "on the branch of" : "for"} ${subject.key} ${subject.value}`;
+  const find = [
+    ...(workspaceId ? [] : ["nodrail whoami --json says the workspace's id"]),
+    ...(environment
+      ? []
+      : ["the environment is the one the policy is published to"]),
+  ].join("; ");
+  return `a person starts the verifier's workflow ${on}, which runs: nodrail evidence submit ${need.evidence}${about} --result <file> --workspace ${workspaceId ?? "<id>"} -e ${environment ?? "<environment>"}${find ? ` (${find})` : ""}`;
+}
+
 /** What to do about an externally-verified requirement, by Cloud's answer. */
 function verifiedRemedy(
   need: EvidenceNeed,
   subject: Subject,
   reason: string | undefined,
+  to: SubmitTo,
 ) {
   if (reason === "unpublished") return "a person publishes it: nodrail apply";
   if (reason === "unsupported")
     return "a person upgrades the control plane, then runs nodrail apply";
   if (reason === undefined || NO_ANSWER.has(reason))
     return "a person checks the connection: nodrail status";
-  const about = subject.kind === "key" ? ` --for ${subject.value}` : "";
-  return `CI submits it: nodrail evidence submit ${need.evidence}${about} --result <file> --workspace <id> -e <environment>`;
+  return submitRemedy(need, subject, to);
 }
 
 /** Read by key, age or count, not as the latest about this revision. */
@@ -332,7 +364,7 @@ export function evidenceShortfall(
       subject.kind === "key" ? subject.value : undefined,
     );
   if (need.authority === "externally-verified")
-    return verifiedShortfall(need, subject, ask());
+    return verifiedShortfall(need, subject, ask(), evidence.submitTo ?? {});
   // A runtime-observed (or weaker) requirement can be met on this machine.
   const local = localShortfall(need, evidence.local(need.evidence), {
     subject,
@@ -349,10 +381,11 @@ function verifiedShortfall(
   need: EvidenceNeed,
   subject: Subject,
   status: RemoteStatus | null,
+  to: SubmitTo,
 ) {
   return status?.met
     ? null
-    : `${remoteReason(need, status, subject)}; ${verifiedRemedy(need, subject, status?.reason_code)}`;
+    : `${remoteReason(need, status, subject)}; ${verifiedRemedy(need, subject, status?.reason_code, to)}`;
 }
 
 /** The requirement in words: only declared values. */

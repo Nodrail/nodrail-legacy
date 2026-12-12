@@ -35,13 +35,21 @@ type Result = {
   validation: "valid" | "invalid" | null;
   authorized_value: Record<string, unknown> | null;
   received_at: Date;
+  /** The branch or tag the job ran on, from its signed token. */
+  ref: string | null;
   verifier: string;
   revoked_at: Date | null;
 };
 
-/** What a requirement reads now: the revision, or a key's value digest. */
+/**
+ * What a requirement reads now: the revision, or a key's value digest, with
+ * whether a job on a ref may speak for that value as the key is declared
+ * now. It is asked again here, so a key declared more strictly since doesn't
+ * leave what was said under the older declaration standing.
+ */
 export type EvidenceSubject =
-  { revision: string } | { key: string; digest: string };
+  | { revision: string }
+  | { key: string; digest: string; speaksFor: (ref: string | null) => boolean };
 
 /**
  * The results about the subject that count, newest first: those received
@@ -63,7 +71,8 @@ function resultsAbout(
         };
   return scope.manager.query(
     `SELECT e.id, e.producer_class, e.contract_digest, e.validation,
-            e.authorized_value, e.received_at, v.name AS verifier, v.revoked_at
+            e.authorized_value, e.received_at, e.provenance->>'ref' AS ref,
+            v.name AS verifier, v.revoked_at
      FROM nodrail.contract_events e
      JOIN nodrail.evidence_verifiers v
        ON v.workspace_id = e.workspace_id AND v.id = e.verifier_id
@@ -89,11 +98,17 @@ function resultsAbout(
 }
 
 /** What one result says of the requirement, first failure first. */
-function judge(need: EvidenceNeed, row: Result): EvidenceReason {
+function judge(
+  need: EvidenceNeed,
+  subject: EvidenceSubject,
+  row: Result,
+): EvidenceReason {
   if (!satisfiesAuthority(row.producer_class, need.authority))
     return "authority";
   if (!need.verifiers.includes(row.verifier)) return "producer_not_allowed";
   if (row.revoked_at) return "verifier_revoked";
+  if ("speaksFor" in subject && !subject.speaksFor(row.ref))
+    return "key_mismatch";
   if (row.contract_digest !== need.contractDigest) return "contract_mismatch";
   if (row.validation !== "valid") return "invalid";
   if (!matchWhere(need.where, row.authorized_value ?? {})) return "where_unmet";
@@ -105,7 +120,8 @@ function judge(need: EvidenceNeed, row: Result): EvidenceReason {
  * in the design's order, first failure first: the subject is known; an
  * event exists for it, recent enough (the last received decides, by `seq`);
  * its producer class reaches the authority; the revision's binding names its
- * verifier; that verifier isn't revoked (retroactively); it was validated
+ * verifier; that verifier isn't revoked (retroactively); for a key, its job
+ * may speak for the value as the key is declared now; it was validated
  * against the pinned contract; it is valid; `where` holds on its value; and
  * as many in a row as `count` asks pass the same way.
  *
@@ -134,8 +150,10 @@ export async function evidenceShortfall(
   const results = await resultsAbout(scope, environmentIds, need, subject);
   const [latest] = results;
   if (!latest) return status("no_event");
-  const reason = judge(need, latest);
+  const reason = judge(need, subject, latest);
   if (reason !== "met") return status(reason, latest);
-  const passing = results.filter((row) => judge(need, row) === "met").length;
+  const passing = results.filter(
+    (row) => judge(need, subject, row) === "met",
+  ).length;
   return status(passing >= (need.count ?? 1) ? "met" : "too_few", latest);
 }

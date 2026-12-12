@@ -85,9 +85,10 @@ with `subject: key.<name>`, `max_age` or `count`.
   migration while such a policy is live.** The server before it
   (`@nodrail/sdk` 0.17) doesn't read the columns that hold the key, the age
   and the count, so anything that asks it about such a requirement as about
-  a revision would be told it is met by the latest evidence alone. Publish a policy without those requirements first. The
-  server in between, with the migration and without the feature, answers none
-  of them, so their gates stay closed.
+  a revision would be told it is met by the latest evidence alone. Publish a
+  policy without those requirements first. The server in between, with the
+  migration and without the feature, answers none of them, so their gates
+  stay closed.
 - During a rolling deploy, a hook that reaches an older server finds the
   requirement unmet, and the deny says the control plane doesn't read it.
 - `apply` refuses to publish such a policy to a server that doesn't list the
@@ -96,13 +97,19 @@ with `subject: key.<name>`, `max_age` or `count`.
   take `feature=evidence.keyed` and, for a requirement about a key,
   `key_value` in place of `subject`. The answer then carries `feature`. Asked
   without it, such a requirement is `NOT_FOUND`, so a hook that doesn't read
-  them is never told it is met. `reason_code` may be `too_few`. Questions and
-  answers about any other requirement are as they were.
+  them is never told it is met. `reason_code` may be `too_few`, or
+  `key_mismatch` when the latest result is from a job that may not speak for
+  the value as the key is declared now. Questions and answers about any other
+  requirement are as they were.
 - `POST /api/v1/evidence` takes `subject: { key, value, project }` for
-  evidence declared about a key, and may refuse with `key-mismatch` or
-  `project-required`. The stored answer's `subject` is then `key.<name>`. A
-  CLI from before this revision sends none, and is refused
-  (`subject-mismatch`): update the CLI in CI too.
+  evidence declared about a key, and may refuse with `key-mismatch`,
+  `project-required` or `policy-unpublished`. The stored answer's `subject`
+  is then `key.<name>`. A CLI from before this revision sends none, and is
+  refused (`subject-mismatch`): update the CLI in CI too.
+- Where a gate needs `externally-verified` evidence, `apply` also writes the
+  workspace's id to `.nodrail/connect.json` (`workspace_id`), for the command
+  a deny names. The hooks of 0.16.1 and 0.17.0 ignore it. A file without it
+  still works, and gains it on the next `apply`.
 - The control plane now runs a key's `branch:` expression, over the branch in
   a CI token's `ref`, and its `pattern`, over a value a job states. Both are
   the ones checked against the grammar when the policy was published.

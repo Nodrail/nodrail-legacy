@@ -42,12 +42,15 @@ type Published = {
   revision: string;
 };
 
-/** The key as that revision's published policy declares it. */
-async function declaredKey(
+/**
+ * The key as that revision's published policy declares it: undefined when
+ * the policy doesn't, null when this environment has no such policy.
+ */
+export async function declaredKey(
   { manager, workspaceId }: Scope,
   { environmentId, projectId, revision }: Published,
   key: string,
-): Promise<KeyDeclaration | undefined> {
+): Promise<KeyDeclaration | undefined | null> {
   const [version]: { run_policy: unknown }[] = await manager.query(
     `SELECT pv.run_policy FROM nodrail.policy_versions pv
      WHERE pv.workspace_id = $1 AND pv.environment_id = $2
@@ -60,33 +63,43 @@ async function declaredKey(
      ORDER BY pv.revision DESC LIMIT 1`,
     [workspaceId, environmentId, projectId, revision],
   );
-  const keys = liveRunPolicy(version?.run_policy)?.keys ?? {};
+  if (!version) return null;
+  const keys = liveRunPolicy(version.run_policy)?.keys ?? {};
   return Object.hasOwn(keys, key) ? keys[key] : undefined;
 }
 
 const BRANCH = "refs/heads/";
 
 /**
- * Refuses a value the key's declaration doesn't allow. A key with a
- * `branch:` source must be the one GitHub's signed `ref` gives by that same
- * expression, so a job on one issue's branch can't speak for another's. Any
- * other value is the job's word, held to the key's pattern: the verifier is
- * what vouches for it.
+ * Whether a job on `ref` may speak for the value, by the key's declaration.
+ * A key with a `branch:` source must be the one GitHub's signed `ref` gives
+ * by that same expression, so a job on one issue's branch can't speak for
+ * another's. Any other value is the job's word, held to the key's pattern:
+ * the verifier is what vouches for it.
  */
+export function speaksFor(
+  declared: KeyDeclaration,
+  { key, value }: { key: string; value: string },
+  ref: string | null,
+) {
+  if (!declared.from.some((source) => sourceKind(source) === "branch"))
+    return matchesPattern(value, declared.pattern);
+  if (!ref?.startsWith(BRANCH)) return false;
+  const branch = ref.slice(BRANCH.length);
+  return (
+    keysFromBranch({ [key]: declared }, branch, { all: true })[key] === value
+  );
+}
+
+/** Refuses a value the job that sends it may not speak for. */
 export async function checkKeyValue(
   scope: Scope,
   published: Published,
-  { key, value }: { key: string; value: string },
+  subject: { key: string; value: string },
   claims: Pick<ActionsClaims, "ref">,
 ) {
-  const declared = await declaredKey(scope, published, key);
-  const said = () => {
-    if (!declared) return null;
-    if (!declared.from.some((source) => sourceKind(source) === "branch"))
-      return matchesPattern(value, declared.pattern) ? value : null;
-    if (!claims.ref.startsWith(BRANCH)) return null;
-    const branch = claims.ref.slice(BRANCH.length);
-    return keysFromBranch({ [key]: declared }, branch, { all: true })[key];
-  };
-  if (said() !== value) throw new EvidenceError("key-mismatch");
+  const declared = await declaredKey(scope, published, subject.key);
+  if (declared === null) throw new EvidenceError("policy-unpublished");
+  if (!declared || !speaksFor(declared, subject, claims.ref))
+    throw new EvidenceError("key-mismatch");
 }

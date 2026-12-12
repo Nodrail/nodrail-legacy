@@ -16,7 +16,7 @@ import {
 } from "@/server/db/context";
 import type { RuntimeContext } from "@/server/db/runtime-context";
 import { requirePolicyOwnership } from "@/server/modules/runtime/policy-revision";
-import { keyValueDigest } from "./key-subject";
+import { declaredKey, keyValueDigest, speaksFor } from "./key-subject";
 import { evidenceShortfall, type EvidenceSubject } from "./shortfall";
 
 /**
@@ -35,6 +35,7 @@ import { evidenceShortfall, type EvidenceSubject } from "./shortfall";
 const pinnedRow = z.object({
   environment_id: z.string(),
   project_id: z.string(),
+  workspace_revision: z.string(),
   evidence: z.string(),
   authority: z.enum([
     "agent-reported",
@@ -95,7 +96,7 @@ async function pinnedStatus(
     await scope.manager.query(
       `SELECT r.environment_id, r.project_id, r.evidence, r.authority,
               r."where", r.subject_key, r.max_age_seconds, r.min_count,
-              b.contract_digest, b.verifiers
+              r.workspace_revision, b.contract_digest, b.verifiers
        FROM nodrail.evidence_requirements r
        JOIN nodrail.evidence_bindings b
          ON b.workspace_id = r.workspace_id
@@ -124,7 +125,7 @@ async function pinnedStatus(
   );
   const [pin] = pins;
   if (!pin) throw new AppError("NOT_FOUND");
-  const subject = subjectAsked(scope.workspaceId, pins, query);
+  const subject = await subjectAsked(scope, pins, query);
   // One revision digest is one content; it may be published to several
   // environments, and evidence submitted to any of them counts.
   const status = await evidenceShortfall(
@@ -150,11 +151,11 @@ async function pinnedStatus(
  * refused otherwise, so a hook that doesn't read keys, ages and counts, or a
  * requirement that changed, is never answered for less than it asks.
  */
-function subjectAsked(
-  workspaceId: string,
+async function subjectAsked(
+  scope: { manager: EntityManager; workspaceId: string },
   pins: z.infer<typeof pinnedRow>[],
   { feature, subject, key_value: value }: EvidenceStatusQuery,
-): EvidenceSubject {
+): Promise<EvidenceSubject> {
   if ((subject === undefined) === (value === undefined))
     throw new AppError("INVALID_INPUT");
   const [pin] = pins;
@@ -169,15 +170,23 @@ function subjectAsked(
     (key !== null && projects.size > 1)
   )
     throw new AppError("NOT_FOUND");
-  return key !== null
-    ? {
-        key,
-        digest: keyValueDigest({
-          workspaceId,
-          projectId: pin!.project_id,
-          key,
-          value: value!,
-        }),
-      }
-    : { revision: subject! };
+  if (key === null) return { revision: subject! };
+  const { environment_id, project_id: projectId, workspace_revision } = pin!;
+  const declared = await declaredKey(
+    scope,
+    {
+      environmentId: environment_id,
+      projectId,
+      revision: workspace_revision,
+    },
+    key,
+  );
+  if (!declared) throw new AppError("NOT_FOUND");
+  const about = { key, value: value! };
+  const { workspaceId } = scope;
+  return {
+    key,
+    digest: keyValueDigest({ workspaceId, projectId, ...about }),
+    speaksFor: (ref) => speaksFor(declared, about, ref),
+  };
 }

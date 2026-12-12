@@ -12,6 +12,7 @@ import type { ProjectApply } from "@/contracts/v1/project-apply";
 import { AppError, withRuntime, withWorkspace } from "@/server/db/context";
 import { EvidenceError } from "@/server/modules/evidence/errors";
 import { ingestEvidence } from "@/server/modules/evidence/ingest";
+import { keyValueDigest } from "@/server/modules/evidence/key-subject";
 import {
   evidenceStatus,
   runtimeEvidenceStatus,
@@ -100,7 +101,10 @@ async function verifierFor(w: TestWorkspace, over: object = {}) {
 }
 
 /** What `nodrail apply` sends for this policy. */
-function applyInput(yaml: string, project = randomUUID()): ProjectApply {
+function applyInput(
+  yaml: string,
+  project: string = randomUUID(),
+): ProjectApply {
   const compiled = compilePolicies([{ name: "rules", text: yaml }]);
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.issues));
   if (compiled.document.version < 4) throw new Error("Expected evidence");
@@ -408,6 +412,12 @@ describe("evidence about a key", () => {
           submit(tagged, "ENG-24", { claims: { ref: "refs/tags/ENG-24" } }),
         ),
       ).toBe("key-mismatch");
+      // As long as `refs/heads/`, so cutting the prefix off blind gives ENG-24.
+      expect(
+        await outcome(
+          submit(tagged, "ENG-24", { claims: { ref: "refs/tags/xENG-24" } }),
+        ),
+      ).toBe("key-mismatch");
     });
 
     test.each([
@@ -473,6 +483,104 @@ test("a key no branch gives is the job's own word, within its pattern", async ()
   expect(await outcome(submit(c, "ENG-9", on))).toBe("stored");
   expect(await reason(c, "ENG-9")).toBe("met");
   expect(await outcome(submit(c, "other", on))).toBe("key-mismatch");
+});
+
+test("one run speaks for several values, once for each", async () => {
+  const c = await connected({ from: "[env:ISSUE]" });
+  const sha = "d".repeat(40);
+  const same = {
+    claims: { ref: "refs/heads/main", run_id: "79", sha },
+    body: { commit: sha },
+  };
+  const about = (value: string) =>
+    submit(c, value, {
+      ...same,
+      body: { ...same.body, subject: { key: "issue", value } },
+    });
+  const first = await about("ENG-1");
+  const second = await about("ENG-2");
+  expect(second).toMatchObject({ replayed: false });
+  expect(second.id).not.toBe(first.id);
+  expect(await about("ENG-1")).toMatchObject({ id: first.id, replayed: true });
+  expect(await reason(c, "ENG-1")).toBe("met");
+  expect(await reason(c, "ENG-2")).toBe("met");
+});
+
+describe("a key declared more strictly since", () => {
+  /** The same project, publishing this policy next. */
+  async function republished(c: Connected, next: Parameters<typeof policy>[0]) {
+    const input = applyInput(policy(next), c.project);
+    const { enrollment } = await publish(c.w, input);
+    return { ...c, input, credential: enrollment!.credential! };
+  }
+  const main = { claims: { ref: "refs/heads/main" } };
+
+  test("what a job said before only counts if it could say it now", async () => {
+    const before = await connected({ from: "[env:ISSUE]" });
+    await submit(before, "ENG-1", main);
+    await submit(before, "ENG-2");
+    expect(await reason(before, "ENG-1")).toBe("met");
+    const after = await republished(before, {});
+    expect(after.contract).toBe(before.contract);
+    expect(await reason(after, "ENG-1")).toBe("key_mismatch");
+    // Sent from the issue's own branch, as the key asks now.
+    expect(await reason(after, "ENG-2")).toBe("met");
+    await submit(after, "ENG-1");
+    expect(await reason(after, "ENG-1")).toBe("met");
+  });
+
+  test("the latest still decides: an older one it could say doesn't open it", async () => {
+    const before = await connected({ from: "[env:ISSUE]" });
+    await submit(before, "ENG-1");
+    await submit(before, "ENG-1", {
+      ...main,
+      body: { value: { status: "refused" } },
+    });
+    const after = await republished(before, {});
+    expect(await reason(after, "ENG-1")).toBe("key_mismatch");
+  });
+
+  test("a stricter pattern is held to what is stored too", async () => {
+    const before = await connected({ from: "[env:ISSUE]" });
+    await submit(before, "other", main);
+    const after = await republished(before, {
+      from: "[env:ISSUE]",
+      pattern: "[A-Z]+-[0-9]+",
+    });
+    expect(await reason(after, "other")).toBe("key_mismatch");
+  });
+});
+
+test("pins with no published policy behind them say so, and answer nothing", async () => {
+  const c = await connected();
+  await submit(c, "ENG-1");
+  await admin.query(
+    `UPDATE nodrail.policy_versions SET managed_revision = $2
+     WHERE workspace_id = $1 AND managed_project_id = $3`,
+    [c.w.id, "0".repeat(64), c.project],
+  );
+  await admin.query(
+    `DELETE FROM nodrail.policy_workspace_locks WHERE workspace_id = $1`,
+    [c.w.id],
+  );
+  expect(await outcome(submit(c, "ENG-1"))).toBe("policy-unpublished");
+  await expect(
+    withWorkspace(c.w.owner, c.w.id, (context) =>
+      evidenceStatus(context, asking(c, aboutKey("ENG-1"))),
+    ),
+  ).rejects.toMatchObject({ code: "NOT_FOUND" });
+});
+
+test("a value's digest is one workspace's, project's and key's", () => {
+  const at = { workspaceId: "w", projectId: "p", key: "k", value: "v" };
+  const digests = [
+    at,
+    { ...at, workspaceId: "w2" },
+    { ...at, projectId: "p2" },
+    { ...at, key: "k2" },
+    { ...at, value: "v2" },
+  ].map(keyValueDigest);
+  expect(new Set(digests).size).toBe(digests.length);
 });
 
 describe("age and count", () => {
@@ -608,6 +716,20 @@ describe("whose evidence it is", () => {
     );
     expect(await reason(second, "ENG-1")).toBe("met");
   });
+});
+
+test("the same lock in two projects doesn't say whose value it is, so it answers nothing", async () => {
+  const c = await connected();
+  await submit(c, "ENG-1");
+  const asPerson = () =>
+    withWorkspace(c.w.owner, c.w.id, (context) =>
+      evidenceStatus(context, asking(c, aboutKey("ENG-1"))),
+    );
+  expect(await asPerson()).toMatchObject({ met: true });
+  const twin = applyInput(c.input.yaml);
+  twin.intended.revision = c.input.intended.revision;
+  await publish(c.w, twin, true);
+  await expect(asPerson()).rejects.toMatchObject({ code: "NOT_FOUND" });
 });
 
 test("applying the same revision again finds its pins as they were", async () => {

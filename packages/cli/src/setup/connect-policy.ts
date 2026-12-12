@@ -33,6 +33,8 @@ type PolicyState = {
   publish: Publication | null;
   changes?: SetupPlan["remoteChanges"];
   enrolled?: AppliedEnrollment;
+  /** The workspace's id, as the control plane says it. */
+  workspaceId?: string;
 };
 
 const short = (digest: string) => digest.slice(0, 12);
@@ -224,7 +226,7 @@ async function reviewPolicy(
         preview,
       ),
     };
-  return { live, inSync, preview, writer, ...served };
+  return { me, live, inSync, preview, writer, ...served };
 }
 
 async function compare(
@@ -244,7 +246,7 @@ async function compare(
 ): Promise<PolicyState> {
   const reviewed = await reviewPolicy(where, declared);
   if (reviewed.failure) return reviewed.failure;
-  const { live, inSync, preview, writer, submission } = reviewed;
+  const { me, live, inSync, preview, writer, submission } = reviewed;
   const { intended } = submission;
   const checks = [
     ...policyChecks(
@@ -271,6 +273,7 @@ async function compare(
   if (needsIntended) checks.push(intendedCheck(intended.revision, writer));
   return {
     checks,
+    workspaceId: me.workspace.id,
     changes: preview ?? undefined,
     enrolled: machine?.enrolled,
     publish: publication(where, submission, {

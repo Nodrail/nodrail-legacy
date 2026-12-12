@@ -235,6 +235,7 @@ export function applySetup(
     runtime?: string;
     usageTelemetry?: boolean;
     usageUnasked?: boolean;
+    workspaceId?: string;
   },
   reviewed: SetupPlan,
   again = "`nodrail apply`",

@@ -12,7 +12,7 @@ import {
   type RemoteConfig,
 } from "./evidence-remote.ts";
 import { currentKeys } from "./hook-keys.ts";
-import { sharedKeys, type KeyValues } from "./keys.ts";
+import { sharedKeys, sourceKind, type KeyValues } from "./keys.ts";
 import { ledgerDirectory, runKey, type Environment } from "./ledger.ts";
 import {
   judgeToolCall,
@@ -27,12 +27,30 @@ import {
   localOnly,
   type EvidenceReader,
   type RemoteStatus,
+  type SubmitTo,
 } from "./run-evidence.ts";
 import type { EvidenceNeed } from "./accountable-document.ts";
 
 const hasEvidence = (document: PolicyDocument) =>
   isAccountable(document) &&
   document.gates.some((gate) => evidenceOf(gate).length > 0);
+
+/**
+ * What a deny names for a verifier's job: the workspace and environment, and
+ * the keys some `branch:` source gives, which the job's own branch decides.
+ */
+const submitTo = (
+  document: PolicyDocument,
+  config: RemoteConfig | null,
+): SubmitTo => ({
+  workspaceId: config?.workspaceId,
+  environment: config?.environment,
+  branchKeys: new Set(
+    Object.entries(keysOf(document)).flatMap(([name, { from }]) =>
+      from.some((source) => sourceKind(source) === "branch") ? [name] : [],
+    ),
+  ),
+});
 
 /** Local events, read at most once per evidence. */
 function localReader(ledger: string | null) {
@@ -105,16 +123,17 @@ export async function hookEvidence(
   const ledger = ledgerOf(cwd, input.env);
   const local = localReader(ledger);
   const found = new Map<string, { status: RemoteStatus; value?: string }>();
+  const config =
+    input.config === undefined ? configOf(input.file, input.env) : input.config;
   const reader: EvidenceReader = {
     local,
+    submitTo: submitTo(options.document, config),
     // An answer counts only for the key value it was asked about.
     remote: (gate, index, value) => {
       const answer = found.get(`${gate}#${index}`);
       return answer && answer.value === value ? answer.status : null;
     },
   };
-  const config =
-    input.config === undefined ? configOf(input.file, input.env) : input.config;
   if (!config || !ledger || event?.hook_event_name !== "PreToolUse")
     return reader;
   const revision = subjectReader(options.document, cwd);

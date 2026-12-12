@@ -852,7 +852,7 @@ describe("Cloud's answer for externally verified evidence", () => {
     const { evidenceShortfall: withRemedy } =
       await import("../src/run-evidence");
     const evidenceShortfall = (...args: Parameters<typeof withRemedy>) =>
-      withRemedy(...args)?.replace(/; (run |CI submits it: ).*$/, "") ?? null;
+      withRemedy(...args)?.replace(/; (run |a person ).*$/, "") ?? null;
     const { fetchEvidenceStatus } = await import("../src/evidence-remote");
     const need = {
       evidence: "ci-tests",

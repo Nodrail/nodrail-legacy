@@ -21,6 +21,7 @@ type Policy = {
   level?: number;
   about?: string;
   share?: string;
+  from?: string;
   producers?: string;
   authority?: string;
   subject?: string;
@@ -31,6 +32,7 @@ const policy = ({
   level = 13,
   about = KEY,
   share = ", share: cloud",
+  from = "[env:ISSUE]",
   producers = VERIFIER,
   authority = "externally-verified",
   subject = about,
@@ -39,7 +41,7 @@ const policy = ({
 }: Policy = {}) => `- required_engine_version: ${level}
 - contracts:
     keys:
-      issue: { from: [env:ISSUE]${share} }
+      issue: { from: ${from}${share} }
     shapes:
       approval: { properties: { status: { values: [approved, refused] } } }
     evidence:
@@ -168,6 +170,7 @@ const folder = () => {
   return path;
 };
 
+const WORKSPACE = "11111111-1111-4111-8111-111111111111";
 const now = new Date("2026-12-12T12:00:00Z");
 const push = {
   agentId: "main",
@@ -196,15 +199,20 @@ async function pushing(
     pinned = issue,
     ledger = folder(),
     history = AGE,
+    from,
+    place = { workspaceId: WORKSPACE, environment: "development" },
+    document = documentOf({ history, from }),
   }: {
     issue?: string;
     pinned?: string;
     ledger?: string;
     history?: string;
+    from?: string;
+    place?: { workspaceId?: string; environment?: string };
+    document?: ReturnType<typeof documentOf>;
   } = {},
 ) {
   const asked: URL[] = [];
-  const document = documentOf({ history });
   const reader = await hookEvidence(
     JSON.stringify({
       hook_event_name: "PreToolUse",
@@ -225,6 +233,7 @@ async function pushing(
         url: "https://nodrail.example",
         token: "t",
         workspaceRevision: "rev-1",
+        ...place,
         fetch: (async (url: string) => {
           asked.push(new URL(url));
           return reply();
@@ -277,6 +286,18 @@ describe("asking the control plane", () => {
     expect(said).toContain("this run has no issue");
   });
 
+  test("a key that stays on the machine is never sent, whatever the policy got here as", async () => {
+    const document = structuredClone(documentOf()) as ReturnType<
+      typeof documentOf
+    > & { keys: Record<string, { share: string }> };
+    document.keys.issue!.share = "local";
+    const { asked, outcome } = await pushing(() => Response.json(answer()), {
+      document,
+    });
+    expect(asked).toEqual([]);
+    expect(outcome).toBe("deny");
+  });
+
   test.each([
     [
       "answers met without saying it read them",
@@ -324,12 +345,14 @@ describe("asking the control plane", () => {
     );
   });
 
-  test("a deny names the value, the age and the command that sends it", async () => {
-    const none = await pushing(() =>
-      Response.json(answer({ met: false, reason_code: "no_event" })),
-    );
-    expect(none.said).toContain(
-      "no approval for issue ENG-1 newer than 1h; CI submits it: nodrail evidence submit approval --for ENG-1 --result <file> --workspace <id> -e <environment>",
+  const none = () =>
+    Response.json(answer({ met: false, reason_code: "no_event" }));
+  const COMMAND = `nodrail evidence submit approval --for ENG-1 --result <file> --workspace ${WORKSPACE} -e development`;
+
+  test("a deny names the value, the age, who acts and the exact command", async () => {
+    const { said } = await pushing(none);
+    expect(said).toContain(
+      `no approval for issue ENG-1 newer than 1h; a person starts the verifier's workflow for issue ENG-1, which runs: ${COMMAND}`,
     );
     const few = await pushing(
       () => Response.json(answer({ met: false, reason_code: "too_few" })),
@@ -338,5 +361,31 @@ describe("asking the control plane", () => {
     expect(few.said).toContain(
       "fewer than 2 passing approval in a row for issue ENG-1",
     );
+  });
+
+  test("for a key read from a branch, the workflow runs on that branch", async () => {
+    const { said } = await pushing(none, {
+      from: '[env:ISSUE, "branch:([A-Z]+-[0-9]+)"]',
+    });
+    expect(said).toContain(
+      `a person starts the verifier's workflow on the branch of issue ENG-1, which runs: ${COMMAND}`,
+    );
+  });
+
+  test("without the workspace's id here, it says where the id is", async () => {
+    const { said } = await pushing(none, { place: {} });
+    expect(said).toContain(
+      "nodrail evidence submit approval --for ENG-1 --result <file> --workspace <id> -e <environment> (nodrail whoami --json says the workspace's id; the environment is the one the policy is published to)",
+    );
+  });
+
+  test("a claim from before the key was stricter is told apart", async () => {
+    const { said } = await pushing(() =>
+      Response.json(answer({ met: false, reason_code: "key_mismatch" })),
+    );
+    expect(said).toContain(
+      "the latest approval for issue ENG-1 is from a job that can't speak for it as the key is declared now",
+    );
+    expect(said).toContain(COMMAND);
   });
 });

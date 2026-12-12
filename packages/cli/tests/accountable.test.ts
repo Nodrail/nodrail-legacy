@@ -535,6 +535,20 @@ describe("externally verified evidence about a key", () => {
     expect(refused.code).toBe(SUBMIT_EXIT.rejected);
     expect(refused.err).toContain("Cloud refused approval: key-mismatch");
     expect(refused.err).toContain("the branch the job runs on");
+    const unpublished = await submitting(
+      BY_KEY(FROM_BRANCH),
+      { GITHUB_REF: "refs/heads/ENG-1" },
+      {
+        answer: Response.json(
+          { error: { code: "policy-unpublished" } },
+          { status: 422 },
+        ),
+      },
+    );
+    expect(unpublished.err).toContain(
+      "has no published policy for this project",
+    );
+    expect(unpublished.err).toContain("nodrail apply");
   });
 
   test("contracts explain says who gives the value and whose clock it is", async () => {
