@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { SecretRef } from "./connections.ts";
 import { redact } from "./redact.ts";
 
-const parsedUrl = (value: string) => {
+const asUrl = (value: string) => {
   try {
     return new URL(value);
   } catch {
@@ -13,13 +13,41 @@ const parsedUrl = (value: string) => {
   }
 };
 
+/** A host with a label in `xn--` form; one ending in a digit may be an IP. */
+const XN_HOST = /^(?=(?:.*\.)?xn--)(?:[a-z0-9-]+\.)*[a-z][a-z0-9-]*$/;
+const STAND_IN = "stand-in.invalid";
+
+/**
+ * The URL, and the address it stands for, the same on every Node. Which
+ * `xn--` names exist depends on the Unicode tables each Node carries (22
+ * refuses `xn--a-ecp`, 24 takes it), and a lock made on one machine has to
+ * read the same on another. So such a host is checked by its letters alone,
+ * and the rest is parsed beside a plain name. A `%` in a host could hide
+ * one, so it is refused.
+ */
+function parsedUrl(value: string) {
+  const [, scheme, host, rest] =
+    /^([a-z]+:\/\/)([^/?#:]*)(.*)$/s.exec(value) ?? [];
+  if (host === undefined || host.includes("%")) return null;
+  const name = host.toLowerCase();
+  const named = /(?:^|\.)xn--/.test(name);
+  if (named && !XN_HOST.test(name)) return null;
+  const url = asUrl(named ? scheme + STAND_IN + rest : value);
+  if (url === null) return null;
+  // Node 24 encodes a path's `^`, and 22 leaves it.
+  const href = url.href.replace(/^[^?]*/, (path) =>
+    path.replaceAll("^", "%5E"),
+  );
+  return { url, href: named ? href.replace(STAND_IN, name) : href };
+}
+
 /** This machine's own names, where a host may use plain http. */
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export const isHttps = (value: string) =>
-  parsedUrl(value)?.protocol === "https:";
+  parsedUrl(value)?.url.protocol === "https:";
 const isLoopback = (value: string) => {
-  const url = parsedUrl(value);
+  const url = parsedUrl(value)?.url;
   return url?.protocol === "http:" && LOOPBACK.has(url.hostname);
 };
 
@@ -37,13 +65,13 @@ const PLAIN = /^[a-z]+:\/\/(?![/\\])[\x21-\x5b\x5d-\x7e]+$/;
 
 function addressProblem(value: string) {
   if (!PLAIN.test(value)) {
-    const host = parsedUrl(value)?.hostname ?? "";
+    const host = asUrl(value)?.hostname ?? "";
     return /(?:^|\.)xn--/.test(host)
       ? `${PLAIN_RULE}. This host is ${host}`
       : PLAIN_RULE;
   }
-  const url = parsedUrl(value);
-  return url !== null &&
+  const url = parsedUrl(value)?.url;
+  return url !== undefined &&
     (isHttps(value) || isLoopback(value)) &&
     url.username === "" &&
     url.password === "" &&
@@ -54,7 +82,7 @@ function addressProblem(value: string) {
 
 /**
  * The address as a URL parser reads it, which is the one checked and the
- * one called: `https://example.com%2eother.com/` is `example.com.other.com`.
+ * one called: `https://Example.com:443/a/../b` is `https://example.com/b`.
  * Only a bare host keeps its missing last slash, which changes nothing.
  * Text that is no address comes back as it is.
  */
@@ -97,7 +125,7 @@ const looksSecret = (name: string, value: string, text: string) =>
 /** Whether part of the URL is one: its query as the server decodes it. */
 const secretInUrl = (url: string) =>
   redact(url) !== url ||
-  [...(parsedUrl(url)?.searchParams ?? [])].some(([name, value]) =>
+  [...(parsedUrl(url)?.url.searchParams ?? [])].some(([name, value]) =>
     looksSecret(name, value, `${name}=${value}`),
   );
 

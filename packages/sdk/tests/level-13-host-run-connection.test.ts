@@ -135,7 +135,12 @@ describe("a remote server's address is the one a reviewer reads", () => {
       "https://h.example:99999/",
       "https://[bad]/",
       "https://1.2.3.999/",
-      "https://xn--a-ecp.example/",
+      "https://mcp.example.com%2eevil.example/",
+      "https://%78n--bcher-kva.example/",
+      "https://xn--a.1/",
+      "https://xn--a_b.example/",
+      "https://me@xn--bcher-kva.example/",
+      "https://xn--bcher-kva.example:99999/",
     ])
       for (const fields of [{ url }, { url, sign_in: "host" }])
         expect(refusal(fields), url).toContain("An https:// URL");
@@ -160,9 +165,19 @@ describe("a remote server's address is the one a reviewer reads", () => {
   test.each([
     ["HOST", "https://MCP.Example.com:443/mcp", "https://mcp.example.com/mcp"],
     [
-      "%",
-      "https://mcp.example.com%2eevil.example/",
-      "https://mcp.example.com.evil.example/",
+      "an xn-- name, whichever names this Node knows",
+      "https://XN--A-ECP.example:443/a/../b?x=1",
+      "https://xn--a-ecp.example/b?x=1",
+    ],
+    [
+      "a ^, whichever way this Node writes it",
+      "https://mcp.example.com/a^b?c=^",
+      "https://mcp.example.com/a%5Eb?c=^",
+    ],
+    [
+      "a bare xn-- name",
+      "https://mcp.xn--bcher-kva.example",
+      "https://mcp.xn--bcher-kva.example",
     ],
     ["..", "https://mcp.example.com/a/../b", "https://mcp.example.com/b"],
     ["number", "https://2130706433/mcp", "https://127.0.0.1/mcp"],
