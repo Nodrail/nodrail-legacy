@@ -239,10 +239,12 @@ a project or an environment, and takes a policy with a limit
 - Each place is a row of `active_calls`, unique by installation, call and
   limit, taken under the same lock as every limit's. It is held until its
   hook says it ended, its session ends, or 10 minutes have passed.
-- **An older hook with this server:** one below engine level 12 refuses the
-  policy. One that knows the level but not `calls` is refused at each tool
-  call (`INVALID_INPUT`, told to update), as its silence could hide a call
-  the limit matches. Update the hooks before publishing such a limit.
+- **An older hook with this server** blocks every call under such a policy.
+  Below engine level 12 it refuses the policy, and one that knows the level
+  but not this change can't compile `count: calls` with `across: environment`.
+  With `across: project` this server refuses each of its tool calls
+  (`INVALID_INPUT`, told to update), as its silence could hide a call the
+  limit matches. Update the hooks before publishing such a limit.
 - **This hook with an older server:** `apply` and `rules push` refuse to
   publish the limit to a server that doesn't list `limit.calls`. If the
   server is rolled back under a published one, it ignores `calls` and
