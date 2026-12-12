@@ -146,7 +146,7 @@ export function policyNotes(
   runtime: Runtime,
 ) {
   return [
-    ...checkGateNotes(input, policy.text ?? ""),
+    ...checkGateNotes(input, policy.text ?? "", runtime),
     ...keyNeedNotes(policy.text),
     ...connectedQueryNotes(policy),
     ...tierNotes({

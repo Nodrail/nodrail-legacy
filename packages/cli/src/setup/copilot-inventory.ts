@@ -2,6 +2,7 @@ import { json } from "./hook-settings.ts";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Env } from "../config.ts";
+import { SKILL_FOLDERS } from "../import/places.ts";
 import { COPILOT_HOOKS, COPILOT_MCP } from "./copilot.ts";
 import {
   definitions,
@@ -71,7 +72,7 @@ export function copilotUnmanaged(input: {
   return [
     ...definitions(project, owned, {
       agents: { folder: ".github/agents", ending: ".agent.md" },
-      skills: [".github/skills", ".agents/skills", ".claude/skills"],
+      skills: SKILL_FOLDERS.copilot,
     }),
     ...definitions(project, owned, {
       agents: { folder: ".claude/agents", ending: ".md" },

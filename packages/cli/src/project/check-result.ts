@@ -5,10 +5,25 @@
 import { createHash } from "node:crypto";
 import type { EvidenceContract } from "@nodrail/sdk";
 import { checkValue, PAYLOAD_BYTES } from "@nodrail/sdk/contracts";
-import { CHECK_OBSERVATION, type declaredChecks } from "@nodrail/sdk/yaml";
+import { CHECK_OBSERVATION, declaredChecks } from "@nodrail/sdk/yaml";
+import { parse } from "yaml";
 import type { z } from "zod";
 
 export type CheckConfig = z.infer<typeof declaredChecks>[string];
+
+/** The checks nodrail.yaml declares, or none when it can't be read. */
+export function manifestChecks(
+  manifest: string | null,
+): Map<string, CheckConfig> {
+  try {
+    const checks = declaredChecks.safeParse(
+      (parse(manifest ?? "") as { checks?: unknown } | null)?.checks ?? {},
+    );
+    return new Map(checks.success ? Object.entries(checks.data) : []);
+  } catch {
+    return new Map();
+  }
+}
 
 /** What the check runner observed of one run. */
 export type CheckObservation = {
