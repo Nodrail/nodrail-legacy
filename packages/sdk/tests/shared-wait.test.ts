@@ -2,7 +2,8 @@
 // hook asks again until a slot is had or its seconds are up, and holds
 // nothing meanwhile.
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { POLL_AT_LEAST_MS } from "../src/shared-wait.ts";
+import type { RunLimit } from "../src/coordination-rules.ts";
+import { askWaiting, POLL_AT_LEAST_MS } from "../src/shared-wait.ts";
 import { connected, limit, POLICY, MACHINE } from "./support/connected-hook.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -83,8 +84,26 @@ describe("a call that finds a shared limit full", () => {
 });
 
 describe("how often a waiting call asks", () => {
-  test("at most once a second, and not all at the same moment", async () => {
-    const pauses = new Set<number>();
+  test("chance spreads the tries over a second more", async () => {
+    const random = vi.spyOn(Math, "random");
+    const pauseAt = async (chance: number) => {
+      random.mockReturnValue(chance);
+      const asked: number[] = [];
+      await askWaiting(async () => {
+        asked.push(performance.now());
+        return asked.length > 1 ? { admitted: true } : { full: "heavy" };
+      }, [{ id: "heavy", max: 1, wait: 5 } as RunLimit]);
+      return asked[1]! - asked[0]!;
+    };
+    try {
+      expect(await pauseAt(0)).toBeLessThan(1_500);
+      expect(await pauseAt(0.9)).toBeGreaterThan(1_800);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  test("at most once a second each", async () => {
     const hook = connected(waiting(3));
     await hook.shell("c1");
     const before = hook.state.asked.length;
@@ -96,9 +115,8 @@ describe("how often a waiting call asks", () => {
       const mine = times.filter((_, i) => asked[i]!.call === call);
       expect(mine.length).toBeGreaterThan(1);
       expect(mine.length).toBeLessThanOrEqual(4);
-      pauses.add(Math.round(mine[1]! - mine[0]!));
+      expect(mine[1]! - mine[0]!).toBeGreaterThan(950);
     }
-    expect(pauses.size).toBeGreaterThan(1);
     expect(POLL_AT_LEAST_MS).toBeGreaterThanOrEqual(1_000);
   });
 
@@ -115,6 +133,16 @@ describe("how often a waiting call asks", () => {
     expect(hook.events().some(({ type }) => type === "run.unreachable")).toBe(
       false,
     );
+  });
+
+  test("one still in the way at its end: denied for the full limit, with the holder", async () => {
+    const hook = connected(waiting(2, "  unreachable: allow\n"));
+    await hook.shell("c1");
+    setTimeout(() => (hook.state.busy = 9), 300);
+    const second = await hook.shell("c2");
+    expect(second.denied).toBe(true);
+    expect(second.stdout).toContain("feat/a");
+    expect(second.stdout).not.toContain("Counted elsewhere");
   });
 });
 

@@ -388,7 +388,7 @@ function holderReason(limit: FullRunLimit) {
   if (limit.connected && count === "calls")
     return {
       oldest,
-      free: `It is given back when that call finishes or, except on Codex, its session's turn ends; else its lease runs out ${within(holder.expires_in_seconds)} from now. Stopping that run in the console frees it now.`,
+      free: `It is given back when that call finishes or, on Claude Code, its session's turn ends; else its lease runs out ${within(holder.expires_in_seconds)} from now. A person who stops that run in the console frees it now; all the run's calls are then denied until it is resumed, and the command already running goes on.`,
     };
   if (limit.connected)
     return {
@@ -407,7 +407,7 @@ function holderReason(limit: FullRunLimit) {
   if (count === "calls")
     return {
       oldest,
-      free: `It is given back when that call finishes or, except on Codex, its session's turn ends; else its lease runs out ${within(holder.expires_in_seconds)} from now.${ended}`,
+      free: `It is given back when that call finishes or, on Claude Code, its session's turn ends; else its lease runs out ${within(holder.expires_in_seconds)} from now.${ended}`,
     };
   const stop = holder.run
     ? `Stop that run (nodrail stop ${holder.run} --reason <why>)`

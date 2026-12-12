@@ -98,14 +98,6 @@ export function dispatchEnd(event: Event) {
 }
 
 /**
- * Whether a call's outcome names its tool as its start did, so a limit's
- * matcher reads both alike. Copilot's result keeps Copilot's own names and
- * arguments, which only its starts are translated from.
- */
-export const outcomeNamesTool = (host: string | undefined) =>
-  host !== "copilot";
-
-/**
  * The session whose synchronous dispatches this event ends: a dispatch
  * still held then never ran, or was cut short without an outcome.
  *

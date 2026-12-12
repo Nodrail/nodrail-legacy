@@ -245,6 +245,18 @@ a project or an environment, and takes a policy with a limit
   With `across: project` this server refuses each of its tool calls
   (`RULE_CHANGED`, told to update), as its silence could hide a call the
   limit matches. Update the hooks before publishing such a limit.
+- **An older hook doesn't count `across: machine` in a connected project,**
+  if it knows the level but not this change. It leaves the limit to the
+  control plane, which leaves it to the hook, so nothing counts it and no
+  call is refused. No released version does this, only builds from source.
+  Update those before publishing a limit `across: machine`.
+- A limit that counts calls and is too busy to count one within 250 ms
+  answers 409 `LIMIT_BUSY`. Session and dispatch limits still answer 503,
+  which a hook takes for an outage and, with `unreachable: allow`, goes past. An older hook blocks the call on any 409,
+  with a message about access status instead of this one's.
+- Hosts on different versions of a policy never pass a limit together when
+  one counts it across their project and the other across the environment.
+  All server processes must have this change for that.
 - **This hook with an older server:** `apply` and `rules push` refuse to
   publish the limit to a server that doesn't list `limit.calls`. If the
   server is rolled back under a published one, it ignores `calls` and

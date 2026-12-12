@@ -129,8 +129,13 @@ export async function checkAccess(
       }),
     };
   }
-  if (!response.ok)
-    return refusing((await policyRefusal(response)) ?? unavailable);
+  if (!response.ok) {
+    const said = await policyRefusal(response);
+    return {
+      ...(said?.code === "LIMIT_BUSY" ? { undecided: "busy" as const } : {}),
+      ...refusing(said?.message ?? unavailable),
+    };
+  }
   try {
     const reply = accessReply.parse(await response.json());
     return answered(reply, settings, asking);

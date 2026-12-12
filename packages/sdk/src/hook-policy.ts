@@ -133,7 +133,7 @@ async function pullPolicy(
   if (!response.ok)
     return {
       refusal:
-        (await policyRefusal(response)) ??
+        (await policyRefusal(response))?.message ??
         `policy fetch returned HTTP ${response.status}`,
     };
   const payload = await response.text().catch(() => undefined);

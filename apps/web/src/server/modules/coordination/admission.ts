@@ -209,15 +209,25 @@ async function holders(
   );
 }
 
-/** Queues on a (limit, value) until the call commits; a busy one fails it. */
+/**
+ * Queues on a (limit, value) until the call commits; a busy one fails it.
+ * One counted across a project also shares the environment's lock, which a
+ * host pinned to a version that counts it across the environment takes
+ * alone: that host counts this project's calls too. Projects don't wait for
+ * each other.
+ */
 async function queue(context: RuntimeContext, limit: RunLimit, value: string) {
-  const scope = limit.across === "project" ? scoped(limit, context)[1] : "";
-  await context.manager.query(
-    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-    [
-      `run-limit:${context.workspaceId}:${context.environmentId}:${limit.id}:${scope ?? ""}:${digest(context, value)}`,
-    ],
-  );
+  const project =
+    limit.across === "project" ? context.enrollmentProjectId : null;
+  const lock = (scope: string, shared = "") =>
+    context.manager.query(
+      `SELECT pg_advisory_xact_lock${shared}(hashtextextended($1, 0))`,
+      [
+        `run-limit:${context.workspaceId}:${context.environmentId}:${limit.id}:${scope}:${digest(context, value)}`,
+      ],
+    );
+  if (project) await lock("", "_shared");
+  await lock(project ?? "");
 }
 
 /**

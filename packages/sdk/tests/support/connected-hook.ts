@@ -102,8 +102,12 @@ const answering = (ms: number, signal?: AbortSignal | null) =>
     });
   });
 
+/** As the control plane says it of a call a limit counts. */
 const busy = () =>
-  Response.json({ error: { code: "BUSY", message: "BUSY" } }, { status: 503 });
+  Response.json(
+    { error: { code: "LIMIT_BUSY", message: "Counted elsewhere. Retry." } },
+    { status: 409 },
+  );
 
 /** What the access check answers, or how it fails. */
 async function accessAnswer(
@@ -177,7 +181,7 @@ export function connected(
   writeFileSync(sender, "");
   const compiled = compilePolicies([{ name: "rules.yaml", text: policy }]);
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.issues));
-  const { document } = compiled;
+  let { document } = compiled;
   const state: Server = { held: new Set(), asked: [] };
   vi.stubGlobal("fetch", controlPlane(state, policy));
   const ledger = join(root, "runs");
@@ -230,6 +234,12 @@ export function connected(
     shell,
     outcome,
     last,
+    /** Another policy is applied here. */
+    apply: (next: string) => {
+      const applied = compilePolicies([{ name: "rules.yaml", text: next }]);
+      if (!applied.ok) throw new Error(JSON.stringify(applied.issues));
+      document = applied.document;
+    },
     /** The folder of the run's ledger. */
     ledger,
     events: () => readRun(ledger, "shared"),

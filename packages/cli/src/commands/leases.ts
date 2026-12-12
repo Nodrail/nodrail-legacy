@@ -55,7 +55,7 @@ function leaseDirectory(command: Command) {
  * here, and only its own session gives it back.
  */
 const SHARED =
-  "A connected project's limits across the project or environment are counted by its control plane, not here. A call's place there is given back when the call finishes or, except on Codex, its session's turn ends, and runs out 10 minutes after the call started; to free one now, stop its run in the console.";
+  "A connected project's limits across the project or environment are counted by its control plane, not here. A call's place there is given back when the call finishes or, on Claude Code, its session's turn ends, and runs out 10 minutes after the call started; to free one now, stop its run in the console: all the run's calls are then denied until a person resumes it, and the command already running goes on.";
 
 const where = (command: Command) =>
   command.values.machine

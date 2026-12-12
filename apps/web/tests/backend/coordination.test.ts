@@ -1572,6 +1572,65 @@ describe("an enrolled project next to installations for the whole environment", 
     expect(refused.json.run_limit).not.toHaveProperty("retry_after");
   });
 
+  test("two hosts of a project, one pinned to counting a limit across it and one across the environment, never pass it together", async () => {
+    const { w, project, tokens } = await enrolled();
+    const other = await createAgent(w, "second-host", [w.owner]);
+    await admin.query(
+      `UPDATE nodrail.installations SET enrollment_project_id = $2,
+         enrollment_machine_id = $3 WHERE id = $1`,
+      [other.installationId, project, randomUUID()],
+    );
+    const second = await issueToken(w, other);
+    const calls = (across: string) => `- required_engine_version: 12
+- run_limit: Heavy
+  id: heavy
+  max_active_runs: 1
+  count: calls
+  across: ${across}
+  command: { prefix: pnpm test }
+`;
+    // One host already has the second version, the other still the first.
+    for (const policy of [calls("project"), calls("environment")])
+      await withWorkspace(w.owner, w.id, async (context) => {
+        const planned = await plan(context, w.environmentId, policy);
+        expect(planned.issues).toEqual([]);
+        await publishPlanned(context, w.environmentId, planned, {
+          source: policy,
+          managed: {
+            project_id: project,
+            revision: REVISION,
+            policy_revision: sha(policy),
+          },
+        });
+      });
+    const ask = (token: string, i: string, across: string) =>
+      access(
+        token,
+        { run: `feat/${i}`, session: session(), event: "PreToolUse" },
+        {
+          call: `claude-code:${i}`,
+          calls: "heavy",
+          policy_digest: sha(calls(across)),
+          workspace_revision: REVISION,
+        },
+      );
+    for (let round = 0; round < 25; round++) {
+      const answers = await Promise.all([
+        ask(tokens.project, `p${round}`, "project"),
+        ask(second, `e${round}`, "environment"),
+      ]);
+      const counted = answers.filter(
+        ({ json }) =>
+          (json as { calls_counted?: string[] }).calls_counted?.length,
+      );
+      expect(counted.length).toBe(1);
+      await admin.query(
+        `DELETE FROM nodrail.active_calls WHERE workspace_id = $1`,
+        [w.id],
+      );
+    }
+  });
+
   test("run limits across: project count each project apart from the environment", async () => {
     const { w, project, tokens, check } = await enrolled();
     const p1 = { run: "feat/p1", session: session() };

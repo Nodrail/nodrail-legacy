@@ -117,8 +117,8 @@ export function accessChecks(
       await askWaiting(
         (within = timeoutMs) =>
           checkAccess(config, settings, { ...asking, timeoutMs: within }),
-        // Watched, nothing is refused, so nothing waits.
-        waits && !watch ? sharedLimits(document) : [],
+        // Watched, a full limit refuses nothing, so nothing waits for it.
+        waits ? sharedLimits(document) : [],
       ),
       event,
       { place, env, host, now },

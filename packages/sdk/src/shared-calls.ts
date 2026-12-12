@@ -16,7 +16,7 @@ import {
   countsCalls,
   type RunLimit,
 } from "./coordination-rules.ts";
-import { outcomeNamesTool, turnEnd } from "./host-dispatch.ts";
+import { turnEnd } from "./host-dispatch.ts";
 import { turnEndsCalls } from "./lease-give-back.ts";
 import { cannot, combined, type RunLimitAnswer } from "./limit-values.ts";
 import { runLimitsOf, type PolicyDocument } from "./policies.ts";
@@ -52,7 +52,11 @@ export const sharedCallLimits = (document: PolicyDocument) =>
  * What an event says to a control plane that counts calls. A call that
  * starts names the limits it matches, even none, so one that names nothing
  * is told apart from a hook that doesn't know to say. One whose end is
- * never seen is refused here and not asked for.
+ * never seen is refused here and not asked for. Every outcome is told,
+ * matched or not: another hook may have rewritten the call, the policy may
+ * have changed while it ran, and Copilot names its tools otherwise there, so
+ * its start can't be told from it. The control plane knows the calls it
+ * counted.
  */
 export function sharedCalls(
   event: Event,
@@ -63,10 +67,10 @@ export function sharedCalls(
   if (!limits.length) return nothing;
   const agent = nonEmptyText(event.agent_id);
   const subagent = agent ? { subagent: sessionRef(agent) } : {};
-  const matching = () =>
-    limits.filter((limit) => holdsSlot(limit, event, place.host, place.now));
   if (event.hook_event_name === "PreToolUse") {
-    const matched = matching();
+    const matched = limits.filter((limit) =>
+      holdsSlot(limit, event, place.host, place.now),
+    );
     const start: CallStart | CallUncounted | null = matched.length
       ? callStart(event)
       : null;
@@ -85,11 +89,7 @@ export function sharedCalls(
     };
   }
   const ended = endedBy(event, place.host);
-  // Only a call that held a place has one to give back, where its outcome
-  // can be matched as its start was.
-  const held =
-    ended !== "call" || !outcomeNamesTool(place.host) || matching().length > 0;
-  if (!ended || !held) return nothing;
+  if (!ended) return nothing;
   return { ...nothing, sent: { ended, ...subagent } };
 }
 

@@ -6,6 +6,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { GET as accessRoute } from "@/app/api/v1/runtime/access/route";
+import { withWorkspace } from "@/server/db/context";
+import { pauseAgent } from "@/server/modules/agents";
 import { sweepCoordination } from "@/server/maintenance/coordination";
 import { dispatch, publish } from "./runs-world";
 import {
@@ -96,6 +98,14 @@ async function published(...limits: string[]) {
     second: await issueToken(w, other),
   };
 }
+/** A person stops a run. */
+const stopRun = (w: TestWorkspace, key: string) =>
+  admin.query(
+    `UPDATE nodrail.runs
+     SET stopped_at = now(), stop_reason = 'enough', stopped_by = $2
+     WHERE workspace_id = $1 AND key = $3`,
+    [w.id, w.owner.userId, key],
+  );
 const held = async (w: TestWorkspace) =>
   (
     await admin.query(
@@ -269,6 +279,57 @@ describe("a run limit that counts calls", () => {
       expect((await access(token, at("feat/a"), { event })).status).toBe(200);
   });
 
+  test("a stopped run's call and a paused agent's take no place", async () => {
+    const { w, token } = await published();
+    const a = at("feat/a");
+    await dispatch(token, "dev", { key: a.run });
+    await stopRun(w, a.run);
+    const stopped = await starts(token, a, "claude-code:c1");
+    expect(stopped.json.run_stopped).not.toBeNull();
+    expect(stopped.json.calls_counted).toBeUndefined();
+    expect(await held(w)).toBe(0);
+    await withWorkspace(w.owner, w.id, (context) => pauseAgent(context, "bot"));
+    const paused = await starts(token, at("feat/b"), "claude-code:c2");
+    expect(paused.json).toMatchObject({ paused: true });
+    expect(await held(w)).toBe(0);
+  });
+
+  test("a call that can't be counted in time is told to retry, not that the server is down", async () => {
+    const { w, token } = await published(
+      limit("heavy"),
+      `- run_limit: Sessions
+  id: sessions
+  max_active_runs: 9
+  across: environment
+`,
+    );
+    const other = admin.createQueryRunner();
+    // Another admission holds the limit, as its own transaction would.
+    const hold = (id: string) =>
+      other.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+        `run-limit:${w.id}:${w.environmentId}:${id}::${sha(`${w.id}\n`)}`,
+      ]);
+    await other.startTransaction();
+    try {
+      await hold("heavy");
+      const busy = await starts(token, at("feat/a"), "claude-code:c1");
+      // Not a 5xx, which a hook takes for an outage.
+      expect(busy.status).toBe(409);
+      expect(busy.json.error).toMatchObject({ code: "LIMIT_BUSY" });
+      expect(busy.json.error!.message).toContain("Retry");
+      // Other limits answer as they did.
+      await hold("sessions");
+      const uncounted = await starts(token, at("feat/b"), "claude-code:c2", {
+        calls: "",
+      });
+      expect(uncounted.status).toBe(503);
+    } finally {
+      await other.rollbackTransaction();
+      await other.release();
+    }
+    expect(await held(w)).toBe(0);
+  });
+
   test("takes none of several limits when one is full", async () => {
     const { w, token, second } = await published(
       limit("a-wide", "", 5),
@@ -393,6 +454,34 @@ describe("a counted call's place", () => {
     ] as Sent[])
       await access(token, a, sent);
     expect(await held(w)).toBe(3);
+  });
+
+  test("stopping a run frees its place; resumed, its call that still runs counts again", async () => {
+    const { w, token, second } = await published();
+    const a = at("feat/a");
+    const b = at("feat/b");
+    await dispatch(token, "dev", { key: a.run });
+    await starts(token, a, "claude-code:c1");
+    await stopRun(w, a.run);
+    expect(
+      (await starts(second, b, "claude-code:c2")).json.calls_counted,
+    ).toEqual(["heavy"]);
+    await admin.query(
+      `UPDATE nodrail.runs
+       SET stopped_at = NULL, stop_reason = NULL, stopped_by = NULL
+       WHERE workspace_id = $1`,
+      [w.id],
+    );
+    // Both commands run, and both count: no third gets in until both ended.
+    const c = at("feat/c");
+    const full = async () =>
+      (await starts(second, c, "claude-code:c3")).json.run_limit;
+    expect(await full()).toMatchObject({ active: 2, max: 1 });
+    await ends(second, b, "call", { call: "claude-code:c2" });
+    expect(await full()).toMatchObject({ active: 1 });
+    await ends(token, a, "call", { call: "claude-code:c1" });
+    expect(await full()).toBeNull();
+    expect(await held(w)).toBe(1);
   });
 
   test("no other session, installation or workspace can give it back", async () => {
