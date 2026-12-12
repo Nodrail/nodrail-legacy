@@ -79,7 +79,7 @@ describe("a step projected to the server's features", () => {
         document: compiled.document,
         keys: { issue: "ENG-1" },
       },
-      { message: null, via: "stop" },
+      { message: null, via: "stop", counts: {} },
     )!;
     const full = new Set<string>(CONTROL_PLANE_FEATURES);
     expect(stepInput.safeParse(forServer(sent.item, full)).success).toBe(true);

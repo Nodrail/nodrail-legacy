@@ -4,7 +4,7 @@
 // command line, and over ledgers as they were written.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test } from "vitest";
 import { readRuns } from "../src/ledger";
 import { pinKey, pinnedKey, pinnedKeys } from "../src/run-keys";
 import { keyMismatch } from "../src/key-mismatch";
@@ -200,6 +200,37 @@ describe("through the hook", { timeout: 120_000 }, () => {
     expect(await s.push()).toContain("the branch gives none now");
     s.git("switch", "-q", "ENG-1");
     expect(await s.push()).toBe("allow");
+  });
+
+  test("NODRAIL_RUN doesn't bring another issue's run to this branch", async () => {
+    const saved = process.env.NODRAIL_RUN;
+    onTestFinished(() => {
+      if (saved === undefined) delete process.env.NODRAIL_RUN;
+      else process.env.NODRAIL_RUN = saved;
+    });
+    process.env.NODRAIL_RUN = "shipped-run";
+    const s = scratch("ENG-1", BRANCH_YAML);
+    await s.ls();
+    await s.start();
+    await s.ship();
+    expect(await s.push()).toBe("allow");
+    s.git("switch", "-q", "-c", "ENG-2");
+    // A host started with that run, on this branch.
+    expect(await s.push({ session_id: "s-2" })).toContain(
+      "this run's issue is ENG-1, and the branch gives ENG-2",
+    );
+    // Set in a command it is the command's own, not the hook's: no rule
+    // allows that command, and the run stays this session's.
+    delete process.env.NODRAIL_RUN;
+    expect(
+      await s.push({
+        session_id: "s-3",
+        tool_input: { command: "NODRAIL_RUN=shipped-run git push" },
+      }),
+    ).not.toBe("allow");
+    expect(await s.push({ session_id: "s-3" })).toContain(
+      "shipped for issue ENG-2 has count 0",
+    );
   });
 });
 
