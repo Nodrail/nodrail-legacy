@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -52,6 +53,8 @@ export type JournalEntry = {
    * while the link still leads there; hashes are that file's.
    */
   through?: string;
+  /** The permissions to give the file; without it, the ones it has. */
+  mode?: number;
 };
 
 /** What is at a path, for a link entry: the link itself, else the bytes. */
@@ -250,12 +253,21 @@ function putThrough(
   return true;
 }
 
-function put(root: string, path: string, bytes: Buffer) {
+/** The permissions of the file at a path, or a new file's. */
+function modeAt(target: string) {
+  const stat = lstatSync(target, { throwIfNoEntry: false });
+  return stat?.isFile() ? stat.mode & 0o777 : 0o666 & ~process.umask();
+}
+
+/** Puts a file in place whole, keeping the permissions of the one there. */
+function put(root: string, path: string, bytes: Buffer, mode?: number) {
   folderFor(root, path);
   const target = join(root, path);
   const temporary = `${target}.${process.pid}.nodrail-tmp`;
   rmSync(temporary, { force: true });
-  writeFileSync(temporary, bytes, { flag: "wx", flush: true });
+  // Private until it has the file's own permissions: it can hold a secret.
+  writeFileSync(temporary, bytes, { flag: "wx", flush: true, mode: 0o600 });
+  chmodSync(temporary, mode ?? modeAt(target));
   renameSync(temporary, target);
 }
 
@@ -308,7 +320,7 @@ export function replayJournal(root: string, folder: string) {
         left.push(entry.path);
         return;
       }
-      if (entry.through === undefined) put(root, entry.path, bytes);
+      if (entry.through === undefined) put(root, entry.path, bytes, entry.mode);
       else if (
         !writeThrough(
           root,
@@ -330,12 +342,13 @@ export function replayJournal(root: string, folder: string) {
 export function journalWriter(root: string) {
   const contents = new Map<string, Buffer>();
   const entries: JournalEntry[] = [];
-  const change = (path: string, bytes: Buffer | null) => {
+  const change = (path: string, bytes: Buffer | null, mode?: number) => {
     if (bytes) contents.set(path, bytes);
     entries.push({
       path,
       before: onDisk(root, path),
       after: bytes ? sha256(bytes) : null,
+      ...(mode !== undefined ? { mode } : {}),
     });
   };
   /**

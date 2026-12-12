@@ -182,6 +182,8 @@ const FLAG_HELP: Record<string, string> = {
   "dry-run": "Show what would happen and change nothing",
   force: "Write over a file that is already there with other content",
   copy: "Copy every agent file in, instead of reading it with from",
+  "allow-skill":
+    "A skill to copy although it has hooks, allowed-tools or commands of its own",
   "follow-links": "Also agent files linked from outside the project",
   all: "Every Agent read from a host file",
   check: "Compare with the pinned commit and change nothing",

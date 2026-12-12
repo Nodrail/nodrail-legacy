@@ -3,6 +3,7 @@
 import { describe, expect, test } from "vitest";
 import { compiled } from "./support/compiled";
 import {
+  checkChanges,
   permissionChanges,
   renderPermissionChanges,
   type PermissionChange,
@@ -616,5 +617,68 @@ describe("edited gates", () => {
       ["rule", "granted", false],
       ["gate", "loosened", true],
     ]);
+  });
+});
+
+describe("checkChanges", () => {
+  const approval = { command: ["./ask.sh", "two words"], subject: "none" };
+
+  test("a check with subject: none is granted, changed and revoked; any other isn't listed", () => {
+    const work = { command: ["npm", "test"], subject: "work" };
+    expect(checkChanges({}, { unit: work, plain: { command: ["x"] } })).toEqual(
+      [],
+    );
+    const [added] = checkChanges({ unit: work }, { unit: work, approval });
+    expect(added).toMatchObject({
+      impact: "granted",
+      warning: false,
+      entry: "check",
+      id: "approval",
+      details: ['command: ./ask.sh "two words"'],
+    });
+    expect(checkChanges({ approval }, { approval: { ...approval } })).toEqual(
+      [],
+    );
+    const moved = {
+      ...approval,
+      command: ["./other.sh"],
+      setup: { command: ["npm", "ci"] },
+    };
+    expect(checkChanges({ approval }, { approval: moved })[0]).toMatchObject({
+      impact: "needs_review",
+      details: ["setup: npm ci", "command: ./other.sh"],
+    });
+    expect(checkChanges({ approval }, {})[0]?.impact).toBe("revoked");
+    // The same check, now about the work: it no longer reaches outside it.
+    expect(
+      checkChanges(
+        { approval },
+        { approval: { ...approval, subject: "work" } },
+      ).map(({ impact }) => impact),
+    ).toEqual(["revoked"]);
+    expect(
+      checkChanges({ approval: work }, { approval }).map(
+        ({ impact }) => impact,
+      ),
+    ).toEqual(["granted"]);
+  });
+
+  test("they print under Checks, after the budgets, with escapes shown", () => {
+    const text = renderPermissionChanges([
+      ...checkChanges(
+        {},
+        { approval: { command: ["sh", "-c", "a\u001b[2Kb"], subject: "none" } },
+      ),
+      ...diff(
+        null,
+        refunds("  resource: { kind: refund, match: any }\n  effect: allow\n"),
+      ),
+    ]);
+    expect(text).toContain("2 permission changes.");
+    expect(text.indexOf("\n  Checks\n")).toBeGreaterThan(
+      text.indexOf("stripe.refunds.create"),
+    );
+    expect(text).not.toContain("\u001b");
+    expect(text).toContain("\\u001b[2Kb");
   });
 });

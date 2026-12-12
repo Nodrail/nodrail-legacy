@@ -297,6 +297,29 @@ function withoutOurs(groups: unknown[]) {
   });
 }
 
+/**
+ * Whether a shared file may hold entries nodrail set: what this host was
+ * set up with says so, or the policy hook is there, as in a clone with
+ * the applied settings committed.
+ */
+export function holdsOurs(
+  path: string,
+  text: string,
+  ours: HostState["settings"] | undefined,
+) {
+  if (path === MCP_FILE) return (ours?.mcpServers ?? []).length > 0;
+  if (ours !== undefined) return true;
+  const { hooks } = JSON.parse(text) as { hooks?: unknown };
+  return Object.values(hooks ?? {}).some(
+    (groups) =>
+      Array.isArray(groups) &&
+      groups.some((group) => {
+        const inner = (group as { hooks?: unknown } | null)?.hooks;
+        return Array.isArray(inner) && inner.some(isOurs);
+      }),
+  );
+}
+
 /** A shared file with nodrail's entries out: rewritten, or removed if empty. */
 export type UndoStep = {
   path: string;

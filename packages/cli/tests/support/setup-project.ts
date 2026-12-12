@@ -187,3 +187,13 @@ export function hookDocument(text: string): Record<string, any> {
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.issues));
   return compiled.document as Record<string, any>;
 }
+
+/**
+ * A lock as written before locks had a checks line: that one line, empty
+ * for a project with no such check, is all that was added to it.
+ */
+export function beforeChecksLine(lock: string) {
+  const line = "# checks: {}\n";
+  expect(lock.split(line)).toHaveLength(2);
+  return lock.replace(line, "");
+}
