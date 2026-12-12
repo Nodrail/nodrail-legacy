@@ -108,8 +108,10 @@ function changing<T>(
     ended?: Lease[];
   },
   keyLimits?: readonly KeyLimitOf[],
-  lockWait = LOCK_WAIT_MS,
-  openMs?: number,
+  {
+    lockWait = LOCK_WAIT_MS,
+    openMs,
+  }: { lockWait?: number; openMs?: number } = {},
 ) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = fileOf(directory);
@@ -375,7 +377,7 @@ export function admitLeases(directory: string, input: Admitting) {
       return { leases, result: { full, created } };
     },
     input.keyLimits,
-    input.lockWait,
+    { lockWait: input.lockWait },
   );
 }
 
@@ -503,8 +505,7 @@ export function releaseLeases(
           };
         },
         keyLimits,
-        LOCK_WAIT_MS,
-        OPEN_MS / RELEASE_TRIES,
+        { openMs: OPEN_MS / RELEASE_TRIES },
       );
     } catch (error) {
       if (
