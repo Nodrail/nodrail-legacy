@@ -265,31 +265,46 @@ async function sendOutcomes(sender: Sender, outcomes: QueuedOutcome[]) {
     const { key, agent, outcome, measured, tokens, settlements, cancellation } =
       entry;
     const body = { outcome, measured, tokens, agent };
+    // Set aside, only the request that failed goes again: a settlement
+    // alone, as a cancellation's is, or the report on one action.
     for (const target of settlements ?? [])
-      await sendOutcome(sender, "/budgets/settle", {
-        call_fingerprint: target.key,
-        policy_digest: target.policyDigest,
-        ...body,
-      });
+      await sendOutcome(
+        sender,
+        "/budgets/settle",
+        {
+          call_fingerprint: target.key,
+          policy_digest: target.policyDigest,
+          ...body,
+        },
+        { ...entry, settlements: [target], cancellation: true },
+      );
     if (cancellation) continue;
+    const { settlements: _settled, ...report } = entry;
     if (waits(sender, key)) {
-      const { settlements: _settled, ...rest } = entry;
-      sender.aside.push(rest);
+      sender.aside.push(report);
       continue;
     }
 
     const actions = actionsForOutcome(sender.ids, key);
     for (const [part, id] of actions)
-      await sendOutcome(sender, `/actions/${id}/reports`, {
-        report_key: `${part}:outcome`,
-        ...body,
-      });
+      await sendOutcome(
+        sender,
+        `/actions/${id}/reports`,
+        { report_key: `${part}:outcome`, ...body },
+        { ...report, key: part },
+      );
     if (!actions.length && !settlements?.length) sender.counts.rejected += 1;
   }
 }
 
-async function sendOutcome(sender: Sender, path: string, body: object) {
-  const answer = await post(sender, path, body);
+async function sendOutcome(
+  sender: Sender,
+  path: string,
+  body: object,
+  entry: Aside,
+) {
+  const answer = await attempt(sender, null, () => post(sender, path, body));
+  if (answer instanceof Failed) return setAside(sender, [entry], answer);
   if (answer.ok) sender.counts.sent += 1;
   else {
     sender.counts.rejected += 1;

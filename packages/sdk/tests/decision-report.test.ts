@@ -600,7 +600,11 @@ function controlPlane(
       ? body.decisions.map((each: { idempotency_key: string }) => {
           return each.idempotency_key;
         })
-      : [path.endsWith("/steps") ? body.step.id : ""];
+      : [
+          path.endsWith("/steps")
+            ? body.step.id
+            : (body.report_key ?? body.call_fingerprint ?? ""),
+        ];
     if (options.failOn && keys.some(options.failOn))
       return new Response("{}", { status: 503 });
     if (path.endsWith("/decisions"))
@@ -847,6 +851,47 @@ describe("the sender", () => {
     await sendDecisionQueue(folder, file, env, plane.send);
     expect(readStatus(folder)).toMatchObject({ sent: 17, rejected: 0 });
     expect(readStatus(folder)?.retrying).toBeUndefined();
+    expect(queued(folder)).toEqual([]);
+  });
+
+  test("an outcome it fails on holds up nothing, and only the request that failed goes again", async () => {
+    const target = (key: string) => ({ key, policyDigest: "a".repeat(64) });
+    const { folder, file } = queueFolder([
+      item("copilot:1#0"),
+      item("copilot:1#1"),
+      {
+        type: "outcome",
+        key: "copilot:1",
+        outcome: "success",
+        settlements: [target("settles"), target("sticks")],
+      },
+    ]);
+    enqueue(folder, {
+      type: "outcome",
+      key: "copilot:1#0",
+      outcome: "success",
+    });
+    const failing = { on: true };
+    const plane = controlPlane({
+      failOn: (key) =>
+        failing.on && (key === "sticks" || key === "copilot:1#1:outcome"),
+    });
+    await sendDecisionQueue(folder, file, env, plane.send);
+    // Two decisions, a settlement, and the first action's report, twice.
+    expect(readStatus(folder)).toMatchObject({
+      sent: 5,
+      rejected: 0,
+      retrying: { error: "HTTP_503" },
+    });
+    failing.on = false;
+    plane.seen.length = 0;
+    later(31);
+    await sendDecisionQueue(folder, file, env, plane.send);
+    const again = plane.seen
+      .map(({ body }) => body.call_fingerprint ?? body.report_key)
+      .filter(Boolean);
+    expect(again).toEqual(["sticks", "copilot:1#1:outcome"]);
+    expect(readStatus(folder)).toMatchObject({ sent: 7, rejected: 0 });
     expect(queued(folder)).toEqual([]);
   });
 
