@@ -242,6 +242,7 @@ type ApplyPlace = Place & {
   strict?: boolean;
   usageTelemetry?: boolean;
   usageUnasked?: boolean;
+  pins?: readonly string[];
   workspaceId?: string;
 };
 

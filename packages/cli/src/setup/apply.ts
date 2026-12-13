@@ -252,6 +252,7 @@ export function applySetup(
     runtime?: string;
     usageTelemetry?: boolean;
     usageUnasked?: boolean;
+    pins?: readonly string[];
     workspaceId?: string;
   },
   reviewed: SetupPlan,

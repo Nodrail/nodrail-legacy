@@ -46,6 +46,7 @@ import { keeping } from "./originals.ts";
 import { connectNotes } from "./connect.ts";
 import { workspaceIdFor } from "./workspace-id.ts";
 import { setupFiles } from "./project-files.ts";
+import { appliedPins, pinsKeys } from "./signing-pins.ts";
 import {
   planFileSteps,
   type Owner,
@@ -110,6 +111,8 @@ export type SetupPlan = {
   telemetry: ProjectSetup["telemetry"];
   /** The Nodrail the project is connected to, for the credential check. */
   connect: ProjectSetup["connect"];
+  /** Whether the connection pins the keys the control plane signs with. */
+  pinsKeys: boolean;
   /** The project's stable id, which a published policy is tied to. */
   projectId: ProjectSetup["id"];
   agents: ProjectSetup["agents"];
@@ -159,6 +162,8 @@ export type SetupInput = {
   usageUnasked?: boolean;
   /** What a `from` file says that an Agent can't carry stops apply. */
   strict?: boolean;
+  /** The keys the control plane signs with; without, those applied before. */
+  pins?: readonly string[];
   /** The connected workspace's id, once the control plane said it. */
   workspaceId?: string;
 };
@@ -189,9 +194,11 @@ export function planSetup(input: SetupInput): SetupPlan {
       managed: input.managed,
     }),
   );
+  const pinning = pinsKeys(setup, policy.text);
   const files = setupFiles(host.files, setup, base.revision, {
     locked: policy.text !== null,
     workspaceId: workspaceIdFor(input, setup, policy.text ?? ""),
+    pins: pinning ? (input.pins ?? appliedPins(root, base.state)) : [],
   });
   const level5 = accountableHere(
     { ...input, decide: setup.connect?.decide },
@@ -226,6 +233,7 @@ export function planSetup(input: SetupInput): SetupPlan {
     connections: setup.connections,
     telemetry: setup.telemetry,
     connect: setup.connect,
+    pinsKeys: pinning,
     projectId: setup.id,
     agents: setup.agents,
     catalogRules: policy.catalogRules,

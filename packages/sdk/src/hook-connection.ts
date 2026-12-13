@@ -8,6 +8,7 @@ import { z } from "zod";
 import { connectField, DEFAULT_CONTROL_PLANE_URL } from "./connect-schema.ts";
 import { canonicalOrigin } from "./control-plane-origin.ts";
 import { secretRef } from "./connections.ts";
+import { MAX_SIGNING_KEYS, signingKey } from "./signed-answer.ts";
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const locked = z.object({ sha256: digest });
@@ -34,6 +35,8 @@ const cloud = destination.extend({
   /** Only to name the workspace in a deny: an odd one is left out. */
   workspace_id: z.uuid().optional().catch(undefined),
   report_arguments: z.boolean().optional(),
+  /** The workspace's keys that may sign the server's answers, as applied. */
+  signing_keys: z.array(signingKey).min(1).max(MAX_SIGNING_KEYS).optional(),
 });
 export type HookConnection = z.infer<typeof local | typeof cloud>;
 

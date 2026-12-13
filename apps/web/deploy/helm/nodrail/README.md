@@ -6,7 +6,7 @@ Create these Secrets in the release namespace before running Helm. Use a dedicat
 
 | Default Secret      | Required keys                                     | Optional keys                                   |
 | ------------------- | ------------------------------------------------- | ----------------------------------------------- |
-| `nodrail-app`       | `DATABASE_URL`, `AUTH_DATABASE_URL`                 | `DATABASE_CA`, `SMTP_URL`, `NOTIFICATIONS_FROM`, `WEBHOOK_SECRETS_KEY` |
+| `nodrail-app`       | `DATABASE_URL`, `AUTH_DATABASE_URL`                 | `DATABASE_CA`, `SMTP_URL`, `NOTIFICATIONS_FROM`, `WEBHOOK_SECRETS_KEY`, `SIGNING_SECRETS_KEY` |
 | `nodrail-migrate`   | `MIGRATION_DATABASE_URL`, `APP_DATABASE_PASSWORD`, `AUTH_DATABASE_PASSWORD` | `APP_DATABASE_USER`, `DATABASE_CA`              |
 | `nodrail-scheduler` | `NOTIFICATIONS_SECRET`                            |                                                 |
 

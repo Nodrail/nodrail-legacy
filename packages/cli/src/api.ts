@@ -1,3 +1,4 @@
+import type { Scope, SigningKeys } from "./api-types.ts";
 import type { QueryAnswer } from "@nodrail/sdk";
 import { DEFAULT_CONTROL_PLANE_URL } from "@nodrail/sdk/yaml";
 /**
@@ -9,13 +10,7 @@ export const DEFAULT_URL = DEFAULT_CONTROL_PLANE_URL;
 
 export { visible, visibleLines } from "@nodrail/sdk/ledger";
 
-export type Scope =
-  | "read"
-  | "rules:write"
-  | "agents:manage"
-  | "members:manage"
-  | "workspace:settings"
-  | "inventory:write";
+export type { Scope };
 
 export type Me = {
   token: {
@@ -467,6 +462,8 @@ export class NodrailApi {
       },
     });
   }
+
+  signingKeys = () => this.call<SigningKeys>("GET", "/signing-keys");
 
   /** What is live in the environment, and the project and lock it came from. */
   liveRules(workspaceRevision?: string) {

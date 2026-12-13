@@ -92,10 +92,15 @@ function reachFor(
 ) {
   const { evidence, watch } = connected ?? {};
   if (watch || settings?.decide !== "cloud" || !evidence) return null;
-  const reach = reachOf(run.document, {
-    home: io.home ?? homedir(),
-    url: evidence.url,
-  });
+  const reach = reachOf(
+    run.document,
+    {
+      home: io.home ?? homedir(),
+      url: evidence.url,
+    },
+    undefined,
+    settings.signing_keys ?? null,
+  );
   // The policy fetch went unanswered: the access check needn't wait too.
   if (connected?.unanswered) reach?.unanswered();
   return reach;

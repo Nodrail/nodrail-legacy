@@ -77,6 +77,10 @@ export const activityCatalog = {
   budget_reconciled: change("Budget reservation reconciled"),
   webhook_created: change("Webhook added"),
   webhook_deleted: change("Webhook deleted"),
+  signing_key_created: change("Signing key made"),
+  signing_key_prepared: change("Next signing key made"),
+  signing_key_activated: change("Signing key changed"),
+  signing_key_dropped: change("Next signing key dropped"),
   run_stopped: change("Run stopped"),
   run_resumed: change("Run resumed"),
 } as const satisfies Record<string, Entry>;

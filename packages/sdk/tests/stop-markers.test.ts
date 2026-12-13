@@ -115,8 +115,8 @@ describe("a stop holds", () => {
     expect(JSON.parse(real.readFileSync(file, "utf8")).clear).toHaveProperty(
       RUN,
     );
-    expect(reach.recentlyClear(RUN)).toBe(false);
-    expect(reach.recentlyClear(OTHER)).toBe(true);
+    expect(reach.standing(RUN)).toBe("none");
+    expect(reach.standing(OTHER)).toBe("clear");
   });
 
   test("when a hook that read the file before it writes it after", () => {
@@ -134,7 +134,7 @@ describe("a stop holds", () => {
     });
     reach.told(OTHER, true);
     expect(stopping).toBe(true);
-    expect(reach.recentlyClear(RUN)).toBe(false);
+    expect(reach.standing(RUN)).toBe("none");
   });
 
   test("against a clear whose request was sent before it and answered after", () => {
@@ -144,10 +144,10 @@ describe("a stop holds", () => {
     reach.told(RUN, false);
     clock.now += 2_000;
     reach.told(RUN, true, sent);
-    expect(reach.recentlyClear(RUN)).toBe(false);
+    expect(reach.standing(RUN)).toBe("none");
     // One sent since says the run was resumed.
     reach.told(RUN, true);
-    expect(reach.recentlyClear(RUN)).toBe(true);
+    expect(reach.standing(RUN)).toBe("clear");
   });
 
   test("against a clear in the same millisecond, or by a clock some ms ahead", () => {
@@ -155,7 +155,7 @@ describe("a stop holds", () => {
       const { reach, at } = reaching();
       at(behind).told(RUN, false);
       reach.told(RUN, true);
-      expect(reach.recentlyClear(RUN)).toBe(false);
+      expect(reach.standing(RUN)).toBe("none");
     }
   });
 
@@ -163,7 +163,7 @@ describe("a stop holds", () => {
     const { file, reach } = reaching();
     reach.told(RUN, true);
     refuse("readdirSync", (path) => path === dirname(file));
-    expect(reach.recentlyClear(RUN)).toBe(false);
+    expect(reach.standing(RUN)).toBe("none");
     expect(reach.stoppedAt(RUN)).toBe(Infinity);
   });
 
@@ -175,7 +175,7 @@ describe("a stop holds", () => {
       refuse(step, (path) => path === file);
     refuse("writeFileSync", (path) => path.includes(".stop-"));
     expect(reach.told(RUN, false)).toBe(false);
-    expect(reach.recentlyClear(RUN)).toBe(false);
+    expect(reach.standing(RUN)).toBe("none");
   });
 
   test("when its marker fails once: the shared file says it, or is removed", () => {
@@ -188,7 +188,7 @@ describe("a stop holds", () => {
       expect(reach.told(RUN, false)).toBe(kept);
       reset();
       expect(existsSync(file)).toBe(kept);
-      expect(reach.recentlyClear(RUN)).toBe(false);
+      expect(reach.standing(RUN)).toBe("none");
     }
   });
 });
@@ -236,11 +236,11 @@ describe("the markers", () => {
     reach.told(OTHER, false);
     expect(markers()).toHaveLength(1);
     // Every clear from before is off, and one sent since counts again.
-    expect(reach.recentlyClear(RUN)).toBe(false);
+    expect(reach.standing(RUN)).toBe("none");
     clock.now += 2_000;
     reach.told(RUN, true);
-    expect(reach.recentlyClear(RUN)).toBe(true);
-    expect(reach.recentlyClear(OTHER)).toBe(false);
+    expect(reach.standing(RUN)).toBe("clear");
+    expect(reach.standing(OTHER)).toBe("none");
   });
 
   /** `count` markers of runs that aren't RUN or OTHER, each a ms later. */
@@ -262,7 +262,7 @@ describe("the markers", () => {
     reach.told(RUN, true, from + 4_050);
     reach.told(OTHER, false);
     expect(markers()).toHaveLength(1);
-    expect(reach.recentlyClear(RUN)).toBe(false);
+    expect(reach.standing(RUN)).toBe("none");
     expect(reach.stoppedAt(RUN)).toBe(clock.now + 1_000);
   });
 
@@ -296,11 +296,11 @@ describe("the markers", () => {
       expect(reach.stoppedAt(RUN)).toBe(clock.now + 1_000);
       expect(markers()).toHaveLength(clear ? 1 : 2);
       reach.told(RUN, true);
-      expect(reach.recentlyClear(RUN)).toBe(false);
+      expect(reach.standing(RUN)).toBe("none");
       // Resumed, it goes ahead again: not once the clock gets there.
       clock.now += 2_000;
       reach.told(RUN, true);
-      expect(reach.recentlyClear(RUN)).toBe(true);
+      expect(reach.standing(RUN)).toBe("clear");
     },
   );
 
@@ -326,15 +326,15 @@ describe("the markers", () => {
     reach.told(OTHER, false);
     reset();
     clock.now += 60_001;
-    expect(reach.recentlyClear(RUN)).toBe(false);
+    expect(reach.standing(RUN)).toBe("none");
   });
 
   test("a probe that can't be deleted still says one can be written", () => {
     const { reach, clock, markers } = reaching();
     reach.told(RUN, true);
     refuse("rmSync", (path) => path.includes(".stop-probe-"));
-    expect(reach.recentlyClear(RUN)).toBe(true);
-    expect(reach.recentlyClear(RUN)).toBe(true);
+    expect(reach.standing(RUN)).toBe("clear");
+    expect(reach.standing(RUN)).toBe("clear");
     reset();
     expect(markers()).toHaveLength(2);
     // Cleared up later, as any other marker.
@@ -346,7 +346,7 @@ describe("the markers", () => {
   test("a probe for writing one leaves nothing", () => {
     const { reach, markers } = reaching();
     reach.told(RUN, true);
-    expect(reach.recentlyClear(RUN)).toBe(true);
+    expect(reach.standing(RUN)).toBe("clear");
     expect(markers()).toEqual([]);
   });
 });
@@ -357,9 +357,9 @@ describe("a clear stamped far ahead", () => {
     (ahead) => {
       const { clock, reach, at } = reaching();
       at(-ahead).told(RUN, true);
-      expect(reach.recentlyClear(RUN)).toBe(false);
+      expect(reach.standing(RUN)).toBe("none");
       clock.now += ahead + 1;
-      expect(reach.recentlyClear(RUN)).toBe(false);
+      expect(reach.standing(RUN)).toBe("none");
     },
   );
 
@@ -371,6 +371,6 @@ describe("a clear stamped far ahead", () => {
     reset();
     // Nothing read the file until the clear's own time came.
     clock.now += 60_001;
-    expect(reach.recentlyClear(RUN)).toBe(false);
+    expect(reach.standing(RUN)).toBe("none");
   });
 });

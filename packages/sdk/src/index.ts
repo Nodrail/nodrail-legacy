@@ -4,3 +4,13 @@
 export * from "./engine.ts";
 export * from "./client/index.ts";
 export { sessionRef } from "./session-ref.ts";
+export {
+  hostRef,
+  provenAnswer,
+  signAnswer,
+  signedRunRef,
+  signingKeyId,
+  STOP_GRACE_MS,
+  type AnswerAbout,
+  type SignedAnswer,
+} from "./signed-answer.ts";

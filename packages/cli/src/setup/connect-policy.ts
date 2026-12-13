@@ -93,6 +93,19 @@ async function canReadPublishedLock(
   );
 }
 
+/** The control plane `connect:` names, as the person signed in there, if they are. */
+export async function connectedApi(
+  connect: NonNullable<SetupPlan["connect"]>,
+  io: Pick<Io, "env" | "home" | "fetch">,
+) {
+  const { workspace, environment } = connect;
+  const url = connectUrl(connect);
+  const token = await resolveToken(io.env, io.home, url, workspace);
+  return token
+    ? new NodrailApi({ url, token, workspace, environment, fetch: io.fetch })
+    : null;
+}
+
 /** Shared read-only preflight for plan and apply. */
 export async function livePolicy(
   plan: SetupPlan,
@@ -118,18 +131,11 @@ export async function livePolicy(
     );
   const origin = connectUrl(connect);
   const binding = { origin, workspace, environment, projectId };
-  const token = await resolveToken(io.env, io.home, origin, workspace);
-  if (!token)
+  const api = await connectedApi(connect, io);
+  if (!api)
     return fail(
       `Sign in to ${origin} with nodrail login --url ${origin}, then rerun plan.`,
     );
-  const api = new NodrailApi({
-    url: origin,
-    token,
-    workspace,
-    environment,
-    fetch: io.fetch,
-  });
   try {
     const yaml = effective.content.toString("utf8");
     return await compare(

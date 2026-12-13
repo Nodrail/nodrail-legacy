@@ -8,6 +8,7 @@ import {
   scheduledRuns,
   schedulerAuthorized,
 } from "@/server/operations/scheduler";
+import { signingState } from "@/server/modules/signing-keys/sealed";
 import { webhookKeyState } from "@/server/notifications/webhook-secrets";
 
 export const dynamic = "force-dynamic";
@@ -71,6 +72,8 @@ export async function GET(request: NextRequest) {
     // Optional, as email is: "invalid" (a short key in the ring) turns
     // webhooks off until fixed, and is said here, not by readiness itself.
     webhooks: webhookKeyState(),
+    // Likewise: without it, no answer is signed.
+    signing: signingState(),
     scheduler:
       lastSuccess === null
         ? "never run"

@@ -54,6 +54,8 @@ const wanted = {
   // Seals webhook secrets; local receivers on 127.0.0.1 are allowed here only.
   WEBHOOK_SECRETS_KEY: "local-dev-only-webhook-secrets-key-0001",
   WEBHOOKS_ALLOW_LOCALHOST: "true",
+  // Seals the keys that sign access answers.
+  SIGNING_SECRETS_KEY: "local-dev-only-signing-secrets-key-0001",
   // The local stand-in. Replace these four with Stripe test keys when you have them.
   STRIPE_API_BASE: "http://127.0.0.1:12111",
   STRIPE_SECRET_KEY: "sk_test_local_stand_in",

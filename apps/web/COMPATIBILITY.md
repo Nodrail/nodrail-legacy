@@ -473,6 +473,34 @@ migration and no new parameter. It still refuses `wait` with
 - **To roll back the server,** publish a policy without such a `wait` first:
   the older one refuses to import it.
 
+## Signed access answers
+
+With `SIGNING_SECRETS_KEY` set, this server signs what it says of a run and
+agent (`clear`, `stopped`, `paused`) for an access check that asks with
+`signed=1`, and answers it as `signed`. It then lists the feature
+`access.signed`. It needs the `workspace_signing_keys` table of the
+`SharedLimitsAndSignedAnswers` migration and no new one. `apply` pins the
+keys, from `GET /api/v1/signing-keys`, in a project whose policy uses
+`unreachable: allow`.
+
+- **Moving over has no gap.** Update the server and set the key, then the CLI
+  and the hook, then run `nodrail apply`. Until a project applies, its hook
+  asks for no signature and works as before.
+- **An older hook with this server** sends no `signed=1` and gets no
+  `signed`. It ignores pinned keys in `connect.json`, so it still goes by its
+  local file in an outage.
+- **This hook with an older server,** or one without the key, gets no
+  signature. Calls are decided as before while it answers. A project that
+  pins keys has its connected calls blocked in an outage; one that pins none
+  keeps its 30 seconds.
+- **An older CLI** writes `connect.json` without the keys: its `apply`
+  unpins them. Update the CLI on every machine that applies.
+- **To roll back the server,** nothing is needed first. The keys stay in the
+  table, and pinned projects wait for the server in an outage.
+- **If `SIGNING_SECRETS_KEY` is lost,** the server signs nothing with the
+  keys it sealed. Set a new one, then make and activate a next key as in
+  [Signed answers](../../packages/cli/docs/objects/connect.md#signed-answers).
+
 ## The step query
 
 `nodrail runs query --source cloud`, MCP `query_steps` with a token and the

@@ -14,12 +14,14 @@ const digestOf = (text: string) =>
 /**
  * The `.nodrail/connect.json` a hook reads in `root`: with `enforce`, a
  * project connected to the control plane (`decide: cloud`) with its
- * manifest and lock pinning `policy`; without, reporting only. Its path.
+ * manifest and lock pinning `policy`; without, reporting only. With
+ * `signingKeys`, those are the workspace's pinned keys. Its path.
  */
 export function writeHookConnection(
   root: string,
   policy: string,
   enforce?: "on" | "watch",
+  signingKeys?: readonly string[],
 ) {
   const folder = join(root, ".nodrail");
   mkdirSync(folder);
@@ -53,6 +55,7 @@ export function writeHookConnection(
       lock: "../nodrail.lock.yaml",
       workspace_revision: revision,
       policy_digest: digestOf(policy),
+      ...(signingKeys ? { signing_keys: signingKeys } : {}),
     }),
   );
   return file;

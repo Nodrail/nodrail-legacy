@@ -149,9 +149,9 @@ describe("what the control plane last said", () => {
       reach.unanswered();
       expect(real.readFileSync(file, "utf8")).toBe(before);
       // Nothing is clear, or said to be, while it can't be read.
-      expect(reach.recentlyClear("run-a")).toBe(false);
+      expect(reach.standing("run-a")).toBe("none");
       allow();
-      expect(reach.recentlyClear("run-a")).toBe(true);
+      expect(reach.standing("run-a")).toBe("clear");
     },
   );
 
@@ -170,7 +170,7 @@ describe("what the control plane last said", () => {
     reach.told("run-a", true);
     reach.unanswered();
     let failed = refuse(file, code);
-    expect(reach.recentlyClear("run-a")).toBe(true);
+    expect(reach.standing("run-a")).toBe("clear");
     expect(failed()).toBe(1);
     failed = refuse(file, code);
     expect(reach.open()).toBe(true);
@@ -196,10 +196,10 @@ describe("what the control plane last said", () => {
       const { file, reach } = reaching();
       reach.told("run-a", true);
       writeFileSync(file, text);
-      expect(reach.recentlyClear("run-a")).toBe(false);
+      expect(reach.standing("run-a")).toBe("none");
       expect(reach.told("run-c", true)).toBe(true);
-      expect(reach.recentlyClear("run-a")).toBe(false);
-      expect(reach.recentlyClear("run-c")).toBe(true);
+      expect(reach.standing("run-a")).toBe("none");
+      expect(reach.standing("run-c")).toBe("clear");
     },
   );
 
@@ -211,7 +211,7 @@ describe("what the control plane last said", () => {
     reach.told("run-b", false);
     expect(behind.told("run-c", true)).toBe(true);
     now += 100;
-    expect(reach.recentlyClear("run-a")).toBe(true);
+    expect(reach.standing("run-a")).toBe("clear");
     expect(Object.keys(json(file).stopped)).toEqual(["run-b"]);
   });
 });

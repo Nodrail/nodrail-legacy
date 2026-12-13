@@ -4,31 +4,43 @@ import { EFFECTIVE_FILE } from "./claude-code.ts";
 import { credentialChecks } from "./connect.ts";
 import { livePolicy } from "./connect-policy.ts";
 import { secretChecks } from "./connections.ts";
+import { askedPins } from "./plan-pinned.ts";
 import { planSetup, type SetupInput, type SetupPlan } from "./plan.ts";
 import { verifierChecks } from "./verifiers.ts";
 import { appliedWorkspaceId, needsVerifier } from "./workspace-id.ts";
 
-/**
- * The plan and what it was made from, with the workspace's id the control
- * plane gave: planned again only when a file would hold it and doesn't yet.
- */
-function withWorkspaceId<Input extends SetupInput>(
-  input: Input,
+/** The workspace's id, when a file would hold it and doesn't yet. */
+function newWorkspaceId(
+  { root }: SetupInput,
   plan: SetupPlan,
   workspaceId: string | undefined,
-): { input: Input; plan: SetupPlan } {
+) {
   const effective = plan.files.find(({ path }) => path === EFFECTIVE_FILE);
-  if (
-    !workspaceId ||
-    !isUuid(workspaceId) ||
-    !plan.connect ||
-    !effective ||
-    !needsVerifier(effective.content.toString("utf8")) ||
-    appliedWorkspaceId(input.root, plan.connect) === workspaceId
-  )
-    return { input, plan };
-  const known = { ...input, workspaceId };
-  return { input: known, plan: planSetup(known) };
+  return workspaceId &&
+    isUuid(workspaceId) &&
+    plan.connect &&
+    effective &&
+    needsVerifier(effective.content.toString("utf8")) &&
+    appliedWorkspaceId(root, plan.connect) !== workspaceId
+    ? workspaceId
+    : undefined;
+}
+
+/**
+ * The plan and what it was made from, with what the control plane gave for
+ * the connection's file: planned again, once, only when there is any.
+ */
+function withAnswers<Input extends SetupInput>(
+  planned: { input: Input; plan: SetupPlan },
+  { workspaceId, pins }: Pick<SetupInput, "workspaceId" | "pins">,
+): { input: Input; plan: SetupPlan } {
+  if (!workspaceId && !pins) return planned;
+  const input = {
+    ...planned.input,
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(pins ? { pins } : {}),
+  };
+  return { input, plan: planSetup(input) };
 }
 
 /**
@@ -46,11 +58,16 @@ export async function checkSetup<Input extends SetupInput>(
     replaceLive: command.values["replace-live"] ?? false,
     proposedLock: proposed?.lock,
   });
-  const { input, plan } = withWorkspaceId(
-    planned.input,
-    planned.plan,
-    policy.workspaceId,
-  );
+  const signing = await askedPins(command, planned.plan, root);
+  const { input, plan } = withAnswers(planned, {
+    workspaceId: newWorkspaceId(
+      planned.input,
+      planned.plan,
+      policy.workspaceId,
+    ),
+    pins: signing?.pins,
+  });
+  if (signing) plan.checks.push(signing.check);
   plan.checks.push(...secretChecks(plan, io.env));
   plan.checks.push(...policy.checks);
   plan.remoteChanges = policy.changes;

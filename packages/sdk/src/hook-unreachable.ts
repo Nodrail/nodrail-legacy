@@ -24,7 +24,9 @@
 // - a marker for each stop or pause it said (stop-markers.ts), so one is
 //   never lost when this file can't be changed.
 // These are local files: code the agent runs, outside the hook's sight, can
-// rewrite them during an outage (docs/security-model.md).
+// rewrite them during an outage. A project that pins its workspace's keys
+// takes only the control plane's signed "neither" (signed-reach.ts), so a
+// forged time says nothing there (docs/security-model.md).
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,8 +34,13 @@ import { z } from "zod";
 import { withProcessLock } from "./local-lock.ts";
 import type { PolicyDocument } from "./policies.ts";
 import { identity, readIfThere, retryWhileOpen } from "./replace-file.ts";
+import { STOP_GRACE_MS, type AnswerAbout } from "./signed-answer.ts";
+import { keptAnswer, standingOf, thisMoment } from "./signed-reach.ts";
 import { canMark, lastMark, mark, tidy } from "./stop-markers.ts";
 import { usesUnreachable } from "./unreachable-entries.ts";
+
+/** How long a run's last "neither stopped nor paused" answer stands in for one. */
+export { STOP_GRACE_MS };
 
 /** How long one request that couldn't connect keeps the breaker open. */
 export const BREAKER_MS = 10_000;
@@ -50,8 +57,6 @@ const LOOK_MS = 100;
  * only when its request was sent this much after.
  */
 const SKEW_MS = 1_000;
-/** How long a run's last "neither stopped nor paused" answer stands in for one. */
-export const STOP_GRACE_MS = 30_000;
 /** A clear answer this recent isn't written again: one write per second at most. */
 const REWRITE_MS = 1_000;
 
@@ -82,6 +87,8 @@ const stored = z.object({
   clear: z.record(z.string(), z.number()).default({}),
   /** When it last said a run and agent were stopped or paused. */
   stopped: z.record(z.string(), z.number()).default({}),
+  /** With pinned keys, in place of `clear`: the signed answers, by session. */
+  signed: z.record(z.string(), keptAnswer).default({}),
 });
 type Stored = z.infer<typeof stored>;
 
@@ -100,9 +107,10 @@ export type Reach = {
    * they don't. `sent` is when its request was sent, which a clear answer
    * counts from. False when that couldn't be kept: a clear answer then isn't
    * there, and a stop has removed the file, so nothing is clear for any run
-   * (nor when that fails too, see `recentlyClear`).
+   * (nor when that fails too, see `standing`). Where keys are pinned, a
+   * clear answer is kept only with its `proof`.
    */
-  told(ref: string, clear: boolean, sent?: number): boolean;
+  told(ref: string, clear: boolean, sent?: number, proof?: Proof): boolean;
   /**
    * A clear answer says `ref` goes ahead only if its request was sent after
    * this: when the control plane last said it was stopped or paused, plus
@@ -111,10 +119,22 @@ export type Reach = {
    */
   stoppedAt(ref: string): number | undefined;
   /**
-   * Whether it said `ref` goes ahead within the grace, and no stop since.
+   * Whether it said `ref` goes ahead within the grace, and no stop since:
+   * `clear`, `none`, or `apart` when the clocks differ too much to tell.
+   * With pinned keys, only a signed answer about exactly `about` says so.
    * Never where a stop's marker couldn't be written, as one may be missing.
    */
-  recentlyClear(ref: string): boolean;
+  standing(ref: string, about?: AnswerAbout): "clear" | "apart" | "none";
+  /** The keys the project pins; null for one that pins none. */
+  pins: readonly string[] | null;
+};
+
+/** The signed answer that says a run and agent go ahead, in one session. */
+export type Proof = {
+  token: string;
+  session: string;
+  /** The machine's uptime when its request was sent. */
+  up: number;
 };
 
 /** The file for the control plane at `url`. */
@@ -133,7 +153,16 @@ export const reachRef = (run: string | undefined, agent: string) =>
     .digest("hex")
     .slice(0, 32);
 
-const EMPTY: Stored = { clear: {}, stopped: {} };
+const EMPTY: Stored = { clear: {}, stopped: {}, signed: {} };
+
+/** A session of a run and agent, as signed answers are kept by. */
+const sessionRefOf = (ref: string, session: string) => `${ref}:${session}`;
+
+/** When the requests of the clear answers kept were sent, by whom they are about. */
+const clearedAt = ({ clear, signed }: Stored): [string, number][] => [
+  ...Object.entries(clear),
+  ...Object.entries(signed).map(([ref, { at }]): [string, number] => [ref, at]),
+];
 
 /**
  * What the file holds. Throws when it is there and can't be read: that isn't
@@ -165,7 +194,7 @@ function look(file: string, now: () => number): Stored {
   }
   const ahead = now() + SKEW_MS;
   const dropped =
-    Object.values(known.clear).some((at) => at > ahead) &&
+    clearedAt(known).some(([, at]) => at > ahead) &&
     change(file, (found) => kept(found, now(), found.until));
   return dropped ? kept(known, now(), known.until) : known;
 }
@@ -215,19 +244,25 @@ function change(file: string, edit: (known: Stored) => Stored | null) {
 }
 
 /** Only what can still say something: answers within the grace, by any hook's clock. */
-function current(answers: Record<string, number>, now: number) {
+function current<T>(
+  answers: Record<string, T>,
+  now: number,
+  timeOf: (answer: T) => number,
+) {
   return Object.fromEntries(
-    Object.entries(answers).filter(
-      ([, at]) => at <= now + SKEW_MS && now - at <= STOP_GRACE_MS,
-    ),
+    Object.entries(answers).filter(([, answer]) => {
+      const at = timeOf(answer);
+      return at <= now + SKEW_MS && now - at <= STOP_GRACE_MS;
+    }),
   );
 }
 
 /** What is kept at `now`: the breaker as given, and answers within the grace. */
 const kept = (known: Stored, now: number, until?: number): Stored => ({
   ...(until === undefined ? {} : { until }),
-  clear: current(known.clear, now),
-  stopped: current(known.stopped, now),
+  clear: current(known.clear, now, (at) => at),
+  stopped: current(known.stopped, now, (at) => at),
+  signed: current(known.signed, now, ({ at }) => at),
 });
 
 /** Whether the breaker in `file` holds at `at`: never past BREAKER_MS ahead. */
@@ -254,11 +289,13 @@ export function reachOf(
   document: PolicyDocument,
   where: { home: string; url: string } | null,
   now: () => number = Date.now,
+  pins: readonly string[] | null = null,
 ): Reach | null {
   if (!where || !usesUnreachable(document)) return null;
   const file = reachFile(where.home, where.url);
   return {
     document,
+    pins,
     open: () => holds(file, now()),
     // Each change reads the time under the lock: a time read before it
     // could be older than an answer another hook kept while it waited.
@@ -272,14 +309,21 @@ export function reachOf(
       if (look(file, now).until === undefined) return;
       change(file, (known) => kept(known, now()));
     },
-    told(ref, clear, sent = now()) {
-      const was = look(file, now).clear[ref];
-      if (!clear) return stop(file, ref, now, was);
+    told(ref, clear, sent = now(), proof) {
+      if (!clear) return stop(file, ref, now);
+      // Unsigned, it says nothing for later where keys are pinned.
+      if (pins && !proof) return true;
+      const was = saidAt(look(file, now), ref, proof?.session);
       if (was !== undefined && was <= sent && sent - was < REWRITE_MS)
         return true;
       const saved = change(file, (known) => {
         const next = kept(known, now(), known.until);
-        next.clear[ref] = Math.max(sent, next.clear[ref] ?? sent);
+        // Never one older than another hook kept meanwhile.
+        if (sent < (saidAt(next, ref, proof?.session) ?? sent)) return next;
+        if (proof) {
+          const { token, session, up } = proof;
+          next.signed[sessionRefOf(ref, session)] = { token, at: sent, up };
+        } else next.clear[ref] = sent;
         return next;
       });
       // So a resumed run whose stop was stamped ahead goes ahead again.
@@ -287,29 +331,51 @@ export function reachOf(
       return saved;
     },
     stoppedAt: (ref) => stoppedAt(file, ref),
-    recentlyClear(ref) {
-      const at = look(file, now).clear[ref];
+    standing(ref, about) {
+      const known = look(file, now);
+      const at = saidAt(known, ref, pins ? about?.session : undefined);
       const time = now();
       if (at === undefined || at > time || time - at > STOP_GRACE_MS)
-        return false;
+        return "none";
+      if (pins) {
+        if (!about) return "none";
+        const answer = known.signed[sessionRefOf(ref, about.session)];
+        const said = standingOf(answer, { pins, about, now: thisMoment(now) });
+        if (said !== "clear") return said;
+      }
       // Asked last: a marker written since the file was read counts.
-      return canMark(file, time) && at > (stoppedAt(file, ref) ?? -Infinity);
+      return canMark(file, time) && at > (stoppedAt(file, ref) ?? -Infinity)
+        ? "clear"
+        : "none";
     },
   };
 }
 
+/** When the clear answer kept for `ref`, or for its `session` if signed, was asked for. */
+const saidAt = ({ clear, signed }: Stored, ref: string, session?: string) =>
+  session === undefined ? clear[ref] : signed[sessionRefOf(ref, session)]?.at;
+
+/** Whether `key` names `ref`, or a session of it. */
+const isOf = (ref: string, key: string) =>
+  key === ref || key.startsWith(sessionRefOf(ref, ""));
+
 /**
  * Keeps a stop or pause: its marker first, which waits for no lock, then in
- * the file. `was` is the clear answer it ends: the stop is never older, even
- * after the clock was put back. Where neither could be kept the file goes.
+ * the file. It ends every clear answer kept for `ref`, whatever the session,
+ * and is never older than one, even after the clock was put back. Where
+ * neither could be kept the file goes.
  */
-function stop(file: string, ref: string, now: () => number, was = 0) {
+function stop(file: string, ref: string, now: () => number) {
+  const ended = clearedAt(look(file, now)).filter(([key]) => isOf(ref, key));
+  const was = Math.max(0, ...ended.map(([, at]) => at));
   const marked = () => mark(file, ref, Math.max(now(), was));
   const first = marked();
   const saved = change(file, (known) => {
     const at = now();
     const next = kept(known, at, known.until);
     delete next.clear[ref];
+    for (const key of Object.keys(next.signed))
+      if (isOf(ref, key)) delete next.signed[key];
     next.stopped[ref] = at;
     return next;
   });
@@ -321,7 +387,7 @@ function stop(file: string, ref: string, now: () => number, was = 0) {
   try {
     retryWhileOpen(() => rmSync(file, { force: true }));
   } catch {
-    // Nothing can be kept or removed here: `recentlyClear` finds the folder
+    // Nothing can be kept or removed here: `standing` finds the folder
     // takes no marker, and says no.
   }
   return false;
@@ -415,6 +481,9 @@ export const unansweredReasons = {
   /** Its run's stop and pause can't be confirmed recently enough. */
   unconfirmed:
     "Nodrail: the control plane can't be reached, and whether this run is stopped or its agent paused wasn't confirmed in the last 30 seconds, so this connected call is blocked. Restore connectivity to the control plane.",
+  /** Its last word can't be dated here: the clocks disagree. */
+  clocksApart:
+    "Nodrail: the control plane can't be reached, and this machine's clock is more than 5 seconds from the control plane's, so how old its last answer is can't be told and this connected call is blocked. Set the clock and restore connectivity to the control plane.",
   /** It is up, and another change was in this call's way. */
   busy: "Nodrail: the control plane is busy with other calls, so this connected call wasn't decided and is blocked. Retry it.",
   /** A run limit that doesn't go ahead without the control plane. */
