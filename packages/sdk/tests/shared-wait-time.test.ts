@@ -110,6 +110,19 @@ test("a request with no time left is given up, and isn't taken for an unreachabl
   expect(hookTimeLeft()).toBe(Infinity);
 });
 
+test("a hook gives its policy fetch up so, and goes on with the policy it has", async () => {
+  const hook = connected(POLICY(limit()));
+  await hook.shell("c0", "ls");
+  // Everything before the access check hangs.
+  hook.state.slow = 60_000;
+  hook.state.onAsk = () => (hook.state.slow = 0);
+  const { answer, took, exit } = await guarded(() => hook.shell("c1"), 3_000);
+  expect(answer.denied).toBe(false);
+  expect(hook.state.held.size).toBe(1);
+  expect(took).toBeLessThan(2_500);
+  expect(exit).not.toHaveBeenCalled();
+});
+
 test("a run's lock is waited for no longer than the hook has", async () => {
   const ledger = mkdtempSync(join(tmpdir(), "nodrail-lock-"));
   onTestFinished(() => rmSync(ledger, { recursive: true, force: true }));

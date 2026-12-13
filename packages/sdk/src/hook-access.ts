@@ -114,13 +114,17 @@ export function accessChecks(
     }
     // A run is counted by its session: without one it can't take a slot.
     if (runLimited && !place.session) return { accessRefusal: unplaced };
-    const asking = { call, agent, place, reach, watch, calls };
+    const limits = covering(document, place, calls);
+    // Not for limits that count runs: without an answer, a call goes ahead
+    // only in a run let in within the last 30 seconds, which is counted.
+    const counts = limits.some((limit) => limitCount(limit) !== "runs");
+    const asking = { call, agent, place, reach, watch, calls, counts };
     return settled(
       await askWaiting(
         (within = timeoutMs) =>
           checkAccess(config, settings, { ...asking, timeoutMs: within }),
         // Watched, a full limit refuses nothing, so nothing waits for it.
-        waits ? covering(document, place, calls) : [],
+        waits ? limits : [],
       ),
       event,
       { place, env, host, now },

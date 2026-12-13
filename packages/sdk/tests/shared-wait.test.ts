@@ -160,6 +160,26 @@ describe("a first look that finds another admission in the way", () => {
     ]);
   });
 
+  test("is waited for, said as a 503 too", async () => {
+    const hook = connected(waiting(4, "  unreachable: allow\n"));
+    Object.assign(hook.state, { busy: 1, busyPlainly: true });
+    const call = await hook.shell("c1");
+    expect(call.denied).toBe(false);
+    expect(hook.state.held.size).toBe(1);
+    expect(hook.waits()).toMatchObject([{ outcome: "admitted" }]);
+  });
+
+  test("waits the least of the limits that may be in the way", async () => {
+    const hook = connected(
+      POLICY(limit("  wait: 8\n"), limit("  wait: 2\n", "brief")),
+    );
+    hook.state.busy = 99;
+    const call = await timed(hook.shell("c1"));
+    expect(call.denied).toBe(true);
+    expect(call.took).toBeLessThan(3_500);
+    expect(hook.waits()).toMatchObject([{ wait: 2, outcome: "denied" }]);
+  });
+
   test("finds it full next, and waits on for the slot", async () => {
     const hook = connected(waiting(5));
     await hook.shell("c1");
@@ -206,6 +226,17 @@ describe("what ends a wait early", () => {
     expect(denied.took).toBeLessThan(4_000);
   });
 
+  test("too many requests: denied, and told so", async () => {
+    const hook = connected(waiting(8, "  unreachable: allow\n"));
+    await hook.shell("c1");
+    setTimeout(() => (hook.state.tooMany = true), 200);
+    const denied = await timed(hook.shell("c2"));
+    expect(denied.denied).toBe(true);
+    expect(denied.stdout).toContain("too many times in the last minute");
+    expect(denied.stdout).not.toContain("Restore connectivity");
+    expect(denied.took).toBeLessThan(4_000);
+  });
+
   test.each([
     ["", true],
     ["  unreachable: allow\n", false],
@@ -238,6 +269,14 @@ describe("what ends a wait early", () => {
 });
 
 describe("what doesn't wait", () => {
+  test("a call without the value a limit says to deny: none will come", async () => {
+    const hook = connected(waiting(5));
+    hook.state.missing = true;
+    expect((await hook.shell("c1")).denied).toBe(true);
+    expect(hook.state.asked).toHaveLength(1);
+    expect(hook.waits()).toEqual([]);
+  });
+
   test("audit mode, which refuses nothing", async () => {
     const hook = connected(waiting(5), { enforce: "watch" });
     await hook.shell("c1");

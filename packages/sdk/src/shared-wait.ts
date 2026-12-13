@@ -73,9 +73,10 @@ function outcomeOf(tried: Tried): LimitWait["outcome"] {
 /**
  * Asks, and while a limit that waits is full or busy, asks again: within the
  * least `wait` of the limits that held it, from its first try on, and within
- * the hook's own time. `limits` are those that cover the call. `ask` is told how long its answer may take. The last
- * answer that decided the call, its wait, if it waited, and whether a later
- * look was cut short: the control plane may have let that one in.
+ * the hook's own time. `limits` are those that cover the call. `ask` is told
+ * how long its answer may take. The last answer that decided the call, its
+ * wait, if it waited, and whether a later look was cut short: the control
+ * plane may have let that one in.
  */
 export async function askWaiting<T extends Tried>(
   ask: (timeoutMs?: number) => Promise<T>,

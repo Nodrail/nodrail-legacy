@@ -6,6 +6,7 @@ import {
   type Role,
 } from "@/contracts/v1/access";
 import { dataSourceOptions } from "./options";
+import type { RequestTime } from "./request-time";
 
 export type ErrorCode =
   | "UNAUTHENTICATED"
@@ -158,12 +159,19 @@ function translate(error: unknown): unknown {
   return error;
 }
 
+type TransactionSettings = {
+  userId?: string;
+  workspaceId?: string;
+  /** Its request's one time limit, which no statement may outlast. */
+  time?: RequestTime;
+};
+
 /**
  * One transaction on one connection, with tenant settings scoped to it. Only
  * the db/ context modules call it; use cases get a context instead.
  */
 export async function transaction<T>(
-  settings: { userId?: string; workspaceId?: string },
+  settings: TransactionSettings,
   run: (manager: EntityManager) => Promise<T>,
 ): Promise<T> {
   return scopedTransaction(getDataSource, settings, run);
@@ -171,7 +179,7 @@ export async function transaction<T>(
 
 async function scopedTransaction<T>(
   source: () => Promise<DataSource>,
-  settings: { userId?: string; workspaceId?: string },
+  settings: TransactionSettings,
   run: (manager: EntityManager) => Promise<T>,
 ): Promise<T> {
   const dataSource = await source();
@@ -181,12 +189,17 @@ async function scopedTransaction<T>(
         `SELECT set_config('nodrail.user_id', $1, true),
                 set_config('nodrail.workspace_id', $2, true),
                 set_config('lock_timeout', '3s', true),
-                set_config('statement_timeout', '5s', true)`,
-        [settings.userId ?? "", settings.workspaceId ?? ""],
+                set_config('statement_timeout', $3, true)`,
+        [
+          settings.userId ?? "",
+          settings.workspaceId ?? "",
+          `${settings.time?.open() ?? 5_000}ms`,
+        ],
       );
       return run(manager);
     });
   } catch (error) {
+    if (settings.time && isOutOfTime(error)) throw settings.time.late();
     throw translate(error);
   }
 }

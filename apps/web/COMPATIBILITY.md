@@ -307,13 +307,22 @@ a project or an environment, and takes a policy with a limit
   call is refused. No released version does this, only builds from source.
   Update those before publishing a limit `across: machine`.
 - A call's place is counted and taken in one statement, the last before the
-  commit, under the limit's lock. A call that waits more than 1.2 s for it
-  gets 409 `LIMIT_BUSY`. While it waits it keeps one of its process's
-  database connections, so a process decides at most 6 such calls at once,
-  for all its workspaces. Others wait up to 1.2 s for their turn without a
-  connection, then get the same 409. Stops, heartbeats and the console keep
-  the other connections. Session and dispatch limits still answer 503,
-  which a hook takes for an outage and, with `unreachable: allow`, goes past. An older hook blocks the call on any 409,
+  commit, under the limit's lock. While a call waits it keeps one of its
+  process's database connections, so a process decides at most 6 such calls
+  at once, for all its workspaces, and at most 3 under one limit. Others
+  wait for their turn without a connection. Stops, heartbeats and the
+  console keep the other connections.
+- The access check of a call that asks to start is answered within 2.2 s of
+  its arrival, whatever it waits for: a turn, a connection, its session's
+  rows or a limit's lock. Past that, a call that a limit counts gets 409
+  `LIMIT_BUSY`, any other 503 `BUSY`, and it takes no place. The hook gives
+  the check 3 s, so this leaves 0.8 s for the network, or a round trip of
+  about 260 ms on a new connection. On a slower one a busy limit can still
+  look like an outage to the hook.
+- Limits that count runs, sessions or dispatches still answer 503 `BUSY`
+  when another change is in the way. This hook denies the call, told to
+  retry. An older hook takes it for an outage and, with
+  `unreachable: allow`, goes past. An older hook blocks the call on any 409,
   with a message about access status instead of this one's.
 - `run_limit.holder.url` is the holding run's page in the console, when
   `run` is only a digest. An older hook ignores it and shows the digest.

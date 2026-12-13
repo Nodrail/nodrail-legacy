@@ -56,6 +56,12 @@ export type Server = {
   signs?: KeyPair;
   /** What the signed answer says otherwise than it should. */
   signsAs?: Partial<Parameters<typeof signAnswer>[0]>;
+  /** Said as of any other change: a 503, to calls no limit counts too. */
+  busyPlainly?: boolean;
+  /** The machine asked too often in a minute. */
+  tooMany?: boolean;
+  /** The call has no value for the limit's `per`, which says missing: deny. */
+  missing?: boolean;
   /** How long each answer takes, in milliseconds. */
   slow?: number;
   /** When a call's lease ends, as the server says it; null: it doesn't say. */
@@ -81,6 +87,18 @@ function count(state: Server, sent: Record<string, string>) {
   if (sent.ended === "turn" || sent.ended === "session") state.held.clear();
   const ids = sent.calls?.split(",").filter(Boolean) ?? [];
   if (!ids.length) return sent.calls === undefined ? {} : { calls_counted: [] };
+  if (state.missing)
+    return {
+      run_limit: {
+        id: ids[0],
+        max: 1,
+        active: 0,
+        across: "project",
+        count: "calls",
+        per: "key.ticket",
+        missing_value: true,
+      },
+    };
   if (state.held.size && !state.held.has(sent.call!))
     return {
       run_limit: {
@@ -109,12 +127,14 @@ const answering = (ms: number, signal?: AbortSignal | null) =>
     });
   });
 
-/** As the control plane says it of a call a limit counts. */
-const busy = () =>
-  Response.json(
-    { error: { code: "LIMIT_BUSY", message: "Counted elsewhere. Retry." } },
-    { status: 409 },
-  );
+/** As the control plane says it of a call a limit counts, or of another. */
+const busy = (plainly?: boolean) =>
+  plainly
+    ? Response.json({ error: { code: "BUSY" } }, { status: 503 })
+    : Response.json(
+        { error: { code: "LIMIT_BUSY", message: "Counted elsewhere. Retry." } },
+        { status: 409 },
+      );
 
 /** What the access check answers, or how it fails. */
 async function accessAnswer(
@@ -126,9 +146,11 @@ async function accessAnswer(
   state.onAsk?.(state.asked.length);
   if (state.down) throw refused();
   if (state.slow) await answering(state.slow, signal);
-  if (state.busy && sent.calls) {
+  if (state.tooMany)
+    return Response.json({ error: { code: "RATE_LIMITED" } }, { status: 429 });
+  if (state.busy && (sent.calls || state.busyPlainly)) {
     state.busy -= 1;
-    return busy();
+    return busy(state.busyPlainly);
   }
   const silent = state.old || state.paused || state.stopped;
   const counted = silent ? {} : count(state, sent);

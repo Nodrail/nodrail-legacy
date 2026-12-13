@@ -17,7 +17,11 @@ import {
   subagentRef,
 } from "@/contracts/v1/coordination";
 import { AppError, parseInput, type RuntimeContext } from "@/server/db/context";
-import { coordinateRun, takeTurn } from "@/server/modules/coordination";
+import {
+  checkTime,
+  coordinateRun,
+  takeTurn,
+} from "@/server/modules/coordination";
 import { admissionId } from "@/server/modules/runtime/admission";
 import { runtimeCaller } from "@/server/modules/runtime/caller";
 import { readRuntimeBinding } from "@/server/modules/runtime/identity";
@@ -40,13 +44,29 @@ const onlyEnds = ({ nextUrl: { searchParams } }: NextRequest) =>
   !searchParams.has("calls") &&
   searchParams.get("event") !== "PreToolUse";
 
-/** A call that run limits count takes its turn: its wait holds a connection. */
-const countedTurn = async ({ nextUrl }: NextRequest) =>
-  nextUrl.searchParams.get("calls") ? takeTurn() : undefined;
+/** The ids of the limits that count the call, as the hook names them. */
+const countedUnder = ({ nextUrl }: NextRequest) =>
+  nextUrl.searchParams.get("calls")?.split(",").filter(Boolean) ?? [];
+
+/**
+ * Only a call that asks to start has its hook waiting: what has ended still
+ * gives its places back when that takes longer than the hook waited.
+ */
+const startTime = (request: NextRequest) =>
+  request.nextUrl.searchParams.get("event") === "PreToolUse"
+    ? checkTime(countedUnder(request).length > 0)
+    : undefined;
 
 export const GET = runtimeRoute("policy:read", answerAccess, {
   ends: onlyEnds,
-  turn: countedTurn,
+  time: startTime,
+  /** A call that run limits count takes its turn: its wait holds a connection. */
+  turn: async (request, { workspaceId, environmentId, time }) => {
+    const limits = countedUnder(request);
+    if (!time || !limits.length) return undefined;
+    const under = limits.map((id) => `${workspaceId}:${environmentId}:${id}`);
+    return takeTurn(under, time);
+  },
 });
 
 async function answerAccess(
@@ -219,6 +239,7 @@ async function runAnswer(
 ) {
   const { call, ...admission } = pinned;
   const keys = await onlyShared(context, sent);
+  await context.time?.bound(context.manager);
   if (run && session) await noteSession(context, { run, session, keys });
   const stopped = run === undefined ? undefined : await runStop(context, run);
   // A stopped run, like a paused agent, is denied anyway: it takes no slot.

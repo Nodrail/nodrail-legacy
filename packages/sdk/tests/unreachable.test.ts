@@ -908,6 +908,23 @@ describe("requests other than the access check", () => {
     },
   );
 
+  test("a reserve the control plane is too busy for is denied, though the budget is marked allow", async () => {
+    const state: State = { up: true };
+    const usual = server(state, [], ALLOWED);
+    vi.stubGlobal("fetch", usual);
+    const { run, events } = setup(ALLOWED);
+    await run();
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) =>
+      url.endsWith("/reserve")
+        ? Response.json({ error: { code: "BUSY" } }, { status: 503 })
+        : usual(url, init),
+    );
+    const held = await run();
+    expect(held.denied).toBe(true);
+    expect(held.stdout).toContain("busy with other calls");
+    expect(events().some(({ type }) => type === "run.unreachable")).toBe(false);
+  });
+
   test("a reservation the control plane made, with a start it didn't answer, is blocked", async () => {
     const state: State = { up: true };
     vi.stubGlobal("fetch", server(state, [], ALLOWED));
