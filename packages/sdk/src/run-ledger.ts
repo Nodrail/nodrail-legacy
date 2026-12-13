@@ -111,6 +111,7 @@ export {
 export {
   describeEvidence,
   evidenceShortfall,
+  localOnly,
   pinnedProducer,
   type EvidenceReader,
   type RemoteStatus,

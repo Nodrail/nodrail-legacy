@@ -1,19 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
-import { nonEmptyText } from "./actions.ts";
 import {
-  limitCount,
-  runLimitCounts,
-  runLimitReason,
-  runLimitScope,
-  SESSION_HEARTBEAT_EVENTS,
-} from "./coordination-rules.ts";
+  accessReply,
+  accessResult,
+  unanswered,
+  unavailable,
+  type Asked,
+} from "./access-reply.ts";
+import { nonEmptyText } from "./actions.ts";
+import { SESSION_HEARTBEAT_EVENTS } from "./coordination-rules.ts";
 import { callKey } from "./decision-report.ts";
 import { callerCandidate } from "./hook-caller.ts";
 import { MAIN_AGENT as SESSION_AGENT } from "./runs.ts";
 import { dispatchEnd } from "./host-dispatch.ts";
-import { dispatchValues, pastLimit } from "./hook-run-limit.ts";
-import { runLimitsOf, type PolicyDocument } from "./policies.ts";
+import { dispatchValues, fullOnMachine } from "./hook-run-limit.ts";
+import { combined } from "./limit-values.ts";
+import { sharedCalls, type SharedCallsSent } from "./shared-calls.ts";
+import type { PolicyDocument } from "./policies.ts";
 import type { RemoteConfig } from "./evidence-remote.ts";
 import type { HookConnection } from "./hook-connection.ts";
 import { policyRefusal } from "./hook-policy-error.ts";
@@ -22,60 +24,10 @@ import { runKey, type Environment } from "./run-key.ts";
 import { currentKeys } from "./hook-keys.ts";
 import { sharedKeys, type KeyDeclarations } from "./keys.ts";
 import { sessionRef } from "./session-ref.ts";
-import { stopRefusal } from "./run-stop.ts";
 import type { WatchedDenial } from "./run-watched.ts";
-import { stopDenial, type HostDenial } from "./host-denial.ts";
-import {
-  ask,
-  reachRef,
-  Unanswered,
-  unansweredReasons,
-  type Reach,
-} from "./hook-unreachable.ts";
-import { unansweredRunLimits } from "./unreachable-entries.ts";
+import type { HostDenial } from "./host-denial.ts";
+import { ask, reachRef, Unanswered, type Reach } from "./hook-unreachable.ts";
 
-/** A full run limit, as the access check answers it. */
-const fullLimit = z.object({
-  id: z.string(),
-  max: z.number().int().positive(),
-  active: z.number().int().nonnegative(),
-  across: runLimitScope,
-  per: z.string().optional(),
-  count: z.enum(runLimitCounts).optional(),
-  value: z.string().optional(),
-  holder: z
-    .object({
-      run: z.string().nullable(),
-      idle_seconds: z.number().nonnegative(),
-      expires_in_seconds: z.number().nonnegative(),
-    })
-    .optional(),
-  missing_value: z.boolean().optional(),
-});
-
-const accessReply = z.object({
-  agent: z.string().min(1),
-  paused: z.boolean(),
-  admission_id: z.string().optional(),
-  paused_agents: z.array(z.string()).optional(),
-  reason: z.string().optional(),
-  workspace: z.string(),
-  environment: z.string(),
-  project_id: z.uuid().nullable(),
-  /** The run named by `run`, when a person or a loop guard stopped it. */
-  run_stopped: z
-    .object({
-      at: z.string(),
-      reason: z.string().min(1),
-      by: z.enum(["person", "guard"]),
-      guard: z.string().optional(),
-    })
-    .nullable()
-    .optional(),
-  run_limit: fullLimit.nullable().optional(),
-  /** A full run limit with `mode: warn`: the call goes ahead, told so. */
-  run_limit_warning: fullLimit.nullable().optional(),
-});
 /**
  * Which host asks, the environment its run key is read from, and whether
  * the policy has run limits, which need every call's run.
@@ -92,12 +44,8 @@ export type AccessHost = {
   reach?: Reach | null;
   /** The hook only watches: a full run limit is said, never refused. */
   watch?: boolean;
+  now?: Date;
 };
-type AccessReply = z.infer<typeof accessReply>;
-
-const unavailable =
-  "Nodrail: fresh agent access status is unavailable, so this connected call is blocked. Restore connectivity to the control plane.";
-
 /** The hook events the control plane keeps a session's heartbeat by. */
 const HEARTBEATS = new Set<unknown>([
   ...SESSION_HEARTBEAT_EVENTS,
@@ -124,6 +72,26 @@ type Place = {
   dispatch?: "1";
   /** "1" on a SessionStart that resumes the session in a new process. */
   resume?: "1";
+} & SharedCallsSent;
+
+/** What the access check lets a call do, and what it says of it. */
+type Accessed = {
+  caller?: string;
+  accessRefusal?: string;
+  accessDenial?: HostDenial;
+  /** A run limit that only warns is full: said, never refused. */
+  accessWarning?: string;
+  /** Watched: the full run limit the call goes ahead past. */
+  watchedDenial?: WatchedDenial;
+  pausedAgents?: string[];
+  admission?: { id: string; call: string };
+  /**
+   * Unanswered, the call goes ahead past these entries marked
+   * `unreachable: allow`: present (maybe empty) only then.
+   */
+  unanswered?: string[];
+  /** The control plane may hold a place for this call's limits. */
+  mayHold?: true;
 };
 
 export function accessChecks(
@@ -138,44 +106,28 @@ export function accessChecks(
     document,
     reach = null,
     watch = false,
+    now,
   }: AccessHost = {},
 ) {
   return async (
     stdin: string,
-  ): Promise<{
-    caller?: string;
-    accessRefusal?: string;
-    accessDenial?: HostDenial;
-    /** A run limit that only warns is full: said, never refused. */
-    accessWarning?: string;
-    /** Watched: the full run limit the call goes ahead past. */
-    watchedDenial?: WatchedDenial;
-    pausedAgents?: string[];
-    admission?: { id: string; call: string };
-    /**
-     * Unanswered, the call goes ahead past these entries marked
-     * `unreachable: allow`: present (maybe empty) only then.
-     */
-    unanswered?: string[];
-  }> => {
+    timeoutMs = ACCESS_TIMEOUT_MS,
+  ): Promise<Accessed> => {
     if (!config || settings?.decide !== "cloud") return {};
     const event = parseEvent(stdin) ?? {};
-    // The configured entry names the root session; without one it is the
-    // session agent, as the local hook names it, which a Team without an
-    // entry declares and lets start any member. An unnamed delegate has no
-    // declared identity.
-    const agent =
-      callerCandidate(event) ??
-      (event.agent_id ? undefined : (entry ?? SESSION_AGENT));
+    const agent = agentOf(event, entry);
     const call = callKey(host, event) ?? `${host}:${randomUUID()}`;
     let place: Place;
+    let calls: Asked = { limits: [], answer: {} };
     try {
       place = runOf(event, env, keys);
-      if (document) {
-        const dispatch = dispatchValues(stdin, { document, host });
-        if (dispatch.dispatch)
-          place = { ...place, ...dispatch.brief, dispatch: "1" };
-      }
+      if (document)
+        ({ place, calls } = countedBy(stdin, place, {
+          document,
+          host,
+          env,
+          now: now ?? new Date(),
+        }));
     } catch (error) {
       // The run couldn't be named (git timed out, say): asked without it,
       // the control plane couldn't say it is stopped, so the call is blocked.
@@ -191,7 +143,76 @@ export function accessChecks(
       place,
       reach,
       watch,
+      calls,
+      timeoutMs,
     });
+  };
+}
+
+/**
+ * The configured entry names the root session; without one it is the
+ * session agent, as the local hook names it, which a Team without an entry
+ * declares and lets start any member. An unnamed delegate has no declared
+ * identity.
+ */
+const agentOf = (event: Record<string, unknown>, entry: string | undefined) =>
+  callerCandidate(event) ??
+  (event.agent_id ? undefined : (entry ?? SESSION_AGENT));
+
+/** How long the access check may take. */
+const ACCESS_TIMEOUT_MS = 3_000;
+
+/** The place with what its limits count the event by: a dispatch, and its calls. */
+function countedBy(
+  stdin: string,
+  place: Place,
+  by: Parameters<typeof askedCalls>[1],
+): { place: Place; calls: Asked } {
+  const dispatch = dispatchValues(stdin, by);
+  const { sent, calls } = askedCalls(parseEvent(stdin) ?? {}, by);
+  return {
+    place: {
+      ...place,
+      ...(dispatch.dispatch
+        ? { ...dispatch.brief, dispatch: "1" as const }
+        : {}),
+      // With a session only: without one the control plane counts nothing.
+      ...(place.session ? sent : {}),
+    },
+    calls,
+  };
+}
+
+/**
+ * What the access check says of calls, and the limits it asks for. One this
+ * machine already refuses (a limit across it is full) asks for none, so no
+ * place is taken for a call that won't run.
+ */
+function askedCalls(
+  event: Record<string, unknown>,
+  place: {
+    document: PolicyDocument;
+    host: string;
+    env: Environment;
+    now: Date;
+  },
+): { sent: SharedCallsSent & { event?: string }; calls: Asked } {
+  const { sent, asked, answer } = sharedCalls(event, place);
+  const full = asked.length ? fullOnMachine(event, place) : {};
+  const refused = !!(answer.refusal ?? full.refusal);
+  return {
+    sent: {
+      ...sent,
+      ...(refused ? { calls: "" } : {}),
+      // Its outcome is a sign of life, and counts nothing again.
+      ...(sent.ended === "call"
+        ? { event: String(event.hook_event_name) }
+        : {}),
+    },
+    calls: {
+      limits: refused ? [] : asked,
+      answer: full.refusal ? combined([answer, full]) : answer,
+    },
   };
 }
 
@@ -235,6 +256,10 @@ function runOf(
   };
 }
 
+/**
+ * Asks, and reads the answer. `mayHold`: the control plane said it counted
+ * the call, or may have before its answer was lost.
+ */
 async function checkAccess(
   config: RemoteConfig,
   settings: Extract<HookConnection, { decide: "cloud" }>,
@@ -244,14 +269,18 @@ async function checkAccess(
     place,
     reach,
     watch,
+    calls,
+    timeoutMs,
   }: {
     call: string;
     agent?: string;
     place: Place;
     reach: Reach | null;
     watch: boolean;
+    calls: Asked;
+    timeoutMs: number;
   },
-) {
+): Promise<Accessed> {
   const query = new URLSearchParams({
     call,
     policy_digest: settings.policy_digest,
@@ -259,6 +288,8 @@ async function checkAccess(
     ...(agent ? { agent } : {}),
     ...place,
   });
+  const held = { mayHold: true as const };
+  const lost = calls.limits.length ? held : {};
   let response: Response;
   try {
     response = await ask(
@@ -273,11 +304,16 @@ async function checkAccess(
             signal,
           },
         ),
-      { timeoutMs: 3_000, timeoutOpens: true },
+      {
+        timeoutMs,
+        // Giving a place back waits too little to say it can't be reached.
+        timeoutOpens: timeoutMs === ACCESS_TIMEOUT_MS,
+      },
     );
   } catch (error) {
-    if (!(error instanceof Unanswered)) return { accessRefusal: unavailable };
-    return unanswered(reach, { agent, run: place.run });
+    return error instanceof Unanswered
+      ? { ...unanswered(reach, { agent, run: place.run, calls }), ...lost }
+      : { accessRefusal: unavailable, ...lost };
   }
   try {
     if (!response.ok)
@@ -287,6 +323,7 @@ async function checkAccess(
       call,
       run: place.run ?? null,
       watch,
+      calls,
     });
     // A full run limit stops neither the run nor its agent; another
     // project's credential says nothing about either.
@@ -295,139 +332,8 @@ async function checkAccess(
         reachRef(place.run, agent),
         !reply.run_stopped && !reply.paused && "caller" in result,
       );
-    return result;
+    return reply.calls_counted?.length ? { ...result, ...held } : result;
   } catch {
-    return { accessRefusal: unavailable };
-  }
-}
-
-/**
- * A call the control plane didn't answer: blocked, unless the policy marks
- * entries `unreachable: allow`, the run and agent were said to be neither
- * stopped nor paused within the grace, and every run limit that can deny
- * goes ahead unanswered. Its agent is then the one the hook names.
- */
-function unanswered(
-  reach: Reach | null,
-  { agent, run }: { agent?: string; run?: string },
-) {
-  // A call in no run leaves no record of going ahead: it never does.
-  if (!reach || !agent || !run) return { accessRefusal: unavailable };
-  if (!reach.recentlyClear(reachRef(run, agent)))
-    return { accessRefusal: unansweredReasons.unconfirmed };
-  const limits = unansweredRunLimits(reach.document);
-  if (limits.holding)
-    return { accessRefusal: unansweredReasons.runLimit(limits.holding) };
-  return { caller: agent, unanswered: limits.allowed };
-}
-
-/** What a full run limit that only warns says, as the call goes ahead. */
-const warningOf = (access: AccessReply) =>
-  access.run_limit_warning
-    ? {
-        accessWarning: runLimitReason({
-          ...access.run_limit_warning,
-          mode: "warn",
-          connected: true,
-        }),
-      }
-    : {};
-
-/** The run limit the control plane found full for the call, and how it says so. */
-function fullRunLimit({ run_limit: full }: AccessReply) {
-  if (!full) return null;
-  const { id, active, max } = full;
-  return {
-    refusal: runLimitReason({ ...full, connected: true }),
-    denial: { kind: "run_limit", id, active, max } as HostDenial,
-  };
-}
-
-/**
- * Why the call is refused, if it is: a full run limit first, then a pause.
- * Watched, a full limit holds nothing back, and a pause, which a person
- * decided, still does.
- */
-function refusalOf(access: AccessReply, watch: boolean) {
-  const full = fullRunLimit(access);
-  if (full && !watch)
-    return { accessRefusal: full.refusal, accessDenial: full.denial };
-  if (!access.paused)
-    return full ? { watchedDenial: pastLimit(full.refusal, full.denial) } : {};
-  return {
-    pausedAgents: access.paused_agents?.length
-      ? access.paused_agents
-      : [access.agent],
-    accessRefusal: `Nodrail: ${access.reason ?? `access for ${access.agent} is paused.`}`,
-  };
-}
-
-/** What the reply lets the call do: bound elsewhere, stopped, limited, paused or admitted. */
-function accessResult(
-  access: AccessReply,
-  settings: Extract<HookConnection, { decide: "cloud" }>,
-  { call, run, watch }: { call: string; run: string | null; watch: boolean },
-) {
-  if (
-    access.workspace !== settings.workspace ||
-    access.environment !== settings.environment ||
-    (access.project_id !== null && access.project_id !== settings.project_id)
-  )
-    return {
-      accessRefusal:
-        "Nodrail: this credential belongs to a different project or environment. Run nodrail apply.",
-    };
-  // The control plane's proof that it answered this call, so the denial is
-  // recorded in its run, whatever refused it.
-  const admission = access.admission_id
-    ? { admission: { id: access.admission_id, call } }
-    : {};
-  // A stopped run is refused first, before a run limit or a paused agent.
-  if (access.run_stopped && run)
-    return {
-      caller: access.agent,
-      ...admission,
-      accessRefusal: stopRefusal(run, access.run_stopped),
-      accessDenial: stopDenial(access.run_stopped),
-    };
-  return {
-    caller: access.agent,
-    ...admission,
-    ...warningOf(access),
-    ...refusalOf(access, watch),
-  };
-}
-
-/**
- * Tells the control plane a dispatch it counted has ended, so its place is
- * free now: at the dispatch's outcome, or, denied here after the control
- * plane admitted it, as a call that failed. Only a policy that counts
- * dispatches has any; never blocks the call.
- */
-export async function endDispatch(
-  stdin: string,
-  input: {
-    document: PolicyDocument;
-    access: (stdin: string) => Promise<unknown>;
-    denied?: boolean;
-  },
-) {
-  if (
-    !runLimitsOf(input.document).some(
-      (limit) => limitCount(limit) === "dispatches",
-    )
-  )
-    return;
-  const event = parseEvent(stdin) as Record<string, unknown> | null;
-  if (!event) return;
-  const ended =
-    input.denied && event.hook_event_name === "PreToolUse"
-      ? { ...event, hook_event_name: "PostToolUseFailure" }
-      : event;
-  if (!dispatchEnd(ended)) return;
-  try {
-    await input.access(JSON.stringify(ended));
-  } catch {
-    // Not given back now, its place runs out with its session's lease.
+    return { accessRefusal: unavailable, ...lost };
   }
 }

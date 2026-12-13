@@ -1,3 +1,5 @@
+import { KEY_NAME, KEY_REFERENCE, KEY_VALUE } from "@nodrail/sdk";
+import { EVIDENCE_KEYED_FEATURE } from "@nodrail/sdk/protocol";
 import { z } from "zod";
 import { contractDigest } from "./declared-contracts";
 import { compiledCondition } from "./shapes-engine";
@@ -44,6 +46,11 @@ export const commitSha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 export const subjectDigest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 /** A published workspace revision: the lock's digest. */
 export const workspaceRevision = z.string().regex(/^[0-9a-f]{64}$/);
+/** A declared key's name, and a value one can have: never a path or a sentence. */
+const keyName = z.string().regex(KEY_NAME);
+const keyValue = z.string().regex(KEY_VALUE);
+/** `key.<name>`: evidence about this run's value of a declared key. */
+const keySubject = z.string().regex(KEY_REFERENCE);
 const environmentSlug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 
 // ── Submission ─────────────────────────────────────────────────────────────
@@ -68,6 +75,15 @@ export const evidenceSubmitInput = z
     /** The contract digest the job validated against; must be the published one. */
     contract: contractDigest,
     value: z.record(z.string(), z.unknown()),
+    /**
+     * What evidence declared `subject: key.<name>` is about. A key read from
+     * a branch must be the one the token's own `ref` gives; any other is the
+     * job's word. `project` says whose, when several projects here read it.
+     */
+    subject: z
+      .object({ key: keyName, value: keyValue, project: z.uuid().optional() })
+      .strict()
+      .optional(),
   })
   .strict();
 export type EvidenceSubmitInput = z.infer<typeof evidenceSubmitInput>;
@@ -98,8 +114,23 @@ export const evidenceRejections = {
   "producer-not-allowed": 403,
   /** A `pull_request` run: its commit is a merge commit. */
   "event-unsupported": 422,
-  /** `commit` isn't the token's `sha`. */
+  /**
+   * `commit` isn't the token's `sha`, or `subject` isn't what the published
+   * evidence is declared about: its key, or a revision and then none.
+   */
   "subject-mismatch": 422,
+  /**
+   * The key's value isn't one its declaration allows, or isn't the one the
+   * token's `ref` gives for a key read from a branch.
+   */
+  "key-mismatch": 422,
+  /**
+   * The evidence is pinned, but no policy published here for its project
+   * declares the key: the value can't be checked.
+   */
+  "policy-unpublished": 422,
+  /** Several projects here read that evidence: `subject.project` says whose. */
+  "project-required": 422,
   /** The body's contract isn't the one the intended revision published. */
   "contract-mismatch": 409,
   /** This token was already used with another body. */
@@ -115,7 +146,7 @@ export type EvidenceRejection = keyof typeof evidenceRejections;
 export type EvidenceStoredDto = {
   id: string;
   evidence: string;
-  /** `cleanRevision(commit)`: the work at that commit, clean. */
+  /** `cleanRevision(commit)`: the work at that commit, clean; or `key.<name>`. */
   subject: string;
   contract: string;
   validation: "valid" | "invalid";
@@ -132,7 +163,8 @@ export type EvidenceStoredDto = {
 /**
  * A requirement by where the published revision compiled it: its gate and
  * index. Strict, so a caller can't send a condition of its own and use the
- * answer to learn a value the projection withholds.
+ * answer to learn a value the projection withholds. Asked with exactly one
+ * of `subject` and, for a requirement about a key, `key_value`.
  */
 export const evidenceStatusQuery = z
   .object({
@@ -143,7 +175,15 @@ export const evidenceStatusQuery = z
       .int()
       .min(0)
       .max(MAX_GATE_REQUIREMENTS - 1),
-    subject: subjectDigest,
+    subject: subjectDigest.optional(),
+    /** This run's value of the key the requirement reads. */
+    key_value: keyValue.optional(),
+    /**
+     * Said by a hook that asks about a requirement with a key, an age or a
+     * count, and reads whether the answer judged them. Such a requirement
+     * has no answer without it.
+     */
+    feature: z.literal(EVIDENCE_KEYED_FEATURE).optional(),
     /** Only evidence submitted to this environment; any it is published to otherwise. */
     environment: environmentSlug.optional(),
   })
@@ -161,6 +201,9 @@ export const evidenceReasons = [
   "contract_mismatch",
   "invalid",
   "where_unmet",
+  "too_few",
+  /** The latest is from a job that may not speak for the value as the key is declared now. */
+  "key_mismatch",
 ] as const;
 export type EvidenceReason = (typeof evidenceReasons)[number];
 
@@ -171,6 +214,8 @@ export type EvidenceStatusDto = {
   event_id: string | null;
   verifier: { name: string; revoked_at: string | null } | null;
   received_at: string | null;
+  /** Set when the key, the age and the count of the requirement were judged. */
+  feature?: typeof EVIDENCE_KEYED_FEATURE;
 };
 
 // ── Verifiers ──────────────────────────────────────────────────────────────
@@ -249,11 +294,14 @@ export const evidenceBindingPin = z
       .array(verifierName)
       .max(MAX_BINDING_VERIFIERS)
       .refine((names) => new Set(names).size === names.length, "each once"),
-    subject: z.enum(["revision", "none"]),
+    subject: z.union([z.enum(["revision", "none"]), keySubject]),
   })
   .strict();
 
-/** One compiled gate requirement on evidence: v1 always on the revision. */
+/**
+ * One compiled gate requirement on evidence, about the revision or a key.
+ * `max_age_seconds` and `count` only when it declares them.
+ */
 export const evidenceRequirementPin = z
   .object({
     gate: z.string().min(1).max(200),
@@ -268,8 +316,10 @@ export const evidenceRequirementPin = z
       "runtime-observed",
       "externally-verified",
     ]),
-    subject: z.literal("revision"),
+    subject: z.union([z.literal("revision"), keySubject]),
     where: z.array(compiledCondition).max(20).default([]),
+    max_age_seconds: z.number().int().min(60).max(863_913_600).optional(),
+    count: z.number().int().min(1).max(20).optional(),
   })
   .strict();
 

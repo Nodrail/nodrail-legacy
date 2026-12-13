@@ -1,19 +1,23 @@
 import { isAccountable } from "./document-kinds.ts";
+import { keyedRemotely } from "./level-13/verified-history.ts";
 import type { PolicyDocument } from "./policies.ts";
-import { localOnly } from "./run-evidence.ts";
+import { byHistory, localOnly } from "./run-evidence.ts";
+import { sinceMs } from "./step-query.ts";
 
 /**
- * The evidence bindings and addresses a connected hook will query. Cloud
- * answers only for a revision and the latest result: evidence about a key,
- * and a requirement read by key, age or count, are this machine's alone,
- * so they are never sent (their indexes stay the gate's own).
+ * The evidence bindings and addresses a connected hook will query. What this
+ * machine alone answers for is never sent: evidence about a key that it
+ * records, and a requirement that reads it by key, age or count (the other
+ * requirements keep the gate's own indexes). The age goes as seconds.
  */
 export function evidencePins(document: PolicyDocument) {
   if (!isAccountable(document)) return undefined;
   const bindings = Object.entries(document.evidence).flatMap(
     ([evidence, contract]) => {
       const subject = contract.subject;
-      return subject === "revision" || subject === "none"
+      return subject === "revision" ||
+        subject === "none" ||
+        keyedRemotely(document, evidence)
         ? [
             {
               evidence,
@@ -25,7 +29,7 @@ export function evidencePins(document: PolicyDocument) {
                   ),
                 ),
               ].sort(),
-              subject: subject as "revision" | "none",
+              subject,
             },
           ]
         : [];
@@ -41,8 +45,12 @@ export function evidencePins(document: PolicyDocument) {
               index,
               evidence: need.evidence,
               authority: need.authority,
-              subject: "revision" as const,
+              subject: need.subject,
               where: need.where,
+              ...(need.max_age === undefined
+                ? {}
+                : { max_age_seconds: sinceMs(need.max_age) / 1000 }),
+              ...(need.count === undefined ? {} : { count: need.count }),
             },
           ],
     ),
@@ -62,6 +70,6 @@ export function readsHistory(document: PolicyDocument) {
     Object.values(document.evidence).some(
       (contract) =>
         contract.subject !== "revision" && contract.subject !== "none",
-    ) || document.gates.some((gate) => (gate.evidence ?? []).some(localOnly))
+    ) || document.gates.some((gate) => (gate.evidence ?? []).some(byHistory))
   );
 }

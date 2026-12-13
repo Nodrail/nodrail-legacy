@@ -31,6 +31,8 @@ const cloud = destination.extend({
   workspace_revision: digest,
   policy_digest: digest,
   project_id: z.uuid().optional(),
+  /** Only to name the workspace in a deny: an odd one is left out. */
+  workspace_id: z.uuid().optional().catch(undefined),
   report_arguments: z.boolean().optional(),
 });
 export type HookConnection = z.infer<typeof local | typeof cloud>;

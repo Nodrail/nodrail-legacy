@@ -23,10 +23,12 @@ import {
 } from "@/contracts/v1/runtime";
 import { hostObservationInput } from "@/contracts/v1/runtime-inventory";
 import {
+  callsEnded,
   fullRunLimit,
   heartbeatEvents,
   runKeyText,
   sessionRef,
+  subagentRef,
 } from "@/contracts/v1/coordination";
 import type { RuntimeScope } from "@/server/db/context";
 import { operation, type Operation } from "./operation";
@@ -173,6 +175,22 @@ export const runtimeOperations = [
           .describe(
             "With event SessionStart: the session resumed in a new process, so what it dispatched before is over",
           ),
+        calls: z
+          .string()
+          .optional()
+          .describe(
+            "The ids of the run limits with count: calls that this call matches, comma-separated; empty when it matches none. Required on a PreToolUse when the policy has such limits. The command itself is never sent",
+          ),
+        subagent: subagentRef
+          .optional()
+          .describe(
+            "The subagent the event is of, as sha256(the host's id for it)[0:32]",
+          ),
+        ended: callsEnded
+          .optional()
+          .describe(
+            "What the event ends of the calls its session holds places for: this call, the main agent's turn, the subagent, or the session",
+          ),
       }),
       result: z.object({
         paused: z.boolean(),
@@ -203,6 +221,12 @@ export const runtimeOperations = [
           .optional()
           .describe(
             "With run and session: a full run limit with mode: warn; the call goes ahead",
+          ),
+        calls_counted: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "With calls, when no run limit refuses: the limits named there that were decided. One missing wasn't counted",
           ),
       }),
     },

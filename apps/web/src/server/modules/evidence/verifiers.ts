@@ -1,4 +1,5 @@
 import "server-only";
+import { keyReferenced } from "@nodrail/sdk";
 import { z } from "zod";
 import {
   createVerifierInput,
@@ -290,15 +291,17 @@ export async function pinEvidence(
     await context.manager.query(
       `INSERT INTO nodrail.evidence_bindings
          (workspace_id, environment_id, project_id, workspace_revision,
-          evidence, contract_digest, verifiers, subject, published_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          evidence, contract_digest, verifiers, subject, subject_key,
+          published_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        ON CONFLICT ON CONSTRAINT evidence_bindings_target DO NOTHING`,
       [
         ...keys,
         binding.evidence,
         binding.contract_digest,
         binding.verifiers,
-        binding.subject,
+        keyReferenced(binding.subject) ? "key" : binding.subject,
+        keyReferenced(binding.subject),
         context.principal.userId,
       ],
     );
@@ -307,8 +310,9 @@ export async function pinEvidence(
     await context.manager.query(
       `INSERT INTO nodrail.evidence_requirements
          (workspace_id, environment_id, project_id, workspace_revision,
-          gate, requirement_index, evidence, authority, "where", published_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          gate, requirement_index, evidence, authority, "where", subject_key,
+          max_age_seconds, min_count, published_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        ON CONFLICT ON CONSTRAINT evidence_requirements_target DO NOTHING`,
       [
         ...keys,
@@ -317,6 +321,9 @@ export async function pinEvidence(
         requirement.evidence,
         requirement.authority,
         JSON.stringify(requirement.where),
+        keyReferenced(requirement.subject),
+        requirement.max_age_seconds ?? null,
+        requirement.count ?? null,
         context.principal.userId,
       ],
     );

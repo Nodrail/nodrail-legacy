@@ -18,7 +18,14 @@ export function runtimeRoute<Params = object>(
     context: RuntimeContext,
     call: { body: unknown; request: NextRequest; params: Params },
   ) => Promise<unknown>,
-  mode?: "disconnect",
+  {
+    mode,
+    ends,
+  }: {
+    mode?: "disconnect";
+    /** Whether a request only says what ended, and starts nothing. */
+    ends?: (request: NextRequest) => boolean;
+  } = {},
 ) {
   return (
     request: NextRequest,
@@ -32,7 +39,7 @@ export function runtimeRoute<Params = object>(
         token,
         scope,
         (context) => handler(context, { body, request, params }),
-        { mode },
+        { mode, ends: ends?.(request) },
       );
     });
 }

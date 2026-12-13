@@ -31,7 +31,7 @@ A gate can wait for **evidence**: the declared result of a check (tests, a QA pa
   otherwise: deny
 ```
 
-A requirement is met only by the latest event about **this** revision: the commit, the tracked changes and the untracked files git doesn't ignore. An old result never opens a gate for new work, and passing a gate never allows what no rule allows.
+With `subject: revision`, a requirement is met only by the latest event about **this** revision: the commit, the tracked changes and the untracked files git doesn't ignore. An old result never opens a gate for new work, and passing a gate never allows what no rule allows.
 
 ## Who produces it
 
@@ -161,7 +161,7 @@ Only the check runner's own events count for a check's evidence: `plan` pins eac
 
 Local runtime-observed evidence stops accidents and casual gaming: a stale result, a result for other work, a command the agent picked, a file planted where git ignores it, a check edited without review, a result written by another local producer, and an agent limited to the host's file tools and the rules' allowed commands. It doesn't stop an agent that can run arbitrary shell commands as the same user. Such an agent can write the copy while a check reads it and put it back before the check exits, plant files in folders above the checks folder, write the person's git config in a way the guard can't see (a script, a variable, a program that writes it), kill or replace the server, or edit the ledger through a path the guard can't see. The guard denies the common ways to write the person's git config (above), and only Git LFS's own filter driver is trusted, so a changed driver makes the revision unknown rather than clean. The guard reads commands as written; it is not a sandbox. A check and its setup run project code with the MCP process's permissions and can reach the network and the rest of the machine; use an isolated environment for untrusted check commands.
 
-A gate that must hold against such an agent requires `authority: externally-verified` evidence from CI (below), which the agent's machine can't produce.
+A gate that must hold against such an agent requires `authority: externally-verified` evidence from CI (below), which nothing on the agent's machine can write. What the agent can still do is start the CI job: see [What an agent can still do](#what-an-agent-can-still-do).
 
 ### Contracts for a check
 
@@ -250,11 +250,95 @@ steps:
       NODRAIL_WORKSPACE: ${{ vars.NODRAIL_WORKSPACE }}
 ```
 
-- The job asks GitHub for an OIDC token whose audience is `<Nodrail URL>/w/<workspace>` (`ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which `id-token: write` provides), and posts `{ workspace, environment, evidence, event_key, commit, contract, value }` to `POST /api/v1/evidence` with it. No Nodrail token is involved, and personal tokens can't submit evidence.
+- The job asks GitHub for an OIDC token whose audience is `<Nodrail URL>/w/<workspace>` (`ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which `id-token: write` provides), and posts `{ workspace, environment, evidence, event_key, commit, contract, value }` (and for evidence about a key, `subject: { key, value, project }`) to `POST /api/v1/evidence` with it. No Nodrail token is involved, and personal tokens can't submit evidence.
 - The control plane accepts it only from a **verifier** an admin created (Settings → Verifiers): the repository and the exact `job_workflow_ref`, ideally a reusable workflow on a protected branch. The commit must be the token's `sha`; the control plane computes the subject from it, so the evidence matches a local work tree that is clean at exactly that commit. A job workflow (`.github/workflows/nodrail-job-*.yml`, or any workflow an active verifier lets send [job runs](jobs.md#in-the-control-plane)) is refused (`job-workflow`): it runs an agent.
 - Use `push` or `workflow_dispatch` runs: a `pull_request` run builds a merge commit, which never matches a local head, and the control plane refuses it.
 - `commit` is `GITHUB_SHA`, else `HEAD`. `contract` is the evidence's digest in the locked policy; the control plane refuses a value validated against another revision of the contract. `--key` tells apart several events of one evidence in one run (default `default`).
 - Retries send the same body, which the control plane answers idempotently. Exit codes: **0** stored (valid or invalid), **3** refused (the code is printed, for example `producer-not-allowed`), **4** the control plane not reached after three attempts.
+
+### Evidence about a key
+
+Evidence declared `subject: key.<name>` is about one value of a declared [key](objects/keys.md), such as an approval for one issue, whatever the commit. A verifier sends it, the control plane holds it, and a gate on any machine asks for it (engine level 13):
+
+```yaml
+- required_engine_version: 13
+- contracts:
+    keys:
+      issue: { from: ["branch:([A-Z]+-\\d+)"], share: cloud }
+    shapes:
+      approval:
+        properties:
+          status: { values: [approved, refused], report: true }
+    evidence:
+      approval:
+        shape: approval
+        producers: [{ class: externally-verified, verifier: approvals }]
+        subject: key.issue
+- gate: Approved before a push
+  id: approved
+  command: { prefix: git push }
+  requires:
+    - evidence: approval
+      authority: externally-verified
+      subject: key.issue
+      max_age: 1h
+      where: { status: approved }
+  otherwise: deny
+```
+
+First, an administrator creates the [GitHub environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) `approvals` in the repository's settings, with **required reviewers**. Do it before the workflow runs: GitHub creates an environment it doesn't find, with no protection, and the job would then approve with nobody involved.
+
+The job runs on the issue's branch, so it takes two workflows. The one that sends the approval is a reusable workflow on `main`, which holds whatever the issue's branch says:
+
+```yaml
+# .github/workflows/approve-issue.yml, on main
+on: workflow_call
+jobs:
+  approve:
+    runs-on: ubuntu-latest
+    environment: approvals # waits for its required reviewers, once they are set
+    permissions: { id-token: write, contents: read }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main } # the reviewed policy, never the branch's files
+      - run: echo '{"status":"approved"}' > approval.json
+      - run: npx @nodrail/cli evidence submit approval --result approval.json --workspace "$NODRAIL_WORKSPACE" -e production
+        env:
+          NODRAIL_WORKSPACE: ${{ vars.NODRAIL_WORKSPACE }}
+```
+
+```yaml
+# .github/workflows/approve.yml, on main and on the issue's branch, where a person starts it
+on: workflow_dispatch
+jobs:
+  approve:
+    permissions: { id-token: write, contents: read }
+    uses: acme/shop/.github/workflows/approve-issue.yml@main
+```
+
+`approve.yml` has to be in both places: GitHub offers **Run workflow** only for a workflow on the default branch, and runs the copy on the branch chosen. A branch from before it was added needs `main` merged in.
+
+The verifier `approvals` names the repository `acme/shop` and the `job_workflow_ref` `acme/shop/.github/workflows/approve-issue.yml@refs/heads/main`. Protect `main`, so a change to that file is reviewed.
+
+**A key with a `branch:` source needs the reusable workflow.** For a job in one, GitHub's token has the calling run's branch in `ref` and the reusable workflow's path and ref in `job_workflow_ref` ([GitHub's reference](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)). So `ref` can be `ENG-1` while the verifier still matches one fixed workflow. An ordinary workflow started on `ENG-1` is that branch's own copy, and `job_workflow_ref` can't stay fixed: every branch would need its own verifier (`verifier-unknown`). Call it by its full name and `@main`: with `./`, GitHub runs the copy in the caller's commit.
+
+- **Which value.** `--for <value>` says it. Without it, the CLI reads the key's `branch:` source from the branch the job runs on, else its `env:` source.
+- **Who vouches for the value.** For a key with a `branch:` source, the control plane reads the branch from the `ref` GitHub signed into the job's token, with the key's own expression, and refuses any other value (`key-mismatch`): a job on `ENG-2` can't approve `ENG-1`, and neither can one on `main`. It is checked again whenever a gate asks, against the key as the published policy declares it then: after a stricter `branch:` or `pattern`, an approval the key no longer allows stops counting (`key_mismatch`), until a job that may speak for the value sends another. The latest result decides here too: one that is no longer allowed hides an older one that still is, and sending the approval again, from a job that may, opens the gate. For a key with no `branch:` source, the value is the job's word, held only to the key's `pattern`: whoever can start the verifier's workflow with a value of their choice can approve that value.
+- **Whose project.** The evidence belongs to the project whose `id` is in `nodrail.yaml`. Another project's evidence for the same value never counts, and neither does another workspace's.
+- **Which run it opens the gate for.** The one whose [pinned value](objects/keys.md) it is. A run keeps the first value it had: a session that began on `ENG-1` and switches to the branch `ENG-2` is still `ENG-1`'s run, and `ENG-1`'s approval still opens its gate. Start another session for another issue.
+- **Age and count.** `max_age` counts from when the control plane received the evidence, by its own clock. `count` is passing results in a row, counted back from the latest; a result that fails starts it again. Sending the same result again for the same run adds nothing and makes nothing newer. Another run, another attempt of it, or another `--key` in one run is another result.
+- **What is kept.** The value is stored only as a digest of the workspace, the project, the key and the value.
+- **What it needs.** The policy published to that environment (`nodrail apply` in a project connected with `decide: cloud`), and the key declared `share: cloud`. A control plane that doesn't list `evidence.keyed` is refused when you apply.
+
+#### What an agent can still do
+
+An agent can't write this evidence, but it acts with the developer's access. With their git credentials or `gh`, it can push a branch named `ENG-1` and start the trusted workflow there, and GitHub's token then rightly says `ENG-1`. That the branch matches proves which issue the approval is for, not that a person approved it. So have the workflow wait for a person:
+
+- Give the sending job a [GitHub environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) with **required reviewers**, created before the first run, as above. Name it in the reusable workflow, where a branch can't take it out.
+- Turn on **Prevent self-review**, and turn off the administrators' bypass. Choose reviewers whose credentials aren't on a machine an agent uses: an agent with a reviewer's `gh` login can approve as them.
+- On GitHub's Free, Pro and Team plans, required reviewers are for public repositories only. Elsewhere, have the job ask the system where people approve, and send what it answers.
+
+Evidence that measures something, such as a test run, needs no person: starting the job again only measures it again.
 
 Without Node, the same with curl:
 
@@ -280,7 +364,8 @@ as follows.
 When a gate reads evidence a verifier produces, `apply` writes `.nodrail/evidence.json` (`{ url, workspace_revision }`: the Nodrail URL and the lock's workspace revision) and gives the hook `--evidence` with it. For a call that a gate covers and local evidence doesn't meet, the hook asks the control plane `GET /api/v1/evidence/status` by gate id, requirement index and subject, never with a condition of its own, and waits at most 3 seconds. It sends the person's token from `NODRAIL_TOKEN` (the `read` scope) in the host's environment.
 
 - The revision asked about must be published: `nodrail workspace publish`.
-- Offline, unpublished, a token without `read`, a timeout or an error leave the requirement unmet, with the reason. A positive answer is cached for 5 minutes per requirement and subject.
+- Offline, unpublished, a token without `read`, a timeout or an error leave the requirement unmet, with the reason. A positive answer is cached for 5 minutes per requirement and subject, except for a requirement with a key, `max_age` or `count`, which is asked again for each call.
+- Asked about one of those, the control plane must say it read the key, the age and the count. One that doesn't is too old: the requirement stays unmet, and the deny says so. `unreachable: allow` never applies to an evidence requirement.
 - On Copilot, this standalone path reads local evidence only.
 
 ## What `plan` and `contracts explain` say

@@ -12,11 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import {
-  runLimitGate,
-  withRunLimits,
-  withWarning,
-} from "../src/hook-run-limit.ts";
+import { runLimitGate } from "../src/hook-run-limit.ts";
+import { withRunLimits, withWarning } from "../src/limit-on-access.ts";
 import { record } from "../src/ledger.ts";
 import { runHook } from "../src/run-hook.ts";
 import { compilePolicies } from "../src/yaml.ts";

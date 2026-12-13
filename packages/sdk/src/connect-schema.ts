@@ -17,15 +17,16 @@ const slug = z
     "A slug, as in the address /app/<workspace>/<environment>",
   );
 
-/** Nodrail's address: https, or http to localhost only. */
+/** Nodrail's address, read as its origin: https, or http to localhost only. */
 export const controlPlaneUrl = z
   .string()
   .max(2000)
-  .superRefine((value, context) => {
+  .transform((value, context) => {
     try {
-      canonicalOrigin(value);
+      return canonicalOrigin(value);
     } catch (error) {
       context.addIssue({ code: "custom", message: (error as Error).message });
+      return z.NEVER;
     }
   });
 

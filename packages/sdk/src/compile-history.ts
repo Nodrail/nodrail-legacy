@@ -4,6 +4,7 @@
 // "the latest result about this revision".
 import type { Compiling } from "./compile-runs.ts";
 import { levelOf } from "./compile-queries.ts";
+import { SHARED_ENGINE_LEVEL } from "./level-13/level.ts";
 import { pick } from "./positions.ts";
 import { QUERY_ENGINE_LEVEL } from "./query-entry.ts";
 import type { RequirementEntry } from "./run-entries.ts";
@@ -21,8 +22,8 @@ export function checkSourceLevels(compiling: Compiling, tooLow: string) {
 /** The same level as saved queries: one engine release brought both. */
 export const HISTORY_ENGINE_LEVEL = QUERY_ENGINE_LEVEL;
 
-const tooLow = (what: string) =>
-  `${what} needs required_engine_version: ${HISTORY_ENGINE_LEVEL} in this file, so older engines refuse it.`;
+const tooLow = (what: string, level: number) =>
+  `${what} needs required_engine_version: ${level} in this file, so older engines refuse it.`;
 
 /** Evidence read by key, age or count. */
 const byHistory = (need: RequirementEntry) =>
@@ -31,43 +32,62 @@ const byHistory = (need: RequirementEntry) =>
     need.max_age !== undefined ||
     need.subject?.startsWith("key.") === true);
 
-/** Each place that reads evidence by history in a file below level 10. */
+/** An evidence as written, before its contract compiles. */
+type Declared = { subject?: unknown; producers?: unknown } | undefined;
+
+/** Each declared evidence about a key, and whether only a verifier sends it. */
+function keyedEvidence(contracts: Record<string, unknown> | undefined) {
+  return Object.entries(contracts ?? {}).flatMap(([name, raw]) => {
+    const declared = raw as Declared;
+    if (!String(declared?.subject).startsWith("key.")) return [];
+    const producers = Array.isArray(declared?.producers)
+      ? (declared.producers as { class?: unknown }[])
+      : [];
+    const verifiedOnly =
+      producers.length > 0 &&
+      producers.every((each) => each?.class === "externally-verified");
+    return [{ name, verifiedOnly }];
+  });
+}
+
+/**
+ * Each place that reads evidence by history in a file below the level that
+ * reads it: 10 on this machine, 13 when the control plane answers.
+ */
 export function checkHistoryLevels(compiling: Compiling) {
   const { contracts } = compiling.state;
-  const keyed = Object.values(contracts?.contracts.evidence ?? {}).some(
-    (declared) =>
-      String((declared as { subject?: unknown })?.subject).startsWith("key."),
-  );
-  if (
-    contracts &&
-    keyed &&
-    levelOf(compiling, contracts.file) < HISTORY_ENGINE_LEVEL
-  )
-    compiling.collector.error(
-      pick(contracts, [["contracts", "evidence"]], "key"),
-      tooLow("Evidence about a key"),
-    );
-  // One producer, pinned, records it: an agent can't forge a result.
-  for (const [name, declared] of Object.entries(
-    contracts?.contracts.evidence ?? {},
-  ))
-    if (
-      String((declared as { subject?: unknown })?.subject).startsWith("key.") &&
-      !compiling.state.sources?.has(name)
-    )
+  const keyed = keyedEvidence(contracts?.contracts.evidence);
+  if (contracts && keyed.length) {
+    const needed = keyed.some(({ verifiedOnly }) => verifiedOnly)
+      ? SHARED_ENGINE_LEVEL
+      : HISTORY_ENGINE_LEVEL;
+    if (levelOf(compiling, contracts.file) < needed)
+      compiling.collector.error(
+        pick(contracts, [["contracts", "evidence"]], "key"),
+        tooLow("Evidence about a key", needed),
+      );
+  }
+  // One producer, pinned, records it here: an agent can't forge a result.
+  for (const { name, verifiedOnly } of keyed)
+    if (!verifiedOnly && !compiling.state.sources?.has(name))
       compiling.collector.error(
         pick(contracts!, [["contracts", "evidence", name]], "key"),
         `Evidence about a key counts only from one pinned producer: declare a check named ${name} in nodrail.yaml, or pin it with a sources entry (evidence: { ${name}: cli:evidence-run }).`,
       );
   for (const gate of compiling.state.gates.values())
     (gate.requires ?? []).forEach((need, index) => {
-      if (
-        byHistory(need) &&
-        levelOf(compiling, gate.file) < HISTORY_ENGINE_LEVEL
-      )
+      if (!byHistory(need)) return;
+      const verified = need.authority === "externally-verified";
+      const needed = verified ? SHARED_ENGINE_LEVEL : HISTORY_ENGINE_LEVEL;
+      if (levelOf(compiling, gate.file) < needed)
         compiling.collector.error(
           pick(gate, [["requires", index]]),
-          tooLow("Evidence by key, age or count"),
+          tooLow(
+            verified
+              ? "Externally verified evidence by key, age or count"
+              : "Evidence by key, age or count",
+            needed,
+          ),
         );
     });
 }

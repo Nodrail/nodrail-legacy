@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { runLimitGate } from "../src/hook-run-limit.ts";
 import { releaseDispatchOutcome } from "../src/lease-give-back.ts";
 import { callDurations, retryAfter } from "../src/lease-durations.ts";
@@ -496,17 +496,24 @@ describe("retry-after", () => {
     expect(warning).not.toMatch(/retry/i);
   });
 
-  test("a limit across this machine learns from its own store", async () => {
+  test("a limit across this machine learns from its own store", () => {
+    // The clock stands still but for how long each call takes.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date() });
+    onTestFinished(() => void vi.useRealTimers());
     const p = project(rules("  across: machine\n"));
-    for (const id of ["a1", "a2", "a3"]) {
+    for (const [id, seconds] of [
+      ["a1", 20],
+      ["a2", 30],
+      ["a3", 40],
+    ] as const) {
       p.start("a", id);
-      await new Promise((done) => setTimeout(done, 1100));
+      vi.setSystemTime(Date.now() + seconds * 1000);
       p.send("PostToolUse", "a", id);
     }
     expect(callDurations(p.store, new Date())).toEqual([]);
     p.start("a", "a4");
-    expect(p.start("b", "b1").refusal).toMatch(
-      /Retry after about [12] s, an estimate from how long 3 recent calls/,
+    expect(p.start("b", "b1").refusal).toContain(
+      "Retry after about 30 s, an estimate from how long 3 recent calls",
     );
   });
 
