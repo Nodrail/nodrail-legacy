@@ -254,7 +254,8 @@ export function recordCall(
 ) {
   const entry = actionEntry(event, options, call);
   // Before its action, so a reader that meets the action knows already.
-  // Never told: it is this machine's audit, not the run's history.
+  // What watching let by is never told: it is this machine's audit, not the
+  // run's history.
   if (call.watched)
     record(
       directory,
@@ -265,8 +266,6 @@ export function recordCall(
         declared: options.declared,
       }),
     );
-  if (call.ahead && options.unanswered)
-    record(directory, run, unreachableEntry(entry, options.unanswered));
   record(directory, run, entry);
   tell(entry);
   const stop = guardStop(call.decision, options);
@@ -288,5 +287,15 @@ export function recordCall(
   })) {
     record(directory, run, reservation);
     tell(reservation);
+  }
+  if (options.unanswered) {
+    // Last, as nothing here may refuse the call once this says it went ahead.
+    if (!options.held) throw new Error("No one records an unanswered call.");
+    options.held.hold({
+      directory,
+      run,
+      entry: unreachableEntry(entry, options.unanswered),
+      tell,
+    });
   }
 }

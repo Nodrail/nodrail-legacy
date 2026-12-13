@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { POLICY_CHECK_FILE, spoolFolder } from "@nodrail/sdk/command-line";
+import { reportsStanding } from "@nodrail/sdk/ledger";
 import { frozenPolicy } from "../commands/project.ts";
 import { describeFailure } from "../io.ts";
 import { CONNECT_FILE } from "./connect.ts";
@@ -47,5 +48,8 @@ export function projectPolicyStatus(root: string, home: string) {
       applied?.decide === "cloud"
         ? lastPolicyCheck(home, connectFile, applied)
         : null,
+    /** What became of what the hook reported to the control plane; null: none yet. */
+    reports:
+      applied?.decide === "cloud" ? reportsStanding(home, connectFile) : null,
   };
 }

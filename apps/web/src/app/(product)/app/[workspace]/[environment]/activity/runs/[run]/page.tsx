@@ -10,6 +10,7 @@ import {
 import { TelemetryBudgets } from "@/features/policies/components/telemetry-budgets";
 import { RunJobPanel } from "@/features/runs/components/run-job-panel";
 import { RunTimeline } from "@/features/runs/components/run-timeline";
+import { RunUnansweredPanel } from "@/features/runs/components/run-unanswered-panel";
 import { RunUsagePanel } from "@/features/usage/components/run-usage-panel";
 import { RunStopControl } from "@/features/stops/components/run-stop-control";
 import { RunActivityPanel } from "@/features/live/components/run-activity-panel";
@@ -26,7 +27,8 @@ export const metadata: Metadata = { title: "Run" };
 
 /**
  * One run, whole: how it stands and what it cost at a glance, its stop, the
- * declared job it runs and its attempts, its timeline of steps and decisions, then its measured usage, telemetry
+ * declared job it runs and its attempts, its timeline of steps and decisions,
+ * the calls that went ahead unanswered, then its measured usage, telemetry
  * budgets, loop guards, live sessions and overlaps, and the pull request it
  * merged as. The run is the check that can reject this address, so no
  * placeholder streams before it.
@@ -84,6 +86,7 @@ export default async function RunPage({
             )}
           </Card>
         </div>
+        <RunUnansweredPanel unanswered={run.unanswered} />
         <RunUsagePanel usage={run.usage} />
         <TelemetryBudgets
           standings={run.budgets}

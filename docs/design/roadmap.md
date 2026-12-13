@@ -3,8 +3,6 @@
 **What is built.** M0 to M4 are built and merged, except the parts listed here. Each is also marked "Not built yet" where it is described.
 
 - The control plane doesn't decide a gate on a saved query (feature `gate.query`). Each machine's hook decides it (M3a).
-- The control plane doesn't read evidence about a key, by age or by count (feature `evidence.keyed`), so such a gate can't ask for `externally-verified` (M3b).
-- `run.unreachable` records stay on the machine; they aren't sent once the control plane answers again (M2).
 - The control plane doesn't sign its "not stopped, not paused" answers (M2).
 
 Two performance targets are missed: the hook's time while the control plane can't answer (M2, item 1) and the cost of a run limit (M4, item 4). The measured times are beside each.
@@ -199,7 +197,7 @@ Order: M0 in parallel with everything. M1 → M2 → M3 → M4 are independent e
 - Rule file, on a shared `run_limit` and a shared `budget`: `unreachable: allow` (without it, the call is denied). Path locks and gate requirements don't take it: they always block. It extends the Limit and Budget primitives with a field of the same family as `missing` and `mode`. No field name or value carries a team's meaning.
 - Not configurable: stops and pauses. When the server can't answer, the hook uses the last verified answer for at most 30 s, then blocks.
 - Engine level 11.
-- Ledger: `run.unreachable` record (which entry went ahead unanswered).
+- Ledger: `run.unreachable` record (which entry went ahead unanswered). Once the control plane answers again, the hook tells it these calls (feature `run.unanswered`), and the run's page lists them as the machine's own report.
 - Protocol: none. This is client behaviour.
 
 **Files.** `packages/sdk/src/hook-access.ts`, `coordination-rules.ts`, `compile-coordination.ts`, `budgets.ts`, `hook-budget-standing.ts`, `evidence-remote.ts`, `hook-policy-status.ts`; a breaker file beside `capabilities.json` (`packages/sdk/src/capabilities.ts`); `packages/cli/src/commands/status.ts`; the permission-change renderer (`packages/sdk/src/permission-changes.ts`).
@@ -239,7 +237,6 @@ Order: M0 in parallel with everything. M1 → M2 → M3 → M4 are independent e
 **Not built yet (follow-ups from the review of #108).**
 
 - Server-signed clear answers: the access reply carries a signed "not stopped, not paused at T" for the run and agent, and the hook keeps that, not its own stamp, so code the agent runs can't forge the grace during an outage. Until then the docs state it.
-- Spool `run.unreachable` records and send them to the control plane once it answers again, so the console shows calls that went ahead uncounted, not only this machine's `nodrail runs audit`.
 
 **Risks and open questions.** The grace for stops and pauses (Decision 3). Whether path locks may ever fail open: recommended no, since two agents then edit the same files; allow the field only on limits and budgets in the first PR.
 
@@ -286,10 +283,10 @@ Two PRs, either order.
 - `evidence.<name>.subject: key.<name>` (beside `revision` and `none`): each result is about one value of a declared key.
 - `checks.<name>.subject: none`: run the command without a copy of the work; it receives the run's key values as environment variables.
 - Gate: `requires[].max_age: <window>` on an evidence requirement, and `requires[].subject: key.<name>`.
-- Engine level 10. Protocol feature `evidence.keyed` for the server's evidence status route. **Not built yet:** these gates read this machine's evidence only, so they accept `runtime-observed` at most.
+- Engine level 10. Protocol feature `evidence.keyed` for the server's evidence status route. `runtime-observed` reads this machine's evidence only; `externally-verified` (engine level 13) is held and judged by the control plane, and unmet when it can't answer.
 - Declare-anything: Shape, Source, Key and Gate each gain a value in an existing field. The command is a Source. A provider registry is not involved.
 
-**Files.** `packages/sdk/src/evidence.ts`, `run-evidence.ts`, `compile-evidence.ts`, `project-manifest.ts` (`declaredChecks`), `packages/cli/src/mcp/check-tools.ts`, `commands/evidence.ts`, `evidence-submit.ts`; `apps/web/src/server/modules/evidence` (not built yet).
+**Files.** `packages/sdk/src/evidence.ts`, `run-evidence.ts`, `compile-evidence.ts`, `project-manifest.ts` (`declaredChecks`), `packages/cli/src/mcp/check-tools.ts`, `commands/evidence.ts`, `evidence-submit.ts`; `apps/web/src/server/modules/evidence`.
 
 **Migration and compatibility.** Additive at engine 10. The evidence file format gains a subject kind; older readers of the same clone must treat an unknown subject kind as "not about this", which they do by digest mismatch. Verify with a test before shipping.
 
@@ -300,7 +297,7 @@ Two PRs, either order.
 - The command runs outside the hook, so a slow or dead system can't block a session. The gate simply stays unmet, and the reason names the check.
 - A check with `subject: none` runs as the person, with what their account can reach, in a copy of the work. `policy lock` shows it as a permission change. `plan` prints how to give the host the check tool, which `apply` doesn't set up.
 
-**e2e acceptance.** A stub "approval service" on localhost. The check `approval` queries it for the run's issue. Push is denied with "no approval for ENG-1 newer than 1h; run check approval". The agent calls `nodrail_run_check approval`; the push is allowed. Kill the stub: the check records `missing` and the gate stays shut. Wait past `max_age` (set to 1 minute for the test): shut again. Connected variant (not built yet): CI submits the same evidence with a verifier, and the gate asks for `externally-verified`.
+**e2e acceptance.** A stub "approval service" on localhost. The check `approval` queries it for the run's issue. Push is denied with "no approval for ENG-1 newer than 1h; run check approval". The agent calls `nodrail_run_check approval`; the push is allowed. Kill the stub: the check records `missing` and the gate stays shut. Wait past `max_age` (set to 1 minute for the test): shut again. Connected variant: CI submits the same evidence with a verifier, and the gate asks for `externally-verified`.
 
 **Docs.** `objects/gates.md`, `evidence.md`, `checks.md`, `queries.md`, `keys.md`, `recipes.md` (both recipes from the proposal, generic), `sdk/docs/contracts.md`.
 

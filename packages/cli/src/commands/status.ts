@@ -70,6 +70,55 @@ function policyText(policy: ReturnType<typeof projectPolicyStatus>) {
   return lines.join("\n");
 }
 
+/**
+ * The reports that wait behind a failed send, and those the control plane has
+ * none of, with why and when last; null when it has them all, or will. They
+ * are records: what they tell of was decided all the same.
+ */
+export function reportsText(
+  reports: ReturnType<typeof projectPolicyStatus>["reports"],
+) {
+  if (!reports) return null;
+  const last = (...what: (string | null)[]) => {
+    const known = what.filter((each) => each !== null);
+    return known.length ? ` (last: ${known.join(", ")})` : "";
+  };
+  const lost = (
+    [
+      [
+        reports.refused,
+        `refused${last(reports.lastRefusal, reports.refusedAt)}`,
+      ],
+      [
+        reports.dropped,
+        `dropped, as the queue was full${last(reports.droppedAt)}`,
+      ],
+      [
+        reports.unsupported,
+        `not sent, as this control plane is older${last(reports.unsupportedAt)}`,
+      ],
+      [
+        reports.stranded,
+        `left under a credential since replaced${last(reports.strandedAt)}`,
+      ],
+    ] as const
+  ).flatMap(([count, what]) => (count ? [`${count} ${what}`] : []));
+  const lines = [];
+  const { waiting, lastFailure } = reports;
+  if (lastFailure)
+    lines.push(
+      `Reports waiting to be sent: ${waiting}. The last try failed at ${lastFailure.at}: ${lastFailure.error}. A later call tries again.`,
+    );
+  if (lost.length)
+    lines.push(`Reports the control plane doesn't have: ${lost.join("; ")}.`);
+  if (!lines.length) return null;
+  lines.push(
+    "The calls were decided all the same; nodrail runs and nodrail runs audit read this machine's own record.",
+  );
+  // The error and the refusal are the server's words, or a file's.
+  return lines.map(reviewableLine).join("\n");
+}
+
 function hostText(status: HostStatus, connected: boolean) {
   const lines = [
     `${HOST_NAMES[status.host]}${status.entry ? `: starts as ${status.entry}` : ""}`,
@@ -201,6 +250,7 @@ export async function status(command: Command) {
           (unanswered
             ? `\nUnanswered: the hook last let a call go ahead without the control plane at ${unanswered} (unreachable: allow); nodrail runs audit lists them.`
             : ""),
+        ...[reportsText(policy.reports)].filter((text) => text !== null),
         ...statuses.map((status) => hostText(status, policy.remote !== null)),
         lastLine(last),
         ...(login ? [loginLine(login)] : []),

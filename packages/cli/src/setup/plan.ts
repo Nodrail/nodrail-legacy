@@ -44,6 +44,7 @@ import { goneDataNotes, telemetryNote } from "./connections.ts";
 import { planProblems } from "./mediated.ts";
 import { keeping } from "./originals.ts";
 import { connectNotes } from "./connect.ts";
+import { workspaceIdFor } from "./workspace-id.ts";
 import { setupFiles } from "./project-files.ts";
 import {
   planFileSteps,
@@ -158,6 +159,8 @@ export type SetupInput = {
   usageUnasked?: boolean;
   /** What a `from` file says that an Agent can't carry stops apply. */
   strict?: boolean;
+  /** The connected workspace's id, once the control plane said it. */
+  workspaceId?: string;
 };
 
 /**
@@ -186,12 +189,10 @@ export function planSetup(input: SetupInput): SetupPlan {
       managed: input.managed,
     }),
   );
-  const files = setupFiles(
-    host.files,
-    setup,
-    base.revision,
-    policy.text !== null,
-  );
+  const files = setupFiles(host.files, setup, base.revision, {
+    locked: policy.text !== null,
+    workspaceId: workspaceIdFor(input, setup, policy.text ?? ""),
+  });
   const level5 = accountableHere(
     { ...input, decide: setup.connect?.decide },
     runtime,

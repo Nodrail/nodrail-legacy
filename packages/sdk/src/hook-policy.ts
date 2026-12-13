@@ -188,6 +188,8 @@ export async function loadHookPolicy(
     url,
     token,
     workspaceRevision: settings.workspace_revision,
+    workspaceId: settings.workspace_id,
+    environment: settings.environment,
     runtime: true,
     fetch: withinHook(fetcher),
   };

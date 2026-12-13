@@ -207,6 +207,8 @@ function gateNeed(
   });
 }
 
+type EvidenceDecl = NonNullable<Registry["manifest"]["evidence"]>[string];
+
 // C01: a requirement on evidence.
 function evidenceNeed(registry: Registry, raw: unknown, at: Path) {
   const parsed = evidenceRequirement.safeParse(raw);
@@ -230,7 +232,7 @@ function evidenceNeed(registry: Registry, raw: unknown, at: Path) {
       [...at, "authority"],
       `No producer of ${need.evidence} is ${need.authority}`,
     );
-  evidenceSubject(registry, need, declared.subject, at);
+  evidenceSubject(registry, need, declared, at);
   // Cloud keeps no secret path of evidence, so a condition on one could never be evaluated there.
   for (const path of Object.keys(need.where ?? {}))
     if (secretPath(found.shape, path))
@@ -255,14 +257,14 @@ function evidenceNeed(registry: Registry, raw: unknown, at: Path) {
 /**
  * An evidence requirement names its subject, as its evidence declares it:
  * `revision`, so an old result never opens a gate for new work, or
- * `key.<name>`, this run's value of a declared key. Read by age, count or
- * key, only this machine's events count for now: Cloud's answer reads
- * none of them, so an externally-verified one would be met regardless.
+ * `key.<name>`, this run's value of a declared key. The control plane holds
+ * and judges externally-verified evidence, so it must be told the key's
+ * value: only a key declared `share: cloud` leaves the machine.
  */
 function evidenceSubject(
   registry: Registry,
   need: z.infer<typeof evidenceRequirement>,
-  declared: string,
+  { subject: declared, producers }: EvidenceDecl,
   at: Path,
 ) {
   const subject = need.subject;
@@ -279,19 +281,26 @@ function evidenceSubject(
       `${need.evidence} is about ${declared}; declare subject: ${subject} on it, or require subject: ${declared}`,
     );
   const key = subject.startsWith("key.") ? subject.slice(4) : null;
-  if (key !== null && !Object.hasOwn(registry.manifest.keys ?? {}, key))
-    registry.report(
+  if (key === null) return;
+  const keys = registry.manifest.keys ?? {};
+  if (!Object.hasOwn(keys, key))
+    return registry.report(
       "unknown-reference",
       [...at, "subject"],
       `No key named ${key} is declared`,
     );
-  const local =
-    key !== null || need.count !== undefined || need.max_age !== undefined;
-  if (local && need.authority === "externally-verified")
+  const verified = need.authority === "externally-verified";
+  if (verified && keys[key]!.share !== "cloud")
+    registry.report(
+      "subject",
+      [...at, "subject"],
+      `The control plane answers for externally-verified evidence, and key ${key} stays on this machine; declare share: cloud on it`,
+    );
+  if (!verified && !producers.some((p) => p.class === "runtime-observed"))
     registry.report(
       "authority",
       [...at, "authority"],
-      "Evidence read by key, age or count is read from this machine's events: require runtime-observed or less",
+      `${need.evidence} comes only from a verifier: require externally-verified`,
     );
 }
 
