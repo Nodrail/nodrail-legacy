@@ -343,8 +343,8 @@ See [Contracts in a rule file](../../sdk/docs/contracts.md#contracts-in-a-rule-f
 
 ## A review gate across runs
 
-A gate can ask a saved query, so it reads every run on this machine and not
-only the current one. Here a push waits until the reviewer has said `ship`
+A gate can ask a saved query, so it reads every run and not only the current
+one. Here a push waits until the reviewer has said `ship`
 for the branch's ticket in the last week, whichever session asked.
 
 ```yaml contracts
@@ -394,8 +394,11 @@ The query counts reviews of the ticket, not of the latest change: a `ship`
 from before your last edit still counts. To ask for a review of the work as it
 is now, require `{ agent: reviewer, verdict: ship }` instead, which the next
 change closes again, or require both. A receipt is what the agent reported,
-and only this machine's runs are read: a project connected with
-`decide: cloud` can't use a gate on a query yet. See
+and only this machine's runs are read. In a project connected with
+`decide: cloud`, give the key `share: cloud`: the control plane then counts
+the runs of every machine of the project. Put `required_engine_version: 13` in
+the rule file too, so a hook too old to ask the control plane blocks instead
+of reading its own machine's runs. See
 [A gate on a saved query](objects/gates.md#a-gate-on-a-saved-query).
 
 ## A gate on a fresh approval

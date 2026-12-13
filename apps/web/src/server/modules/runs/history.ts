@@ -23,6 +23,7 @@ import type {
   InputContract,
   ReceiptContract,
 } from "@nodrail/sdk/contracts";
+import { readsQueries, type HistoryReader } from "@nodrail/sdk/yaml";
 import type { EntityManager } from "typeorm";
 import { standingDto } from "@/contracts/v1/budgets";
 import {
@@ -37,6 +38,7 @@ import {
 } from "@/contracts/v1/runs";
 import type { Condition, ResourceScope } from "@/contracts/v1/policies";
 import { PolicyRule, PolicyVersion } from "@/server/db/entities";
+import { gateHistory, keyEvents } from "@/server/modules/steps/gate-query";
 import { cloudDocument, contractValues, decideHandback } from "./contracts";
 import { gapOf } from "./gaps";
 import { gateRequirements } from "./requirements";
@@ -303,7 +305,7 @@ export async function placeOf(
  * permit) locks their windows first, after the action and its run.
  */
 export async function decideInRun(
-  scope: Scope & { environmentId?: string },
+  scope: DecideScope,
   input: DecideInput & { lockBudgets?: boolean },
 ): Promise<RunVerdict> {
   const verdict = await decideRules(scope, input);
@@ -321,6 +323,12 @@ export async function decideInRun(
   );
   return { ...withLimits(verdict, admission.standings), admission };
 }
+
+/** Where it is decided, and the project whose steps its gates' queries count. */
+type DecideScope = Scope & {
+  environmentId?: string;
+  enrollmentProjectId?: string | null;
+};
 
 type DecideInput = {
   document: PolicyDocument;
@@ -349,7 +357,7 @@ function namedGuard(result: SimulationResult, keys: Record<string, string>) {
 }
 
 async function decideRules(
-  scope: Scope,
+  scope: DecideScope,
   input: DecideInput,
 ): Promise<RunVerdict> {
   const { descriptor, place } = input;
@@ -361,9 +369,14 @@ async function decideRules(
       ? {
           run: place.key,
           step: place.step,
-          events: await runEvents(scope, place.runId, input.beforeActionId, {
-            results,
-          }),
+          events: [
+            ...(readsQueries(document)
+              ? await keyEvents(scope, place.runId)
+              : []),
+            ...(await runEvents(scope, place.runId, input.beforeActionId, {
+              results,
+            })),
+          ],
         }
       : null;
   // Numeric budgets are counted by Cloud's own ledger (budgets/reserve.ts),
@@ -371,18 +384,33 @@ async function decideRules(
   const decided = isAccountable(document)
     ? { ...document, limits: [] }
     : document;
+  const now = new Date();
+  const decide = (history: HistoryReader | null) =>
+    simulate({
+      document: decided,
+      descriptor,
+      now,
+      run,
+      history,
+      values: contractValues(document, descriptor),
+      call: input.call ?? null,
+    });
+  const { environmentId } = scope;
+  const history =
+    environmentId === undefined
+      ? null
+      : await gateHistory(
+          {
+            manager: scope.manager,
+            workspaceId: scope.workspaceId,
+            environmentId,
+            projectId: scope.enrollmentProjectId ?? null,
+          },
+          decided,
+          decide,
+        );
   const result = decideHandback(
-    namedGuard(
-      simulate({
-        document: decided,
-        descriptor,
-        now: new Date(),
-        run,
-        values: contractValues(document, descriptor),
-        call: input.call ?? null,
-      }),
-      input.guardKeys ?? {},
-    ),
+    namedGuard(decide(history), input.guardKeys ?? {}),
     { document, descriptor, run },
   );
   return {

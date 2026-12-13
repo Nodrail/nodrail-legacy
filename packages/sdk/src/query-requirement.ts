@@ -81,6 +81,78 @@ export type HistoryReader = {
   answer(query: StepQuery, now: Date): QueryAnswer;
 };
 
+/** What an answer is kept by: the same query, whichever requirement reads it. */
+const idOf = (query: StepQuery) => JSON.stringify(query);
+
+/**
+ * The queries a decision reads, each once: it is made with a reader that
+ * notes what it is asked and answers nothing, so a decision that can't wait
+ * for its answers has them fetched first.
+ */
+export function queriesRead(
+  decide: (history: HistoryReader) => unknown,
+): StepQuery[] {
+  const read = new Map<string, StepQuery>();
+  decide({
+    answer(query) {
+      read.set(idOf(query), query);
+      throw new Error("noted");
+    },
+  });
+  return [...read.values()];
+}
+
+/**
+ * A reader over answers fetched before the decision: an answer, or why there
+ * is none. A query nobody fetched is an error (`missing`), so unmet.
+ */
+export function fetchedHistory(
+  fetched: readonly (readonly [StepQuery, QueryAnswer | string])[],
+  missing: string,
+): HistoryReader {
+  const answers = new Map(
+    fetched.map(([query, answer]) => [idOf(query), answer]),
+  );
+  return {
+    answer(query) {
+      const answer = answers.get(idOf(query)) ?? missing;
+      if (typeof answer === "string") throw new Error(answer);
+      return answer;
+    },
+  };
+}
+
+/** The control plane's count of a gate's query, as a reader answers it. */
+export const countedAnswer = (
+  query: StepQuery,
+  values: Record<string, number | null>,
+): QueryAnswer => ({
+  source: "cloud",
+  since: query.since,
+  group_by: null,
+  measures: query.measures,
+  rows: [{ group: null, values }],
+  truncated: false,
+});
+
+/**
+ * Why the control plane has no count of a query: it never sends a part of
+ * one, since a sum cut short can read higher than the whole.
+ */
+export const uncountedReasons = {
+  too_many_steps:
+    "it matches more steps than the control plane counts for a gate; narrow its window or filters",
+  timeout:
+    "the control plane couldn't count it in time; retry, or narrow its window or filters",
+} as const;
+export type Uncounted = keyof typeof uncountedReasons;
+
+/** The query with `per` bound to a value of its key; as declared without `per`. */
+export const bindQuery = (need: QueryNeed, value: string | null): StepQuery =>
+  need.per === null || value === null
+    ? need.read
+    : { ...need.read, keys: { ...need.read.keys, [need.per]: value } };
+
 /** The query as this run reads it: `per` bound to the run's value. */
 export function boundQuery(
   need: QueryNeed,
@@ -90,10 +162,7 @@ export function boundQuery(
   const value = run ? pinnedKey(run.events, need.per)?.value : undefined;
   if (!value)
     return `this run has no ${need.per}, so ${need.query} can't be read for one`;
-  return {
-    query: { ...need.read, keys: { ...need.read.keys, [need.per]: value } },
-    value,
-  };
+  return { query: bindQuery(need, value), value };
 }
 
 /** The measure's value in the answer: no row is no step, so a count of 0. */
@@ -104,8 +173,16 @@ function measured(answer: QueryAnswer, measure: string): number | null {
   return typeof value === "number" ? value : null;
 }
 
-const inspect = (need: QueryNeed, value: string | null) =>
-  `nodrail runs query ${need.query}${need.per && value ? ` --key ${need.per}=${value}` : ""}`;
+const inspect = (
+  need: QueryNeed,
+  value: string | null,
+  source: QueryAnswer["source"],
+) =>
+  `nodrail runs query ${need.query}${need.per && value ? ` --key ${need.per}=${value}` : ""}${source === "cloud" ? " --source cloud" : ""}`;
+
+/** A step reaches the control plane a moment after it finishes. */
+const LAG =
+  "; one that just finished can take a few seconds to reach the control plane";
 
 /** What would meet it: the steps the query counts, by the agent it reads. */
 const remedy = (need: QueryNeed) =>
@@ -138,7 +215,7 @@ export function queryShortfall(
   for (const [measure, least] of Object.entries(need.min)) {
     const got = measured(answer, measure);
     if (got !== null && got >= least) continue;
-    return `${about} has ${measure} ${got ?? "with no value"} in the last ${need.read.since}, below ${least}; ${remedy(need)} (${inspect(need, bound.value)} shows them)`;
+    return `${about} has ${measure} ${got ?? "with no value"} in the last ${need.read.since}, below ${least}; ${remedy(need)}${answer.source === "cloud" ? LAG : ""} (${inspect(need, bound.value, answer.source)} shows them)`;
   }
   return null;
 }

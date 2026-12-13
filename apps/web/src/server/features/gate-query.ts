@@ -3,5 +3,5 @@ import type { PendingFeature } from "./pending-feature";
 
 export const gateQuery: PendingFeature = {
   name: GATE_QUERY_FEATURE,
-  served: false,
+  served: true,
 };

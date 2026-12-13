@@ -311,22 +311,34 @@ const sameFinish = (first: Stored, read: Read) => {
   );
 };
 
+/** What a finish keeps: an older hook sends no age, so it finished just now. */
+const finishOf = (
+  { revision, age }: { revision?: string; age?: number },
+  read: Read,
+) => ({ read, revision: revision ?? null, age: age ?? 0 });
+
 /**
  * Writes a finish: the first one, or one replacing a declared receipt that
  * wasn't usable (invalid or missing), so an agent whose hand-back was
- * refused can send it again. A usable finish is final. An UPDATE answers
+ * refused can send it again. A usable finish is final. It finished `age`
+ * seconds before now, by this database's clock; a start is stamped when it
+ * arrives, so one that came as late is moved back with it. An UPDATE answers
  * with its rows and how many it changed.
  */
 async function writeFinish(
   context: RuntimeContext,
   where: unknown[],
-  { read, revision }: { read: Read; revision: string | null },
+  finish: ReturnType<typeof finishOf>,
   replace: boolean,
 ) {
+  const { read, revision, age } = finish;
   const [, written]: [unknown, number] = await context.manager.query(
     `UPDATE nodrail.run_steps
-     SET finished_at = clock_timestamp(), finished_seq = ${nextSeq},
+     SET finished_at = finish.at, finished_seq = ${nextSeq},
+         started_at = CASE WHEN started_at > finish.at THEN finish.at
+                           ELSE started_at END,
          verdict = $4, receipt = $5::jsonb, revision = $6
+     FROM (SELECT clock_timestamp() - make_interval(secs => $7) AS at) finish
      WHERE workspace_id = $1 AND run_id = $2 AND step_key = $3
        AND ${
          replace
@@ -335,7 +347,7 @@ async function writeFinish(
                    OR receipt->>'stale' = 'true')`
            : "finished_at IS NULL"
        }`,
-    [...where, read.verdict, JSON.stringify(read.receipt), revision],
+    [...where, read.verdict, JSON.stringify(read.receipt), revision, age],
   );
   return written > 0;
 }
@@ -413,16 +425,15 @@ async function storeStep(
     input.via ?? "stop",
   );
   // Only the first finish writes; a repeat, even a concurrent one, compares.
-  const revision = input.revision ?? null;
+  const finish = finishOf(input, read);
   let written =
-    !current.finished_at &&
-    (await writeFinish(context, where, { read, revision }, false));
+    !current.finished_at && (await writeFinish(context, where, finish, false));
   if (!written) {
     const first = await ensureStep(context, place.runId, input.step);
     if (!sameFinish(first, read)) {
       written =
         replaceable(first, read) &&
-        (await writeFinish(context, where, { read, revision }, true));
+        (await writeFinish(context, where, finish, true));
       if (!written) throw new AppError("IDEMPOTENCY_CONFLICT");
     }
   }

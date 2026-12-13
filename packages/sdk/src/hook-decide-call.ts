@@ -18,6 +18,7 @@ import {
 import { hookEvidence } from "./hook-evidence.ts";
 import { hookHistory } from "./hook-history.ts";
 import { told } from "./hook-telemetry.ts";
+import type { Reach } from "./hook-unreachable.ts";
 import { readRun } from "./ledger.ts";
 import {
   decideToolCall,
@@ -40,6 +41,7 @@ export type CallInput = {
   execution: ReturnType<typeof budgetExecution>;
   runs: boolean;
   target: TouchTarget;
+  reach: Reach | null;
 };
 
 /** The rest of a call's preparation, once its run limits have answered. */
@@ -83,7 +85,7 @@ export async function decideCall(
   const reads =
     integrity || held
       ? { evidence: null, history: null }
-      : await readersOf(event, input);
+      : await readersOf(event, input, { ...base, ...caller });
   const options = {
     ...base,
     ...caller,
@@ -154,16 +156,21 @@ function stopOf(
 }
 
 /** What the call's gates read: evidence, and the history saved queries answer from. */
-async function readersOf(event: string, input: CallInput) {
-  const { run, base, env, connected } = input;
-  return {
-    evidence: await hookEvidence(event, base, {
+async function readersOf(
+  event: string,
+  input: CallInput,
+  options: LocalHookOptions,
+) {
+  const { run, base, env, connected, reach } = input;
+  const [evidence, history] = await Promise.all([
+    hookEvidence(event, base, {
       env,
       file: run.values.evidence,
       config: connected ? connected.evidence : undefined,
     }),
-    history: hookHistory(event, base.document, env),
-  };
+    hookHistory(event, options, { env, connected, reach }),
+  ]);
+  return { evidence, history };
 }
 
 /**
