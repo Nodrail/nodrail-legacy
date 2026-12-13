@@ -33,7 +33,7 @@ import type { PolicyDocument } from "./policies.ts";
 import { identity, readIfThere, retryWhileOpen } from "./replace-file.ts";
 import { STOP_GRACE_MS, type AnswerAbout } from "./signed-answer.ts";
 import { keptAnswer, standingOf, thisMoment } from "./signed-reach.ts";
-import { canMark, lastMark, mark } from "./stop-markers.ts";
+import { canMark, lastMark, mark, tidy } from "./stop-markers.ts";
 import { usesUnreachable } from "./unreachable-entries.ts";
 
 /** How long a run's last "neither stopped nor paused" answer stands in for one. */
@@ -310,7 +310,7 @@ export function reachOf(
       const was = saidAt(look(file, now), ref, proof?.session);
       if (was !== undefined && was <= sent && sent - was < REWRITE_MS)
         return true;
-      return change(file, (known) => {
+      const saved = change(file, (known) => {
         const next = kept(known, now(), known.until);
         // Never one older than another hook kept meanwhile.
         if (sent < (saidAt(next, ref, proof?.session) ?? sent)) return next;
@@ -320,6 +320,9 @@ export function reachOf(
         } else next.clear[ref] = sent;
         return next;
       });
+      // So a resumed run whose stop was stamped ahead goes ahead again.
+      if (saved) tidy(file, now(), { skew: SKEW_MS, restamp: true });
+      return saved;
     },
     stoppedAt: (ref) => stoppedAt(file, ref),
     standing(ref, about) {
@@ -358,7 +361,7 @@ const isOf = (ref: string, key: string) =>
 function stop(file: string, ref: string, now: () => number) {
   const ended = clearedAt(look(file, now)).filter(([key]) => isOf(ref, key));
   const was = Math.max(0, ...ended.map(([, at]) => at));
-  const marked = () => mark(file, ref, Math.max(now(), was), now());
+  const marked = () => mark(file, ref, Math.max(now(), was));
   const first = marked();
   const saved = change(file, (known) => {
     const at = now();
@@ -369,6 +372,8 @@ function stop(file: string, ref: string, now: () => number) {
     next.stopped[ref] = at;
     return next;
   });
+  // A change that was made left no clear answer far ahead in the file.
+  tidy(file, now(), { skew: SKEW_MS, restamp: saved });
   // The change waited for the lock or the file: what was in the marker's way
   // may be gone.
   if (first || saved || marked()) return true;

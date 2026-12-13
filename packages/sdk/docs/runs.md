@@ -435,6 +435,8 @@ In a connected project whose policy marks run limits or shared budgets `unreacha
 
 `entries` are the run limits and budgets the call went past uncounted. It is empty when the call needed none, and only its run's stop and pause went unconfirmed within the 30-second grace. `nodrail runs audit` groups these entries, and `nodrail status` shows the last one. They are records and decide no call; older readers skip them.
 
+Once the control plane answers again, the hook's decision sender tells it these calls, so the run's page lists them. It sends the run's hash, and for each call a digest, `tool`, `operation`, `entries` and `at`: never the agent, the step, the host's id for the call, a command, an argument, a path or a key's value. They wait in the same queue as decisions, so telling them holds no call up and changes no answer, and the first call at least 30 seconds after the last failed send sends them. Sent twice, a call is kept once. One the control plane answers with a 5xx waits apart, so it holds nothing else up, is tried again after 30 seconds, and is dropped after a day. One it refuses, or a line of the queue that can't be read, is dropped at once. Reports queued under a credential that was then replaced are never sent. A control plane that doesn't list `run.unanswered` is sent none. `nodrail status` counts all of these, and the ledger keeps the calls all the same.
+
 ### Calls that waited for a slot
 
 A call held by a run limit's [`wait`](../../cli/docs/objects/run-limits.md#a-call-that-waits-for-a-slot) adds a `run.waited` entry, when it gets a slot and when it is denied one:

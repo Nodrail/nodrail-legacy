@@ -437,6 +437,7 @@ describe("GET /runtime/capabilities", () => {
         "limit.calls",
         "evidence.keyed",
         "limit.retry_after",
+        "run.unanswered",
       ],
     });
   });

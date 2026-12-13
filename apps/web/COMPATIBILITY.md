@@ -51,6 +51,23 @@ group steps by revision or show what a job read. A reported span's
 `nodrail.agent.revision` is sent to any server; an older one drops it. Run
 the `InputsAndRevisions` migration before upgrading the server.
 
+## Calls that went ahead unanswered
+
+A hook from this revision tells the server, once it answers again, the
+calls it let by past entries marked `unreachable: allow`
+(`POST /api/v1/runtime/runs/unanswered`), and the run's page lists them. It
+does so only to a server that lists `run.unanswered` in the `features` of
+`GET /api/v1/runtime/capabilities`.
+
+- An older server is sent none, and nothing else changes: the calls are
+  decided as before, and stay in the run's ledger, `nodrail runs audit` and
+  `nodrail status` on the machine. Ones that went ahead before an upgrade
+  and were already dropped from the queue aren't told later.
+- An older hook tells this server none, so the run's page shows no such
+  list.
+- Run the `SharedLimitsAndSignedAnswers` migration before upgrading the
+  server: it makes the table they are kept in.
+
 ## Engine level 13 and the tables it builds on
 
 The `SharedLimitsAndSignedAnswers` migration adds `active_calls`,
@@ -59,7 +76,8 @@ about a key to `contract_events`, `evidence_bindings` and
 `evidence_requirements`. It only adds, so it runs while the server before it
 is still serving, and that server reads and writes as it did afterwards. Of
 it, this server decides only [limits that count calls](#run-limits-that-count-calls),
-from `active_calls`, and evidence about a key, from the columns.
+from `active_calls`, and evidence about a key, from the columns. It also lists
+`run.unanswered`, and decides nothing from `unanswered_calls`.
 
 - **Run the migration before deploying this server.** Its retention and its
   coordination sweep read the new tables, and fail without them.
@@ -402,11 +420,12 @@ step in that form. A server without the route answers 404, and is taken to
 read none of them. Any other answer (a 401, a 403, a 200 without a list of
 features) says nothing, so the queue waits for the next sender:
 
-| Feature             | Without it, the sender sends                                                                                    |
-| ------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `run.keys`          | Decisions and steps without the run's `keys`.                                                                   |
-| `receipt.checked`   | A declared receipt's step with its verdict, findings and usage, which such a server shows as a refused reading. |
-| `decision.recorded` | Decisions without `recorded: false`, which such a server doesn't read.                                          |
+| Feature             | Without it, the sender sends                                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `run.keys`          | Decisions and steps without the run's `keys`.                                                                    |
+| `receipt.checked`   | A declared receipt's step with its verdict, findings and usage, which such a server shows as a refused reading.  |
+| `decision.recorded` | Decisions without `recorded: false`, which such a server doesn't read.                                           |
+| `run.unanswered`    | No calls that went ahead unanswered. It is asked again first, once a send, so a server upgraded since gets them. |
 
 A request the server refuses for its input (`INVALID_INPUT`) makes the
 sender forget the kept answer and ask again, once a send: when the server
