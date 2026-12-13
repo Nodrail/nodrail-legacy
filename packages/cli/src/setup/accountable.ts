@@ -268,10 +268,10 @@ function coordinationProblems(
       // One across this machine is counted here: its key may stay here.
       ...unsharedKeyLimits(document, limits.filter(countedByServer)),
       ...runLimitsOf(document)
-        .filter(({ wait }) => wait !== undefined)
+        .filter((limit) => limit.wait !== undefined && !countedByServer(limit))
         .map(
           ({ id }) =>
-            `Run limit ${id} waits for a slot (wait), which only a hook without a control plane does; a project connected with decide: cloud can't use wait yet.`,
+            `Run limit ${id} counts across this machine and waits for a slot (wait); in a project connected with decide: cloud only a limit the control plane counts can wait. Take wait off it, or count it across the project or the environment.`,
         ),
     ];
   return [

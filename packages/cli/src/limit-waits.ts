@@ -119,7 +119,11 @@ function length(ms: number | null) {
 function verdict(each: LimitWaits) {
   const { limit, waited, denied, denied_at_longest_wait: capped } = each;
   if (!waited) return null;
-  if (!denied) return `${limit}: every call that waited got a slot.`;
+  const unanswered = waited - each.admitted - denied;
+  if (!denied)
+    return unanswered
+      ? `${limit}: ${unanswered} of ${waited} waits ended without an answer from the control plane.`
+      : `${limit}: every call that waited got a slot.`;
   const of = `${denied} of ${waited} waits ended in a denial`;
   if (!capped)
     return `${limit}: ${of}, none after the longest wait: \`wait\` can go up to ${LONGEST_WAIT}.`;

@@ -15,7 +15,11 @@ import type { HookIo } from "./hook-command.ts";
 import { hostName } from "./hook-reporting.ts";
 import type { Environment } from "./run-key.ts";
 
-export type PrepareTool = (event: string) => Promise<() => HookResult>;
+/** `alone`: the event is the host's whole call, not one file of its patch. */
+export type PrepareTool = (
+  event: string,
+  alone: boolean,
+) => Promise<() => HookResult>;
 
 /** Read remote conditions together, then judge the patch's parts in host order. */
 async function copilotHook(
@@ -25,7 +29,9 @@ async function copilotHook(
 ) {
   const events = copilotEvents(stdin, Object.keys(connections ?? {}));
   if (typeof events === "string") return copilotRefusal(events);
-  const prepared = await Promise.all(events.map(prepare));
+  const prepared = await Promise.all(
+    events.map((event) => prepare(event, events.length === 1)),
+  );
   return copilotAnswer(prepared.map((judge) => judge()));
 }
 
@@ -109,7 +115,7 @@ export async function decideForHost(
   finish = (result: HookResult, _copilot: boolean) => result,
 ) {
   const { stdin, copilot } = event;
-  if (!copilot) return finish((await prepare(stdin))(), false);
+  if (!copilot) return finish((await prepare(stdin, true))(), false);
   const copilotInput = copilot === "own" ? stdin : copilotFromClaude(stdin);
   const result = finish(
     await copilotHook(copilotInput, connections, prepare),

@@ -393,7 +393,7 @@ sessions | dispatches` says what it counts, implied by `per` when left
 This server lists the feature `limit.calls`: it counts `count: calls` across
 a project or an environment, and takes a policy with a limit
 `across: machine`, which the hook counts. It needs no migration beyond
-`SharedLimitsAndSignedAnswers`. It still refuses `wait`.
+`SharedLimitsAndSignedAnswers`.
 
 - The access check reads three more parameters. `calls` is the ids of the
   limits a call matches, comma-separated and empty for none; `subagent` is
@@ -417,10 +417,22 @@ a project or an environment, and takes a policy with a limit
   call is refused. No released version does this, only builds from source.
   Update those before publishing a limit `across: machine`.
 - A call's place is counted and taken in one statement, the last before the
-  commit, under the limit's lock. A call that waits more than 1.2 s for it
-  gets 409 `LIMIT_BUSY`. While it waits it keeps one of its process's
-  database connections. Session and dispatch limits still answer 503,
-  which a hook takes for an outage and, with `unreachable: allow`, goes past. An older hook blocks the call on any 409,
+  commit, under the limit's lock. While a call waits it keeps one of its
+  process's database connections, so a process decides at most 6 such calls
+  at once, for all its workspaces, and at most 3 under one limit. Others
+  wait for their turn without a connection. Stops, heartbeats and the
+  console keep the other connections.
+- The access check of a call that asks to start is answered within 2.2 s of
+  its arrival, whatever it waits for: a turn, a connection, its session's
+  rows or a limit's lock. Past that, a call that a limit counts gets 409
+  `LIMIT_BUSY`, any other 503 `BUSY`, and it takes no place. The hook gives
+  the check 3 s, so this leaves 0.8 s for the network, or a round trip of
+  about 260 ms on a new connection. On a slower one a busy limit can still
+  look like an outage to the hook.
+- Limits that count runs, sessions or dispatches still answer 503 `BUSY`
+  when another change is in the way. This hook denies the call, told to
+  retry. An older hook takes it for an outage and, with
+  `unreachable: allow`, goes past. An older hook blocks the call on any 409,
   with a message about access status instead of this one's.
 - `run_limit.holder.url` is the holding run's page in the console, when
   `run` is only a digest. An older hook ignores it and shows the digest.
@@ -435,6 +447,31 @@ a project or an environment, and takes a policy with a limit
   answers no `calls_counted`, so the hook denies each call the limit matches.
 - **To roll back the server,** publish a policy without such limits first.
   The rows left run out within 10 minutes.
+
+## Waiting for a slot this server counts
+
+This server lists the feature `limit.retry_after`: it takes a policy whose
+run limits across a project or an environment say `wait`. It needs no
+migration and no new parameter. It still refuses `wait` with
+`across: machine`.
+
+- A full limit that counts calls (`run_limit`, `run_limit_warning`) carries
+  `retry_after: { seconds, lease: true }`: when a place frees at the latest,
+  the end of the first lease to run out that gives the call room. Limits that
+  count runs, sessions or dispatches carry none, as their leases are renewed.
+- `run_limit.holder.run` is null when the holder is in another project than
+  the one the host is enrolled for. It used to name that project's run.
+- The hook does the waiting, with one access check every 1 to 2 seconds. No
+  request is held open, and a refused one takes no place.
+- **An older hook with this server** ignores `retry_after`. It refuses a
+  policy of engine level 13, which `wait` needs on a limit only a server can
+  count, and denies every call until it is updated. Update the hooks first.
+- **This hook with an older server:** `apply` and `rules push` refuse to
+  publish a shared `wait` to a server that doesn't list
+  `limit.retry_after`. If the server is rolled back under a published one,
+  the hook still waits, and its refusal says no time.
+- **To roll back the server,** publish a policy without such a `wait` first:
+  the older one refuses to import it.
 
 ## The step query
 

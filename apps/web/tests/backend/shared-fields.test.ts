@@ -438,6 +438,7 @@ describe("GET /runtime/capabilities", () => {
         "step.keys",
         "limit.calls",
         "evidence.keyed",
+        "limit.retry_after",
         "run.unanswered",
       ],
     });

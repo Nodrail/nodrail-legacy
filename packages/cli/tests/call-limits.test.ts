@@ -1,6 +1,6 @@
 // Run limits that count calls (engine level 12) in the CLI: apply installs
 // the outcome and turn hooks that give a call's place back, a connected
-// project uses them too but can't wait for a slot, Codex is said to keep the
+// project waits only for slots its control plane counts, Codex is said to keep the
 // place of some calls, and no control plane is given one it doesn't count.
 import { spawnSync } from "node:child_process";
 import { describe, expect, test } from "vitest";
@@ -76,11 +76,14 @@ describe("a run limit that counts calls", () => {
     ]);
   });
 
-  test("can't wait for a slot in a connected project yet", () => {
-    const waits = across("project", "  wait: 5\n");
-    expect(problems(waits)).toEqual([]);
-    expect(problems(waits, "cloud")).toEqual([
-      "Run limit heavy waits for a slot (wait), which only a hook without a control plane does; a project connected with decide: cloud can't use wait yet.",
+  test("waits in a connected project only for a slot the control plane counts", () => {
+    const waits = (scope: string) =>
+      across(scope, "  wait: 5\n").replace("version: 12", "version: 13");
+    for (const scope of ["project", "environment"])
+      expect(problems(waits(scope), "cloud")).toEqual([]);
+    expect(problems(waits("machine"), "local")).toEqual([]);
+    expect(problems(waits("machine"), "cloud")).toEqual([
+      expect.stringContaining("only a limit the control plane counts can wait"),
     ]);
   });
 

@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { limitCount, limitPer, type RunLimit } from "@nodrail/sdk";
+import { countsCalls, limitCount, limitPer, type RunLimit } from "@nodrail/sdk";
 import type { RuntimeContext } from "@/server/db/context";
 import type { Beat } from "./heartbeat";
 import { runRefOf } from "./refs";
@@ -23,6 +23,7 @@ export type Holder = {
   run_ref: string;
   /** Its recorded run, which has a page in the console. */
   run_id: string | null;
+  project_id: string | null;
   idle_seconds: number;
   expires_in_seconds: number;
 };
@@ -69,7 +70,7 @@ export async function holders(
         : (["active_dispatches", "call_key"] as const);
     return manager.query(
       `SELECT d.installation_id || ':' || d.${call} AS unit, r.key AS run_key,
-              d.run_ref, r.id AS run_id,
+              d.run_ref, r.id AS run_id, d.project_id,
               ${timing("d", "COALESCE(s.last_seen_at, d.started_at)")}
        FROM nodrail.${table} d
        LEFT JOIN nodrail.active_sessions s
@@ -105,6 +106,7 @@ export async function holders(
             (array_agg(r.key ORDER BY s.started_at, s.id))[1] AS run_key,
             (array_agg(s.run_ref ORDER BY s.started_at, s.id))[1] AS run_ref,
             (array_agg(r.id ORDER BY s.started_at, s.id))[1] AS run_id,
+            (array_agg(s.project_id ORDER BY s.started_at, s.id))[1] AS project_id,
             min(EXTRACT(EPOCH FROM clock_timestamp() - s.last_seen_at))::float8 AS idle_seconds,
             max(EXTRACT(EPOCH FROM s.lease_expires_at - clock_timestamp()))::float8 AS expires_in_seconds
      FROM nodrail.active_sessions s
@@ -126,6 +128,27 @@ export async function holders(
         : []),
     ],
   );
+}
+
+/**
+ * When a place frees at the latest, for a limit that counts calls: a call's
+ * lease is never renewed, so as many of `ahead` as must end for this call to
+ * have room have ended by then. No estimate from how long calls take: an
+ * ended call leaves no record here. Other leases are renewed while their
+ * session works, so nothing is said of them.
+ */
+export function retryAfter(limit: RunLimit, ahead: readonly Holder[]) {
+  if (!countsCalls(limit)) return {};
+  const ends = ahead.map((each) => each.expires_in_seconds);
+  const enough = ends.sort((a, b) => a - b)[ahead.length - limit.max];
+  return enough === undefined
+    ? {}
+    : {
+        retry_after: {
+          seconds: Math.max(0, Math.floor(enough)),
+          lease: true as const,
+        },
+      };
 }
 
 /**

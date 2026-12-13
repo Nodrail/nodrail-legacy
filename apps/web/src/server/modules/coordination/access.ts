@@ -8,6 +8,7 @@ import {
 import { admitRun, limitsRuns } from "./admission";
 import { endCalls } from "./calls";
 import { endDispatches, heartbeat, type Beat } from "./heartbeat";
+import { limitBusy } from "./turns";
 
 type Pinned = {
   digest: string | null;
@@ -30,10 +31,7 @@ export async function coordinateRun(
   } catch (error) {
     if (!beat?.calls?.length || !(isContention(error) || isOutOfTime(error)))
       throw error;
-    throw new AppError(
-      "LIMIT_BUSY",
-      "Run limits are being counted for other calls right now, so this call wasn't let in. Retry it.",
-    );
+    throw limitBusy();
   }
 }
 

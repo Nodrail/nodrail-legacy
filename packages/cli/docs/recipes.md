@@ -528,7 +528,7 @@ It is a small mutex, not a job queue:
   another name isn't counted. Name that script in the limit too.
 - **It is this machine's.** Two machines don't share it. A project connected
   with `decide: cloud` can count `across: project` instead, on every machine,
-  without `wait`.
+  and wait there too.
 
 In [audit mode](objects/connect.md#audit-mode-no-server) the limit holds
 nothing back, and `nodrail runs audit` lists the calls it would have denied.

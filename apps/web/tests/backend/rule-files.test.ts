@@ -103,9 +103,9 @@ describe("previewing a rules file", () => {
     expect(issues[0]?.line).toBe(1);
   });
 
-  test("takes limits that count calls or across a machine, and refuses one that waits", async () => {
+  test("takes limits that count calls or across a machine, and waits only on those it counts", async () => {
     const w = await createWorkspace();
-    const limits = (across: string, wait = "") => `- required_engine_version: 12
+    const limits = (across: string, wait = "") => `- required_engine_version: 13
 - run_limit: Two heavy suites
   max_active_runs: 2
   count: calls
@@ -114,8 +114,13 @@ describe("previewing a rules file", () => {
 ${wait}`;
     for (const across of ["project", "environment", "machine"])
       expect((await preview(w, limits(across))).issues).toEqual([]);
-    const { issues } = await preview(w, limits("project", "  wait: 5\n"));
-    expect(issues[0]?.message).toContain("no limit waits yet");
+    const waits = "  wait: 5\n";
+    for (const across of ["project", "environment"])
+      expect((await preview(w, limits(across, waits))).issues).toEqual([]);
+    const { issues } = await preview(w, limits("machine", waits));
+    expect(issues[0]?.message).toContain(
+      "only a limit the control plane counts does",
+    );
   });
 
   test.each([

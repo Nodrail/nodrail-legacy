@@ -132,8 +132,8 @@ export type CallMatch = z.infer<typeof callMatch>;
  * (`wait`, engine level 12). The whole run limit gate keeps to its wait
  * plus WAIT_MARGIN_MS (limit-wait.ts), at most 11 s, which with the run
  * lock's 5 s stays under the tightest host's hook limit (Copilot's 20 s,
- * past which a call goes through). A connected project's limits don't
- * wait, so no request to its control plane adds to it.
+ * past which a call goes through). A limit the control plane counts waits
+ * less when the hook's other requests were slow (shared-wait.ts).
  */
 export const MAX_WAIT_SECONDS = 10;
 
@@ -342,9 +342,10 @@ export type FullRunLimit = {
   /**
    * When a slot probably frees, estimated from how long `calls` recent calls
    * under the limit took; `lease` when the holder's lease runs out sooner,
-   * and it is that. None with too few of them to say.
+   * and it is that. Without `calls`, only a lease's end is known: a slot
+   * frees then at the latest. None with nothing to say it from.
    */
-  retry_after?: { seconds: number; calls: number; lease?: boolean };
+  retry_after?: { seconds: number; calls?: number; lease?: boolean };
 };
 
 const ago = (seconds: number) =>
@@ -371,6 +372,17 @@ function missingReason(limit: FullRunLimit) {
   return `run limit ${limit.id} counts ${UNITS[limitCount(limit)][1]} per ${limit.per}, and this call has no value for it. ${how}`;
 }
 
+/**
+ * How a call's place in the control plane is freed. When its lease ends is
+ * said once: by retryReason, if the control plane told it.
+ */
+function sharedCallFrees(limit: FullRunLimit, seconds: number) {
+  const end = limit.retry_after
+    ? ", else when its lease runs out."
+    : `; else its lease runs out ${within(seconds)} from now.`;
+  return `It is given back when that call finishes or, on Claude Code, its session's turn ends${end} A person who stops that run in the console frees it now; all the run's calls are then denied until it is resumed, and the command already running goes on.`;
+}
+
 /** A holder as a person can find it: by its page, or as the console lists it. */
 function whose({ run, url, session }: RunLimitHolder) {
   if (url) return `the run at ${url}`;
@@ -390,10 +402,7 @@ function holderReason(limit: FullRunLimit) {
   const lapse = `else its lease runs out ${within(holder.expires_in_seconds)} from now if it stays quiet.`;
   // Counted by the control plane: no lease on this machine to release.
   if (limit.connected && count === "calls")
-    return {
-      oldest,
-      free: `It is given back when that call finishes or, on Claude Code, its session's turn ends; else its lease runs out ${within(holder.expires_in_seconds)} from now. A person who stops that run in the console frees it now; all the run's calls are then denied until it is resumed, and the command already running goes on.`,
-    };
+    return { oldest, free: sharedCallFrees(limit, holder.expires_in_seconds) };
   if (limit.connected)
     return {
       oldest,
@@ -423,7 +432,8 @@ function holderReason(limit: FullRunLimit) {
  * How long the call waited, and when to retry: an estimate, or said to be
  * unknown. Nothing for a limit that only warns, as its call goes ahead.
  */
-function retryReason({ mode, waited_seconds, retry_after }: FullRunLimit) {
+function retryReason(limit: FullRunLimit) {
+  const { mode, waited_seconds, retry_after } = limit;
   if (mode === "warn") return "";
   const waited =
     waited_seconds === undefined
@@ -431,10 +441,15 @@ function retryReason({ mode, waited_seconds, retry_after }: FullRunLimit) {
       : ` This call waited ${waited_seconds} s for a slot`;
   if (retry_after) {
     const { seconds, calls, lease } = retry_after;
+    // Rounded down: a lease's end is never said later than it is.
+    if (calls === undefined)
+      return `${waited ? `${waited}; retry` : " Retry"} after at most ${seconds < 120 ? `${Math.floor(seconds)} s` : `${Math.floor(seconds / 60)} min`}, an estimate from when a holder's lease runs out: sooner if its call finishes.`;
     const about =
       seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
     return `${waited ? `${waited}; retry` : " Retry"} after about ${about}, an estimate from how long ${calls} recent calls under this limit took${lease ? ", and at most until the holder's lease runs out" : ""}.`;
   }
+  if (waited && limit.connected)
+    return `${waited}. The control plane can't say when a slot frees.`;
   return waited
     ? `${waited}. Retry after ${waited_seconds} s or more: too few recent calls say when a slot frees.`
     : "";

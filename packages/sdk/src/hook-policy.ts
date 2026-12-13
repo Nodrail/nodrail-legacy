@@ -1,3 +1,4 @@
+import { withinHook } from "./hook-requests.ts";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -132,7 +133,7 @@ async function pullPolicy(
   if (!response.ok)
     return {
       refusal:
-        (await policyRefusal(response)) ??
+        (await policyRefusal(response))?.message ??
         `policy fetch returned HTTP ${response.status}`,
     };
   const payload = await response.text().catch(() => undefined);
@@ -190,7 +191,7 @@ export async function loadHookPolicy(
     workspaceId: settings.workspace_id,
     environment: settings.environment,
     runtime: true,
-    fetch: fetcher,
+    fetch: withinHook(fetcher),
   };
   const { policy_digest: pin } = settings;
   const cached = await loadPinnedSource(file, pin, evidence, io.home);

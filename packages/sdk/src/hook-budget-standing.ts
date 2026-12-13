@@ -153,7 +153,7 @@ async function askStanding(
           signal,
         },
       ),
-    { timeoutMs: STANDING_TIMEOUT_MS },
+    { timeoutMs: STANDING_TIMEOUT_MS, counts: true },
   );
   if (!response.ok) throw new Error("Standing failed");
   const reply = telemetryStanding.parse(await response.json());
@@ -223,6 +223,7 @@ export async function telemetryDenial(
     const ids = budgets.map(({ id }) => id);
     if (
       error instanceof Unanswered &&
+      error.because !== "busy" &&
       reach &&
       !holdingBudgets(reach.document, ids).length
     ) {

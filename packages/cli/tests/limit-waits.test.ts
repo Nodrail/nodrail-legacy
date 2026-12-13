@@ -18,7 +18,7 @@ const ago = (minutes: number) =>
   new Date(Date.now() - minutes * 60_000).toISOString();
 
 const waited = (
-  outcome: "admitted" | "denied",
+  outcome: "admitted" | "denied" | "unanswered",
   seconds: number,
   wait = 10,
   at = ago(5),
@@ -172,6 +172,16 @@ test("every wait that got in is said so", async () => {
   const { out } = await p.run("leases", "list");
   expect(out).toContain("heavy: every call that waited got a slot.");
   expect(out).toContain("400 ms");
+});
+
+test("a wait the control plane stopped answering is said to have got nothing", async () => {
+  const p = folder();
+  p.waits(waited("admitted", 0.4), waited("unanswered", 2));
+  const { out } = await p.run("runs", "audit");
+  expect(out).not.toContain("every call that waited got a slot");
+  expect(out).toContain(
+    "heavy: 1 of 2 waits ended without an answer from the control plane.",
+  );
 });
 
 test("with no waits, neither says anything of them", async () => {

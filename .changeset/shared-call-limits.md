@@ -14,5 +14,3 @@ Run limits with `count: calls` work in a project connected with `decide: cloud`:
 - When such a limit is too busy to count a call, the call is denied and told to retry, with `unreachable: allow` too.
 - The server must list the feature `limit.calls`. `apply` refuses to publish such a limit to one that doesn't, and the hook denies a matching call that the server doesn't say it counted.
 - `count: calls` with `across: environment` now compiles. Without a control plane, the hook denies the calls it matches, and `plan` says so.
-
-`wait` still works only without a control plane: `plan` refuses it in a connected project.

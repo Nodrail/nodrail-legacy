@@ -1,6 +1,7 @@
 // The local run ledger: one JSON Lines file per run, kept inside the
 // repository's git directory, so it is never committed and every worktree of
 // the repository shares it. Node only; the engine itself never reads files.
+import { hookTimeLeft } from "./hook-guard.ts";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -190,7 +191,8 @@ export function withRunLock<T>(
   directory: string,
   run: string,
   work: () => T,
-  wait = LOCK_WAIT_MS,
+  // In a hook, no longer than the time it has left.
+  wait = Math.min(LOCK_WAIT_MS, Math.max(0, hookTimeLeft())),
 ) {
   mkdirSync(directory, { recursive: true });
   return withProcessLock(`${runFile(directory, run)}.lock`, work, undefined, {

@@ -12,4 +12,5 @@ export {
 } from "./active";
 export { shownRun } from "./refs";
 export { environmentSettings, updateEnvironmentSettings } from "./settings";
+export { checkTime, takeTurn } from "./turns";
 export { recordTouches, releaseTouches } from "./touches";

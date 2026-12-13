@@ -103,7 +103,7 @@ export function prepareCalls(input: {
     { connected: !!input.target, watch: input.watch },
     env,
   );
-  return async (event) => {
+  return async (event, alone) => {
     input.execution.part();
     // Dispatch leases are taken before the rules: until the call is
     // decided, an exception gives them back, so none leaks a slot.
@@ -118,7 +118,10 @@ export function prepareCalls(input: {
       );
     };
     try {
-      const { mayHold, ...checked } = await access(event);
+      const { mayHold, ...checked } = await access(event, {
+        // A part that waits could hold back one that has its place already.
+        waits: alone,
+      });
       if (mayHold) places.held(event);
       const { accessWarning, ...caller } = await callerOf(event, checked, {
         limited,
