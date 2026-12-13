@@ -194,11 +194,12 @@ function answered(
   const clear = !reply.run_stopped && !reply.paused && "caller" in result;
   // A stop or pause is kept whoever signed it: believing one only blocks.
   const proof = clear ? proofOf(reply, proving) : undefined;
+  // Counted there, and refused here: its place is given back.
+  const held = reply.calls_counted?.length ? { mayHold: true as const } : {};
   if (proof && "refused" in proof)
-    return { say: () => ({ accessRefusal: proof.refused }) };
+    return { say: () => ({ accessRefusal: proof.refused, ...held }) };
   if (reach && agent)
     reach.told(reachRef(place.run, agent), clear, sent, proof);
-  const held = reply.calls_counted?.length ? { mayHold: true as const } : {};
   const full = fullFor(reply, result);
   return {
     ...(full === undefined ? {} : { full }),

@@ -198,6 +198,19 @@ describe("what the control plane's own answer must be", () => {
     expect(first.stdout).toContain("nodrail apply");
   });
 
+  test("refused for its key after the server counted it: its place is given back", async () => {
+    const {
+      last,
+      shell,
+      state: server,
+    } = connected(ALLOWED, {
+      pins: [keyPair().publicKey],
+    });
+    server.signs = key;
+    expect((await shell("c1")).denied).toBe(true);
+    expect(last()).toMatchObject({ ended: "call" });
+  });
+
   test("a stop it says is kept, whoever signed it", async () => {
     const { state, shell } = await pinned();
     state.signs = keyPair();

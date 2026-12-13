@@ -167,7 +167,7 @@ describe("the workspace's signing keys in a connected project", () => {
     await apply();
     state.signing = listed(key(b));
     const changed = await plan();
-    expect(changed).toContain("KEY CHANGED");
+    expect(changed).toContain("? KEY CHANGED");
     expect(changed).toContain(`It pins ${signingKeyId(a)}`);
     expect(changed).toContain(signingKeyId(b));
   });

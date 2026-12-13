@@ -77,7 +77,9 @@ export function connectedPlanText(
   return reviewableLines([
     connectedPlanHeading(plan, options.project) ?? "",
     ...live.flatMap((check) =>
-      `  ${check.ok ? "✓" : "!"} ${checkDetail(check)}`.split("\n"),
+      `  ${!check.ok ? "!" : check.unverified ? "?" : "✓"} ${checkDetail(check)}`.split(
+        "\n",
+      ),
     ),
     ...remotePlanLines(plan, false),
     `Setup: ${setupChangesLabel(files)}${connect?.enforce === "watch" ? " (watch mode)" : ""}.`,

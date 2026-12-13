@@ -51,9 +51,15 @@ function pinsCheck(
     };
   const lines = [
     `KEY CHANGED: ${pins}, which this project never pinned.`,
-    `It pins ${named(before)}. Ask a workspace admin whether they changed it (Activity says who and when) before you apply.`,
+    `  It pins ${named(before)}. Ask a workspace admin whether they changed it (Activity says who and when) before you apply.`,
   ];
-  return { name: NAME, ok: true, detail: lines.join(" "), lines };
+  return {
+    name: NAME,
+    ok: true,
+    unverified: true,
+    detail: lines.join(" "),
+    lines,
+  };
 }
 
 /** When the control plane signs nothing: what that leaves open. */
