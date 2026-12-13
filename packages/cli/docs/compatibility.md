@@ -28,7 +28,7 @@ At a glance; the two tables below give the detail. "Yes" means `apply` sets it u
 
 |                                                 | Claude Code         | Codex                                                     | Copilot CLI                             |
 | ----------------------------------------------- | ------------------- | --------------------------------------------------------- | --------------------------------------- |
-| Rules on each tool call                         | yes                 | yes                                                       | yes; a review is a deny                 |
+| Rules on covered tool calls                         | yes                 | yes                                                       | yes; a review is a deny                 |
 | The calling agent, per call                     | yes, subagents too  | yes, by Codex's agent role                                | partly: every call is the entry agent's |
 | Receipt gates                                   | yes                 | yes, once each hook is trusted in `/hooks`                | yes                                     |
 | Numeric budgets settled on the outcome          | yes                 | partly: no failure event, a failed call stays counted     | yes                                     |
