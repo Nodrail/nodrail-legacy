@@ -232,6 +232,9 @@ describe("the permission diff agrees with the evaluator", () => {
     timeout,
   );
 
+  /** The most rules a policy may have. */
+  const MAX_RULES = 500;
+
   /** A policy of `count` rules, each about its own resource. */
   const wide = (count: number, turn: number): PolicyDocument => ({
     version: 2,
@@ -251,7 +254,7 @@ describe("the permission diff agrees with the evaluator", () => {
 
   test("deciding a call takes time in proportion to the rules", () => {
     expectGrowth({
-      size: 200,
+      size: MAX_RULES,
       input: wide,
       run: (document) =>
         simulate({ document, descriptor: calls[0]!, now, run: null }),
@@ -260,7 +263,7 @@ describe("the permission diff agrees with the evaluator", () => {
 
   test("so does comparing two policies", () => {
     expectGrowth({
-      size: 200,
+      size: MAX_RULES,
       input: (count, turn) => [wide(count, turn), wide(count, turn + 1)],
       run: ([before, after]) => permissionChanges(before!, after!),
     });

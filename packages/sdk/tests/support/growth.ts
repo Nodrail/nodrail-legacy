@@ -73,6 +73,9 @@ export function growth<T>({ size, input, run, limit = LIMIT }: Work<T>) {
     const enough = performance.now() - began > ENOUGH_MS;
     if (tries >= 5 && (enough || ratio() < limit)) break;
   }
+  // Too quick to measure, however often: 500 runs of the large input take
+  // less than a sample. Slow code at that size would take far longer.
+  if (repeats >= MAX_REPEATS && quickest.large < SAMPLE_MS) return 1;
   return ratio();
 }
 

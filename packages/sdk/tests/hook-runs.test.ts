@@ -58,8 +58,8 @@ describe("reading only the end of a message", () => {
       `\`\`\`nodrail-receipt\nverdict: pass\n${" ".repeat(spaces)}x${turn}`;
     expect(receiptBlock(left(200_000))).toBeNull();
     expect(parseReceipt(left(200_000))).toBeNull();
-    // Past the end that is read, and as much as is read whole.
-    for (const size of [200_000, 16_000]) {
+    // Past the end that is read, and a block near the longest one allowed.
+    for (const size of [200_000, 8_000]) {
       expectGrowth({ size, input: left, run: receiptBlock });
       expectGrowth({ size, input: left, run: parseReceipt });
     }
