@@ -3,6 +3,7 @@
 // counts can say so: run limits, and budgets across the environment or
 // measured by telemetry. Stops, pauses and path locks never can. Pure and
 // free of Node APIs, so it runs in a browser too.
+import { countedByServer, countsCalls } from "./coordination-rules.ts";
 import { limitsOf, runLimitsOf, telemetryBudgetsOf } from "./document-kinds.ts";
 import type { PolicyDocument } from "./policies.ts";
 
@@ -25,13 +26,23 @@ export const usesUnreachable = (document: PolicyDocument) =>
  * The run limits a call goes ahead past when the access check can't be
  * answered: every limit that can deny must say `unreachable: allow`, else
  * the first that doesn't holds the call. A `mode: warn` limit denies
- * nothing, so it never holds one.
+ * nothing, so it never holds one; nor does a limit across this machine,
+ * which the hook counts either way, nor one that counts calls and doesn't
+ * match this one (`calls`: the ids of those that do).
  */
-export function unansweredRunLimits(document: PolicyDocument): {
+export function unansweredRunLimits(
+  document: PolicyDocument,
+  calls: readonly string[] = [],
+): {
   allowed: string[];
   holding: string | null;
 } {
-  const denying = runLimitsOf(document).filter(({ mode }) => mode !== "warn");
+  const denying = runLimitsOf(document).filter(
+    (limit) =>
+      limit.mode !== "warn" &&
+      countedByServer(limit) &&
+      (!countsCalls(limit) || calls.includes(limit.id)),
+  );
   const holding = denying.find(({ unreachable }) => unreachable !== "allow");
   return {
     allowed: denying.map(({ id }) => id),

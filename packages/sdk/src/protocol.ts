@@ -44,8 +44,7 @@ export const GATE_QUERY_FEATURE = "gate.query";
 /** Counts run limits that count calls (engine level 12). */
 export const LIMIT_CALLS_FEATURE = "limit.calls";
 
-/** Takes and answers for verified evidence about a key, by age or count. */
-export const EVIDENCE_KEYED_FEATURE = "evidence.keyed";
+export { EVIDENCE_KEYED_FEATURE } from "./evidence-feature.ts";
 
 /** Says, refusing a call for a full run limit, when to try again. */
 export const LIMIT_RETRY_AFTER_FEATURE = "limit.retry_after";

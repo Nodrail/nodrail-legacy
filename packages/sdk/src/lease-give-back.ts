@@ -29,7 +29,7 @@ export const onMachine = (document: PolicyDocument) =>
  * subagent that ran it, with no outcome said. There a counted call's place
  * ends with its own outcome or its time limit.
  */
-const turnEndsCalls = (host: string | undefined) => host !== "codex";
+export const turnEndsCalls = (host: string | undefined) => host !== "codex";
 
 /**
  * Gives back what the host says has ended: a dispatch at its outcome, a

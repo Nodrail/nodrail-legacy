@@ -37,14 +37,21 @@ export async function projectPinsCurrent(
         WHERE workspace_id = $1 AND environment_id = $2 AND project_id = $3 AND workspace_revision = $4
       ) pin) AS contracts,
       (SELECT jsonb_agg(to_jsonb(pin)) FROM (
-        SELECT evidence, contract_digest, verifiers, subject FROM nodrail.evidence_bindings
+        SELECT evidence, contract_digest, verifiers,
+               CASE WHEN subject_key IS NULL THEN subject ELSE 'key.' || subject_key END AS subject
+        FROM nodrail.evidence_bindings
         WHERE workspace_id = $1 AND environment_id = $2 AND project_id = $3 AND workspace_revision = $4
       ) pin) AS evidence,
-      (SELECT jsonb_agg(to_jsonb(pin)) FROM (
-        SELECT gate, requirement_index AS index, evidence, authority, 'revision' AS subject, "where"
+      (SELECT jsonb_agg(
+          jsonb_build_object(
+            'gate', gate, 'index', requirement_index, 'evidence', evidence,
+            'authority', authority, 'where', "where",
+            'subject', COALESCE('key.' || subject_key, 'revision'))
+          || jsonb_strip_nulls(jsonb_build_object(
+            'max_age_seconds', max_age_seconds, 'count', min_count)))
         FROM nodrail.evidence_requirements
         WHERE workspace_id = $1 AND environment_id = $2 AND project_id = $3 AND workspace_revision = $4
-      ) pin) AS requirements`,
+      ) AS requirements`,
     [
       context.workspaceId,
       environmentId,

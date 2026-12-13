@@ -2,11 +2,16 @@
 // level 10) is about: this run's value of the key, as the hook pinned it,
 // else as the environment or branch gives it. Never a tool's argument: an
 // agent can't record a result for another issue than the one it works on.
-import { keysOf, type PolicyDocument } from "@nodrail/sdk";
-import { QUERY_ENGINE_LEVEL } from "@nodrail/sdk/yaml";
+import {
+  keysFromBranch,
+  keysOf,
+  keyValueOf,
+  type PolicyDocument,
+} from "@nodrail/sdk";
+import { QUERY_ENGINE_LEVEL, SHARED_ENGINE_LEVEL } from "@nodrail/sdk/yaml";
 import { runKey } from "@nodrail/sdk/hook-runs";
 import { currentKeys } from "@nodrail/sdk/ledger";
-import { CliError } from "../io.ts";
+import { CliError, UsageError } from "../io.ts";
 
 /** The key an evidence's results are about, or null for a revision or none. */
 export const subjectKey = (subject: string | undefined): string | null =>
@@ -40,14 +45,57 @@ export function keySubject(
   return { kind: "key", key, value };
 }
 
-/** Level 10 when nodrail.yaml declares evidence about a key, else null. */
-export const keyedLevel = (evidence: Record<string, unknown>) =>
-  Object.values(evidence).some(
-    (declared) =>
-      subjectKey(String((declared as { subject?: unknown })?.subject)) !== null,
-  )
-    ? QUERY_ENGINE_LEVEL
-    : null;
+const BRANCH = "refs/heads/";
+
+/**
+ * The value a CI job's evidence is about: `--for`, else what the key's
+ * `branch:` source gives for the branch the job runs on (the control plane
+ * reads the same from the job's token), else what `keySubject` finds.
+ */
+export function submittedSubject(
+  place: Parameters<typeof keySubject>[0],
+  document: PolicyDocument,
+  about: { evidence: string; key: string; given?: string },
+): { key: string; value: string } {
+  const { evidence, key, given } = about;
+  if (given !== undefined) {
+    const value = keyValueOf(given);
+    if (!value)
+      throw new UsageError(
+        "--for is one key value: a letter or digit, then letters, digits and _ . : # @ + -, at most 128.",
+      );
+    return { key, value };
+  }
+  const ref = place.env.GITHUB_REF?.trim() ?? "";
+  const branch = ref.startsWith(BRANCH) ? ref.slice(BRANCH.length) : null;
+  const value =
+    branch && keysFromBranch(keysOf(document), branch, { all: true })[key];
+  if (value) return { key, value };
+  try {
+    return { key, value: keySubject(place, document, { evidence, key }).value };
+  } catch (error) {
+    if (!(error instanceof CliError)) throw error;
+    throw new CliError(`${error.message} Say it with --for <value>.`);
+  }
+}
+
+/**
+ * The level nodrail.yaml's evidence about a key needs: 10, or 13 when only a
+ * verifier sends one, which the control plane holds. Null without any.
+ */
+export function keyedLevel(evidence: Record<string, unknown>) {
+  const keyed = Object.values(evidence).flatMap((raw) => {
+    const declared = raw as {
+      subject?: unknown;
+      producers?: { class?: unknown }[];
+    } | null;
+    return subjectKey(String(declared?.subject)) === null ? [] : [declared];
+  });
+  if (!keyed.length) return null;
+  const local = (each: (typeof keyed)[number]) =>
+    each?.producers?.some((p) => p?.class === "runtime-observed");
+  return keyed.every(local) ? QUERY_ENGINE_LEVEL : SHARED_ENGINE_LEVEL;
+}
 
 /** The variable a check about a key reads its value from: NODRAIL_KEY_ISSUE. */
 export const keyVariable = (key: string) => `NODRAIL_KEY_${key.toUpperCase()}`;

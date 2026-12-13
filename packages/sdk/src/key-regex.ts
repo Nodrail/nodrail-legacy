@@ -1,7 +1,8 @@
 // The regular expressions a key may declare (`branch:` sources and
 // `pattern`) are read by a small parser over their source, not guessed at:
 // a grammar narrow enough that matching stays fast on the hook, which runs
-// one on every call, and in CI. The control plane never runs them.
+// one on every call, in CI, and on the control plane, which runs them on
+// the branch and the value of evidence a CI job sends about a key.
 //
 // What it takes:
 // - a group may be made optional with `?`, and quantified no other way;

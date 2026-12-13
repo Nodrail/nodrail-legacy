@@ -7,11 +7,9 @@ import type { PolicyDocument } from "../policies.ts";
 import { usesSharedWait } from "./shared-wait.ts";
 import { usesVerifiedHistory } from "./verified-history.ts";
 
+export { SHARED_ENGINE_LEVEL } from "./level.ts";
 export { usesHostRunConnection } from "./host-run-connection.ts";
 export { usesSharedWait, usesVerifiedHistory };
-
-/** The rule file level that adds them. */
-export const SHARED_ENGINE_LEVEL = 13;
 
 /** Whether a policy says something only engine level 13 reads. */
 export const usesLevel13 = (document: PolicyDocument) =>

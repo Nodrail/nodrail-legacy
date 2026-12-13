@@ -36,7 +36,11 @@ const producerText = (p: Producer) =>
   p.verifier ? `${p.class} by verifier ${p.verifier}` : p.class;
 
 /** Where each producer's events are read, and what a gate needs of them. */
-function producerLines(producers: Producer[], authority: string) {
+function producerLines(
+  producers: Producer[],
+  authority: string,
+  { asked = true } = {},
+) {
   const lines: string[] = [];
   if (
     authority !== "externally-verified" &&
@@ -46,7 +50,7 @@ function producerLines(producers: Producer[], authority: string) {
       "Read here from `nodrail evidence run`, which a person runs; the setup guard keeps agents from running it (without the guard, plan fails activation).",
     );
   for (const p of producers)
-    if (p.verifier)
+    if (p.verifier && asked)
       lines.push(
         `Verifier ${p.verifier}: Cloud resolves it (\`nodrail plan\` checks it with a token; a missing or revoked verifier fails activation). The hook asks Cloud for the published workspace revision; offline or unpublished stays unmet.`,
       );
@@ -56,6 +60,12 @@ function producerLines(producers: Producer[], authority: string) {
     );
   return lines;
 }
+
+/** Who says which value a verifier's evidence about a key is about. */
+const CLAIMED =
+  "The job says which value it is about. A key with a branch: source must be the one the job's signed token names; any other value is the job's word, held to the key's pattern.";
+
+const aboutKey = (subject: unknown) => text(subject ?? "").startsWith("key.");
 
 /** The producers a rule file's own `contracts` entry declares for an evidence. */
 function declaredProducers(items: Item[], name: string) {
@@ -106,10 +116,19 @@ export function evidenceNeedLines(
     ? fromBinding
     : declaredProducers(items, name);
   const conditions = compiled.length ? compiled : rawConditions(need.where);
+  const verified = authority === "externally-verified";
+  const byHistory =
+    aboutKey(need.subject) ||
+    need.max_age !== undefined ||
+    need.count !== undefined;
   return [
     `    ${at + 1}. evidence ${name}, authority ${authority}, ${aboutWords(need)}`,
     `       Producers: ${producers.length ? producers.map(producerText).join("; ") : "none declared"}.`,
-    ...producerLines(producers, authority).map((line) => `       ${line}`),
+    // What this machine records by key, age or count is never asked elsewhere.
+    ...producerLines(producers, authority, {
+      asked: verified || !byHistory,
+    }).map((line) => `       ${line}`),
+    ...(verified && aboutKey(need.subject) ? [`       ${CLAIMED}`] : []),
     `       ${metWords(need)}`,
     ...conditions.map((c) => `       And ${c}.`),
   ];
@@ -135,9 +154,11 @@ function metWords(need: Record<string, unknown>) {
   const about = subject.startsWith("key.")
     ? `for this run's value of ${subject.slice("key.".length)} (the hook's pin, never an agent's argument)`
     : "for this exact revision";
-  const age = need.max_age
-    ? ` that finished in the last ${text(need.max_age)}`
-    : "";
+  const dated =
+    text(need.authority) === "externally-verified"
+      ? "received by the control plane"
+      : "that finished";
+  const age = need.max_age ? ` ${dated} in the last ${text(need.max_age)}` : "";
   const old = subject.startsWith("key.")
     ? ""
     : "; an old result never opens a gate for new work";
@@ -151,6 +172,9 @@ export function evidenceBindingLines(binding: Binding) {
     `  Producers: ${producers.length ? producers.map(producerText).join("; ") : "none declared"}`,
     `  Subject: ${text(binding.options.subject ?? "none")}`,
     ...producerLines(producers, "runtime-observed").map((line) => `  ${line}`),
+    ...(aboutKey(binding.options.subject) && producers.some((p) => p.verifier)
+      ? [`  ${CLAIMED}`]
+      : []),
   ];
 }
 
