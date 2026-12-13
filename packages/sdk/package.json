@@ -1,6 +1,6 @@
 {
   "name": "@nodrail/sdk",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "TypeScript policy engine for coding agents. Evaluate rules locally, validate receipts and evidence, or check wrapped tools against a Nodrail server.",
   "keywords": [
     "ai",

@@ -1,6 +1,6 @@
 {
   "name": "@nodrail/cli",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Set up Claude Code, Codex or Copilot from nodrail.yaml. Review and apply a locked setup, run jobs and inspect activity.",
   "keywords": [
     "ai",
