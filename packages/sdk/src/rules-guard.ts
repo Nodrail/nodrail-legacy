@@ -28,7 +28,7 @@ import {
 export { expandWildcard } from "./shell-globs.ts";
 import { gitConfigWrite } from "./git-config-write.ts";
 import { shellDirectories } from "./shell-directories.ts";
-import { shellPath } from "./shell-path.ts";
+import { pathColon, shellPath } from "./shell-path.ts";
 import { setupUnknownWord, unknownFolderWord } from "./unknown-folder.ts";
 import { writesOntoRoot } from "./shell-writes.ts";
 import {
@@ -331,8 +331,6 @@ function namesProtected(path: string, protectedPath: string, root: string) {
   );
 }
 
-// Splitting an HTTP URL at its scheme creates a false UNC path on Windows.
-const pathColon = /(?<!\bhttps?):|:(?!\/\/)/.source;
 const looseSeparator = new RegExp(
   `${/[\s;|&<>()`'"=$]+/.source}|${pathColon}`,
   "i",

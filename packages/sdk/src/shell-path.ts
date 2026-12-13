@@ -7,6 +7,9 @@ import native, { win32 } from "node:path";
 /** A platform's paths: `node:path` itself, or `win32` or `posix` from it. */
 export type PlatformPath = typeof native;
 
+/** A path delimiter that does not turn an HTTP URL into a UNC path. */
+export const pathColon = /(?<!\bhttps?):|:(?!\/\/)/.source;
+
 /** Git Bash's spelling of a drive: `/c/Users` is `C:\Users`. */
 const DRIVE = /^\/([a-z])(?=$|\/)/i;
 

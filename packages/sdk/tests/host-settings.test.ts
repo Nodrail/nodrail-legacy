@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { writable } from "../src/command-writes.ts";
 import { canonicalPath, pathReader } from "../src/paths.ts";
 import { self } from "./run-cli.ts";
 
@@ -270,6 +271,15 @@ test("the refusal says why, and that a person can do it", () => {
 
 describe("the server of a declared connection", () => {
   const declared = { connections: true };
+
+  test("an HTTPS URL does not create a network share write candidate", () => {
+    expect(writable(["tool", "https://example.com/mcp"], null)).not.toContain(
+      "//example.com/mcp",
+    );
+    expect(writable(["tool", "output=//example.test/share"], null)).toContain(
+      "//example.test/share",
+    );
+  });
   test.each([
     "echo 1 > .mcp.json",
     "cp a ./.mcp.js*n",

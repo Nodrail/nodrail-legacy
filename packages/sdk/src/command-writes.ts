@@ -4,6 +4,7 @@
 import { basename } from "node:path";
 import { makesLink } from "./commands.ts";
 import { shellCommands } from "./shell-lexer.ts";
+import { pathColon } from "./shell-path.ts";
 import { onlyReads } from "./shell-readers.ts";
 
 /** What a copy may be told to write besides where it goes. */
@@ -18,6 +19,10 @@ const COPIES = new Map([
 ]);
 
 const programOf = (words: string[]) => basename(words[0] ?? "");
+const pathSeparator = new RegExp(
+  `${/[\s'"`(),;<>|&=]+/.source}|${pathColon}`,
+  "i",
+);
 
 /** Whether a command only copies, its last word where to. */
 function copiesTo(words: string[], program: string | null) {
@@ -35,7 +40,7 @@ export function writable(words: string[], program: string | null) {
   if (onlyReads(program, args)) return [];
   if (copiesTo(words, program)) return args.slice(-1);
   // A script's text (`node -e "…"`) is read for the paths in it.
-  return args.flatMap((word) => [word, ...word.split(/[\s'"`(),;<>|&=:]+/)]);
+  return args.flatMap((word) => [word, ...word.split(pathSeparator)]);
 }
 
 /** Where a line's redirections go. */
