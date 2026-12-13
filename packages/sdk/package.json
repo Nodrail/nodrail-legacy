@@ -1,7 +1,7 @@
 {
   "name": "@nodrail/sdk",
   "version": "0.17.0",
-  "description": "The engine of Nodrail, the open control plane for AI coding agents: compiles and enforces what a team declares (rules, gates, budgets, guards, run limits, shapes and receipts), the hook Claude Code, Codex and Copilot run on each tool call, the run ledger, nodrail-policy to test rules in CI, and guards for your own agents' tools.",
+  "description": "TypeScript policy engine for coding agents. Evaluate rules locally, validate receipts and evidence, or check wrapped tools against a Nodrail server.",
   "keywords": [
     "ai",
     "agents",
