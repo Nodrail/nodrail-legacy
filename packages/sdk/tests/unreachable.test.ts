@@ -845,6 +845,25 @@ ${limit("  unreachable: allow\n")}`;
     expect(asked).toContain("/api/v1/runtime/access");
   });
 
+  test("a clear answer counts from when the access check was sent, not answered", async () => {
+    const state: State = { up: true };
+    const answers = server(state, [], ALLOWED);
+    let sent = 0;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.includes("/runtime/access")) return answers(url, init);
+      sent = Date.now();
+      const response = await answers(url, init);
+      await new Promise((done) => setTimeout(done, 100));
+      return response;
+    });
+    const { run, breaker } = setup(ALLOWED);
+    expect((await run()).denied).toBe(false);
+    const { clear } = JSON.parse(readFileSync(breaker, "utf8"));
+    const [at] = Object.values<number>(clear);
+    expect(at).toBeGreaterThan(sent - 1_000);
+    expect(at).toBeLessThanOrEqual(sent);
+  });
+
   test("the hook's own file is out of every command's reach", async () => {
     const state: State = { up: true };
     vi.stubGlobal("fetch", server(state, [], ALLOWED));
@@ -853,6 +872,11 @@ ${limit("  unreachable: allow\n")}`;
     for (const command of [
       "cp forged.json ~/.nodrail/reach/x.json",
       "cp forged.json ~/.nodrail/re*/x.json",
+      // Nor the marker of a stop.
+      "rm ~/.nodrail/reach/0123456789abcdef.stop-a-1-b",
+      "rm ~/.nodrail/reach/*.stop-*",
+      "mv ~/.nodrail/reach/0123456789abcdef.stop-a-1-b /tmp/x",
+      "find ~/.nodrail/reach -name '*.stop-*' -delete",
     ])
       expect(
         (await run({ ...call, tool_name: "Bash", tool_input: { command } }))

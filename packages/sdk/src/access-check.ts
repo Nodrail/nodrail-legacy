@@ -103,6 +103,7 @@ export async function checkAccess(
   const refusing = (accessRefusal: string, held = {}): Checked => ({
     say: () => ({ accessRefusal, ...held }),
   });
+  const sent = Date.now();
   let response: Response;
   try {
     response = await ask(
@@ -149,7 +150,7 @@ export async function checkAccess(
   }
   try {
     const reply = accessReply.parse(await response.json());
-    return answered(reply, settings, asking);
+    return answered(reply, settings, { ...asking, sent });
   } catch {
     return refusing(unavailable, lost);
   }
@@ -159,7 +160,7 @@ export async function checkAccess(
 function answered(
   reply: AccessReply,
   settings: Extract<HookConnection, { decide: "cloud" }>,
-  { call, agent, place, reach, watch, calls }: Asking,
+  { call, agent, place, reach, watch, calls, sent }: Asking & { sent: number },
 ): Checked {
   const resultAfter = (wait: LimitWait | null) =>
     accessResult(reply, settings, {
@@ -176,6 +177,7 @@ function answered(
     reach.told(
       reachRef(place.run, agent),
       !reply.run_stopped && !reply.paused && "caller" in result,
+      sent,
     );
   const held = reply.calls_counted?.length ? { mayHold: true as const } : {};
   const full = fullFor(reply, result);

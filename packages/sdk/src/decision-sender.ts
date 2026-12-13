@@ -9,7 +9,6 @@ import { readHookConnection } from "./hook-connection.ts";
 import { hookCredential } from "./hook-credential.ts";
 import { readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
-import { releaseHeldLock } from "./local-lock.ts";
 import {
   type Queued,
   type QueuedDecision,
@@ -25,19 +24,14 @@ import {
 } from "./capabilities.ts";
 import { decisionDestination } from "./decision-destination.ts";
 import {
+  finish,
   putAside,
   readBatch,
   readIds,
   readyBatches,
   writeIds,
 } from "./decision-queue.ts";
-import {
-  batches,
-  countsOf,
-  readStatus,
-  writeStatus,
-  type Counts,
-} from "./telemetry.ts";
+import { batches, countsOf, statusToKeep, type Counts } from "./telemetry.ts";
 import { sendUnanswered } from "./unanswered-report.ts";
 
 /** What one request carries at most: the control plane's limits, with room. */
@@ -45,7 +39,6 @@ const MAX_ITEMS = 100;
 const MAX_BODY = 60 * 1024;
 const SEND_FOR = 20_000;
 const SEND_TIMEOUT = 5_000;
-const LOCK = "sending";
 
 /** A failure worth trying again later: the network, 5xx, 429, 408. */
 class Retry extends Error {}
@@ -420,10 +413,12 @@ export async function sendDecisionQueue(
 ) {
   const { send, home } = sendingThrough(through);
   const until = Date.now() + SEND_FOR;
-  const counts = countsOf(readStatus(folder));
+  let counts: Counts | undefined;
+  let ids: Record<string, string> | undefined;
   let error: string | undefined;
-  const ids = readIds(folder);
   try {
+    counts = countsOf(statusToKeep(folder));
+    ids = readIds(folder);
     const config = JSON.parse(readFileSync(file, "utf8")) as {
       decide?: string;
     };
@@ -469,8 +464,6 @@ export async function sendDecisionQueue(
   } catch (failure) {
     error = (failure as Error).message;
   } finally {
-    writeIds(folder, ids);
-    writeStatus(folder, counts, error);
-    releaseHeldLock(join(folder, LOCK));
+    finish(folder, { ids, counts, error });
   }
 }

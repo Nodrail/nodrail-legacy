@@ -23,7 +23,7 @@ import {
   releaseHeldLock,
 } from "./local-lock.ts";
 import { openRegular } from "./regular-file.ts";
-import { replaceFile } from "./replace-file.ts";
+import { readIfThere, replaceFile } from "./replace-file.ts";
 import { secretValue } from "./secret-refs.ts";
 import { telemetryFile } from "./telemetry-schema.ts";
 import { keyAttributes, type KeyValues } from "./keys.ts";
@@ -192,6 +192,20 @@ export function readStatus(folder: string): TelemetryStatus | null {
   }
 }
 
+/**
+ * The status a sender adds to. Throws when it is there and can't be read:
+ * written anew, its counts would start again from none. One that isn't JSON
+ * counts as none.
+ */
+export function statusToKeep(folder: string): TelemetryStatus | null {
+  const text = readIfThere(join(folder, STATUS));
+  try {
+    return text === null ? null : (JSON.parse(text) as TelemetryStatus);
+  } catch {
+    return null;
+  }
+}
+
 export const droppedCount = (folder: string) => {
   try {
     return statSync(join(folder, DROPPED)).size;
@@ -308,9 +322,10 @@ export async function sendSpool(
 ) {
   const config = telemetryFile.parse(JSON.parse(readFileSync(file, "utf8")));
   const until = Date.now() + SEND_FOR;
-  const counts = countsOf(readStatus(folder));
+  let counts: Counts | undefined;
   let error: string | undefined;
   try {
+    counts = countsOf(statusToKeep(folder));
     const headers = exportHeaders(config, env);
     const resource = resourceOf(config);
     let waiting = batches(folder);
@@ -348,8 +363,12 @@ export async function sendSpool(
   } catch (failure) {
     error = (failure as Error).message;
   } finally {
-    writeStatus(folder, counts, error);
-    releaseHeldLock(join(folder, LOCK));
+    // What couldn't be read isn't rewritten; the next wake sends again.
+    try {
+      if (counts) writeStatus(folder, counts, error);
+    } finally {
+      releaseHeldLock(join(folder, LOCK));
+    }
   }
 }
 
@@ -399,7 +418,7 @@ export function writeStatus(
   error: string | undefined,
 ) {
   const lost = counts.rejected > 0 || counts.unknown > 0;
-  const before = readStatus(folder);
+  const before = statusToKeep(folder);
   const at = new Date().toISOString();
   const grew = (what: "rejected" | "unsupported") => {
     const when =
