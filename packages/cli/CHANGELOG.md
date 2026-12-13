@@ -1,5 +1,163 @@
 # Changelog
 
+## 0.15.0
+
+### Minor Changes
+
+- 99e0d8b: `nodrail policy lock` lists a check with `subject: none` as a permission change when it is added, changes or is removed, compared with the last lock, which now records these checks in a comment line. It says so when the last lock has no such line, one it can't read, or one that matches a `nodrail.yaml` nobody locked.
+
+  Every lock gains this line once, `# checks: {}` when there are no such checks: the next `nodrail policy lock` or `nodrail add` writes it, and you commit the lock. Other versions skip it, and a lock without it still works. `nodrail plan` prints the command that gives the host the check tool when a gate waits for a declared check. The SDK adds `checkChanges`, and `PermissionChange.entry` can be `check`.
+
+- b2c7aa2: Engine level 13. A rule file or a lock that asks for it is refused by an earlier engine, and by that engine's hook, which then blocks every call. The level adds no syntax by itself: what it is for is refused until the change that reads it.
+
+  `@nodrail/sdk/protocol` names the features a control plane may list for shared limits, verified evidence about a key, unanswered calls and signed answers (`evidence.keyed`, `limit.retry_after`, `run.unanswered`, `access.signed`). `apply`, `rules push` and the MCP `publish_rules` tool refuse to publish a policy that needs one to a server that doesn't.
+
+- 540244c: A run's key is fixed once set, and a step counts for the key it was made under. **This changes how runs are grouped:** a run that got a second value for a key, from a source listed earlier in `from`, used to move to it with all its steps. It now keeps the first one, in runs you already recorded too.
+
+  - The first value a run gets for a [key](https://github.com/Nodrail/nodrail/blob/main/packages/cli/docs/objects/keys.md) stands, whatever source gives another later. The other is recorded as ignored, and the hook warns. Run limits per key, budgets, queries and reports read the first value, and the control plane keeps it the same way.
+  - A step counts for the value its run had when the step started. It counts for none if the run had no value yet, if the step's brief named another, if the branch or environment in the step's folder gives another when it starts or finishes, or if no recorded dispatch could have started it.
+  - A session that starts on a branch with no value, such as `main`, gets one from the branch it moves to.
+  - A gate on a query `per: key.<name>`, or on evidence with `subject: key.<name>`, reads the branch and the environment again at the call, and holds while they give another value than the run's, trying the sources in their declared order. The deny names both values, where each comes from and what to do. A value that only a dispatch's brief gave groups and limits the run, and meets no gate. Other calls and run limits don't check.
+  - For a key with a `branch:` source, such a gate also asks that the command runs where the key was read: switch branch in a call of its own, before the one that pushes. After a `cd` to a folder of the same repository, the key is read there.
+  - `nodrail plan` notes a gate that reads a key and nothing about the code. The recipes now pair the two.
+  - When steps of the key's runs don't count, the deny and `nodrail runs query` say how many and why.
+  - When the control plane refused a report of a run, reviews have to be repeated: a gate on a query counts only the steps started after it, in every run of the same key value. The deny says how many it left out.
+  - Recording evidence about a key is refused while the run's value and the branch disagree.
+  - Connected hooks send each finished step with its key values to a control plane that lists `step.keys`, and the gate's count reads those. Upgrade the control plane first: its migration adds nullable columns.
+  - `publish_rules` in `nodrail mcp` shows the preview's warnings when it asks the person to confirm.
+
+  A run that was open during the upgrade and whose key had changed before it counts for neither value from then on: start a new session.
+
+  One run covers one issue. A lead that works on several needs one run for each, and a branch renamed during a session needs a new session.
+
+- dace24b: In a project connected with `decide: cloud`, the control plane now counts the saved query a gate requires (`requires[].query`, preview), so a review finished on one machine opens the gate on another.
+
+  - The count covers the steps that every machine of the project sent in that environment. The hook no longer reads its own run ledger for such a gate in a connected project, not even when the control plane doesn't answer: the gate holds, and the deny says whether the control plane was unreachable, doesn't offer `gate.query`, or couldn't count the query within its limits.
+  - The hook asks by the gate's id, the requirement's position and the run's value of the key. It sends nothing about the command.
+  - `plan`, `apply`, `rules push` and the MCP `publish_rules` tool refuse a gate whose query reads a key that isn't `share: cloud`, or a receipt field that stays on the machine, and name it.
+
+  - A finished step is sent with how long ago it finished, so one that waited for a connection counts from when it finished, not from when it arrived.
+  - The hook takes a count only when the answer names the policy, gate, requirement and key value it asked about.
+
+  The control plane must list `gate.query`; `apply` refuses to publish the gate to one that doesn't. A hook from `@nodrail/sdk` 0.17.0 or earlier decides such a gate from its own ledger and doesn't say so: put `required_engine_version: 13` in the file with the gate, so that such a hook blocks until it is updated. `plan` and the control plane's preview warn while the file asks for less.
+
+- ddc2bcf: Remote MCP servers that sign in with OAuth: `sign_in: host` on a connection has Claude Code or Codex connect to its `url` and do the sign-in itself. `plan` prints the command you sign in with. Nodrail never sees the token, and the hook still judges every call: an operation you didn't declare is denied. Such a connection can't declare `input` or `output`, a bearer or an `Authorization` header, and its lock asks for engine level 13. Copilot isn't supported yet.
+
+  `nodrail policy lock` now shows every change to a remote connection, not only its URL: headers by name, operations and the resource each names, who connects to it, and one that is gone. It compares with the `nodrail.yaml` the committed lock was made from, so a change committed before it was locked shows too, and a change locked but not committed shows again. When that `nodrail.yaml` can't be found, such as in a shallow clone or without git, it says so. Control and invisible characters are written out in `policy lock`, `plan`, `status` and errors.
+
+  A connection's `url` must now be written in printable ASCII, `https://` first, with no space or `\`; a host in other letters goes in its `xn--` form. Nodrail keeps the address as it is read, so `https://MCP.Example.com:443/mcp` becomes `https://mcp.example.com/mcp`. This applies to every remote connection, and `policy lock` says when one has to be rewritten, with the host's `xn--` form. A connection already applied with such a URL stops and says to rewrite it and run `apply`; the others keep running.
+
+  `nodrail plan` and `nodrail status` warn when your own Claude Code or Codex settings have a server with a connection's name.
+
+- 99e0d8b: `nodrail import --plugin` copies the plugin's skills that no agent preloads to `.claude/skills/`, so they stay once the plugin is uninstalled. It lists each with its files, and names what it leaves out.
+
+  Import no longer copies a skill that has `hooks`, `allowed-tools` or commands of its own, also one an agent preloads, unless every host `nodrail.yaml` is for already loads it in this project: it lists what each has, and `--allow-skill <name>` copies it. A plugin whose manifest names a path outside its folder stops the import, and a link in a plugin to anything outside it, your project's other files included, isn't followed. A `SKILL.md` is found in any letter case. Names in the output are escaped.
+
+- f327ace: Waits for a run limit's slot are recorded, and a refusal's retry-after is an honest estimate.
+
+  - A call that waited under a limit's `wait` is recorded in the run ledger as `run.waited`: the limits that held it, how long it waited and whether it was `admitted` or `denied`. It never has the command, an argument or a key's value, and it decides nothing. Earlier releases skip it, and a field or an outcome a later release adds doesn't stop the ledger from being read. A run keeps 1,000 of them at most, and they don't count toward its 20,000 events.
+  - A full limit that counts calls or dispatches now says when a slot probably frees, estimated from how long the last calls under it took: `retry after about 4 min, an estimate from how long 12 recent calls under this limit took`. For a limit that counts calls, it is never later than the end of the holder's lease. It used to repeat the limit's `wait`. With fewer than 3 calls that ran as long as the holder has, it says it doesn't know. Limits without `wait` get the estimate too.
+  - The times are kept in `durations.json` beside the limit's leases: the limit, how long and when, at most 20 for each limit. No call is let in or denied on them, and the file is read safely whatever is in its place.
+  - `nodrail runs audit` and `nodrail leases list` show, by limit, how many calls waited, how it ended, the typical and longest wait, and how long its calls take. `--json` has them as `waits`; `leases list --json` also has `notes`. Both note the ledger files they couldn't read, and a run that keeps no more waits.
+
+- 49440a1: A connected hook tells the control plane, once it answers again, the calls that went ahead past entries marked `unreachable: allow`, so the run's page lists them. Only the run's hash, the tool and operation names, the entries' ids and the time are sent, to a control plane that lists `run.unanswered`. They are the machine's own report: no call is decided, and no budget or limit counted, from them. `nodrail status` counts the reports the control plane doesn't have, with why and when last, and says how many wait and the last error when sending them fails.
+
+  A call is recorded and told as gone ahead only once the host's whole call is answered. A Copilot patch refused for one of its files, or a call refused because its shared budget's lease ran out, no longer leaves a `run.unreachable` entry, which `nodrail runs audit` counted, and the decisions of a refused patch's other files are reported as denied. A line of the report queue that can't be read is dropped and counted, where it held back everything behind it.
+
+- b59d3c2: Run limits with `count: calls` work in a project connected with `decide: cloud`: at most two heavy test suites at a time, on every machine.
+
+  - The control plane counts calls `across: project` and `across: environment`. Calls asked about at the same moment, from any machine, never pass the limit, and the same call asked twice holds one slot. The hook sends the ids of the limits a call matches, never the command or its arguments.
+  - A slot is given back at the call's outcome, also when another hook rewrote the call; on Claude Code also at its turn's or session's end; or 10 minutes after the call started. Stopping the run in the console frees it at once, denies the run's calls until a person resumes it, and leaves the running command running. `nodrail leases release` frees only slots kept on the machine, and now says so when it finds none.
+  - If the control plane doesn't answer, a matching call is denied unless the limit says `unreachable: allow`.
+  - A limit `across: machine` works in a connected project too. The hook counts it on the machine, also for a call that goes ahead while the control plane can't answer.
+  - A refusal names the holding run as a person can find it: by its branch, or by a link to its page in the console.
+  - The hook waits a second at most for the control plane to take a call's outcome.
+  - When such a limit is too busy to count a call, the call is denied and told to retry, with `unreachable: allow` too.
+  - The server must list the feature `limit.calls`. `apply` refuses to publish such a limit to one that doesn't, and the hook denies a matching call that the server doesn't say it counted.
+  - `count: calls` with `across: environment` now compiles. Without a control plane, the hook denies the calls it matches, and `plan` says so.
+
+- 6ed79af: `wait` works on run limits the control plane counts (`decide: cloud`): a call that finds the limit full waits up to 10 seconds for a slot, on whatever machine it is held, and is then let in or denied.
+
+  - The hook asks again every 1 to 2 seconds and holds nothing meanwhile: no slot, lock or open request. There is no queue and no order. A try that finds the limit busy, the first one too, is asked again like one that finds it full. Audit mode doesn't wait.
+  - A control plane process decides at most 6 counted calls at once, and at most 3 under one limit. Calls behind one stuck limit no longer hold up stops, heartbeats and the console.
+  - The refusal names the run that holds the slot and, for a limit that counts calls, when a slot frees at the latest: the end of the first call's lease. A run of another project in the environment is no longer named, with or without `wait`.
+  - Waiting ends 4.5 s before the hook's own 15 s are over, so a slow control plane shortens it. If the control plane stops answering, the call is denied unless the limit says `unreachable: allow`.
+  - Each wait is recorded as `run.waited`, with a new outcome, `unanswered`, when the control plane stopped answering.
+  - On a limit only a control plane can count (`across: environment`, or runs across the project), `wait` needs `required_engine_version: 13`. The server must list the feature `limit.retry_after`; `apply` refuses to publish a shared `wait` to one that doesn't.
+  - In a connected project, `wait` with `across: machine` is still refused.
+  - With `unreachable: allow`, a server that is slow or busy no longer counts as one that can't answer. The server answers a call that asks to start within 2.2 s. One that says it is busy has the call denied, under any run limit or shared budget. After a time-out, calls that a limit or budget counts still get their full time, so in an outage where nothing answers each can take up to 3 seconds a request.
+  - A machine past its requests a minute is told so, instead of to restore connectivity.
+
+- df3de59: The control plane signs its "neither stopped nor paused" answers, so a file on the machine can no longer keep `unreachable: allow` going in an outage.
+
+  - `nodrail apply` pins the workspace's public keys in `.nodrail/connect.json` (`signing_keys`) when the policy uses `unreachable: allow`. `nodrail plan` shows them, and says `KEY CHANGED` for one the project never pinned.
+  - In an outage, a call then goes ahead only on an answer signed less than 30 seconds ago for its own workspace, environment, project, machine, run, session, agent, policy and lock. A forged, expired or altered one, or one for anything else, counts for nothing. The machine's clock must be within 5 seconds of the server's.
+  - A server that signs with a key nobody pinned is refused, and the message says to run `nodrail apply`.
+  - Self-hosted control planes sign once `SIGNING_SECRETS_KEY` is set. Without it, or with an older server, projects that pin no key work as before.
+  - `/api/v1/signing-keys` lists the keys and changes them with an overlap, so no project is cut off.
+
+- 99e0d8b: `nodrail status` shows when your saved token expires, offline. `nodrail login` and `nodrail whoami` save the date; for a token neither has read yet, `status` says to run `nodrail whoami`. No part of the token is printed.
+- 665ff56: A gate can require `externally-verified` evidence by key, age or count (engine level 13): `subject: key.<name>`, `max_age` and `count`. The control plane holds the evidence and judges it by its own clock, so an approval CI sends for an issue opens the gate for that issue's runs, on every machine, and for no other issue's.
+
+  - `nodrail evidence submit` sends evidence about a key. `--for <value>` says which value; without it, the CLI reads it from the branch the job runs on, or from the environment. For a key with a `branch:` source, the control plane accepts only the value that the branch in GitHub's signed token gives.
+  - The control plane checks that again whenever a gate asks, so evidence sent before a key was declared more strictly stops counting.
+  - A deny for `externally-verified` evidence, about a key or a revision, says that a person starts the verifier's workflow (on the key's branch, when it has one) and gives the exact `nodrail evidence submit` command, with the workspace's id, the environment and, for a control plane of your own, `--url`. `apply` writes the id to `.nodrail/connect.json` when a gate needs such evidence.
+  - When the control plane can't be reached, the deny says to check the connection, not to send the evidence again.
+  - A requirement the control plane can't answer is unmet, whatever the policy says about `unreachable`. A control plane that doesn't list `evidence.keyed` isn't given such a policy, and a hook that asks one anyway says why the gate stays closed.
+  - A key a verified requirement reads must be declared `share: cloud`.
+  - What this machine records (`runtime-observed`) is read here alone, as before.
+  - When the control plane answers that it doesn't find a requirement, the deny says it can't read it and to run `nodrail apply`, not that the workspace revision isn't published.
+  - A control plane address must be a plain host name. The address in `evidence.json` is reduced to its origin.
+  - The hook reads a verifier's name and the day it was revoked only when they are a name and a date. Any other answer leaves the requirement unmet.
+
+### Patch Changes
+
+- 51c4c73: `nodrail plan`'s audit-mode hint prints the command that works in this project: with `--runtime <host>` when `nodrail.yaml` sets up more than one host.
+- b555c74: Audit mode (`enforce: watch`) no longer blocks or waits on a full run limit, and says which calls it would have denied.
+
+  - A call past a full run limit goes ahead at once and is recorded as `run.watched` with the new reason `limit` and the limit's id. A change a path lock would refuse, which already went ahead, is now recorded with the reason `path_lock`. `nodrail runs audit` and `nodrail plan` count both.
+  - `nodrail runs audit` names the calls, with counts: a command's program and subcommand, a file's path in the project, a subagent or skill, a web address's host. `--json` has them as `what`. Of a command, only its first word and a known program's subcommand are kept, and the name never leaves the machine.
+  - A run stopped with `nodrail stop` is now denied in audit mode without a server too. It went ahead before. So is a call whose run ledger can't be read, as it can't say the run isn't stopped.
+  - So is a connected run that a loop guard stopped, while the control plane hasn't taken the stop yet.
+  - A subagent started without the brief its contract asks for, and a connection call off its input contract, went ahead unrecorded. Both are now recorded with the reason `contract`.
+  - `nodrail runs audit` names a rule or gate by the id you declared, and counts it once. A gate on a command prefix was listed under the compiler's own id too, such as `review-first-args`.
+  - A call that goes unrecorded, as in a run of 20,000 events, is said on stderr.
+
+  `nodrail stop` and `nodrail resume` work on a run of 20,000 events or more. `nodrail policy runs` shows control characters in file, branch and step names as plain text.
+
+  `run.watched` has three new reasons and a new optional field, `call`; records without it still list. From this version on, a reason or a field that a later version adds to `run.watched` or `run.unreachable` doesn't stop the ledger from being read. Builds of 0.17.0 (`@nodrail/sdk`) and 0.14.0 (`@nodrail/cli`) from before this change can't read the new records; earlier releases skip them.
+
+- e010ca8: On Codex, a run limit with `count: calls` no longer frees the slot of a command that is still running. Codex lets a command outlive its turn, and the session's next prompt, or the subagent's stop, gave the slot back while it ran, so another session got in. There a slot now ends only with the call's own outcome or 10 minutes from its start. Codex reports no outcome for a call that is rejected, interrupted or can't start, so that call holds its slot for the 10 minutes; `nodrail leases release <session> --confirm-ended` frees it sooner, with everything else that session holds. `plan` and the docs now say so. Before, they said a failed call's slot was freed when its turn ended.
+- 99e0d8b: `nodrail destroy` puts a `.claude/settings.json` or `.mcp.json` you already had back byte for byte, with its permissions, when it wasn't edited since `apply`. An edited one keeps your edits, with only Nodrail's entries taken out. `apply` keeps the first copy in your home, in `~/.nodrail/originals/`, readable only by you and never in the repository. `apply` also keeps the permissions of every file it writes over: a settings file only you could read became readable by others.
+- 99e0d8b: The setup guard refuses a shell command that names `~/.nodrail` through a variable or a joined path, such as `$HOME/.nodrail/…`, `"$(echo ~)/.nodrail/…"` or a script's `HOME + '/.nodrail/…'`. It refused only the forms with `~` or the whole path. It can't tell a path from a mention, so it now also refuses a command that only says `/.nodrail`, such as in a commit message or a search: reword it, or run it yourself. The folder holds run limit leases, staged writes and, now, the settings files `destroy` puts back.
+- f12377f: Clarify package roles, host coverage and the installation paths for repository setup and SDK integrations.
+- 90b3700: A call or step with text the control plane can't store is recorded instead of holding the report queue: a NUL is sent as its visible symbol (U+2400), and half of a character pair as the replacement character (U+FFFD). The connect docs say what is replaced, and that a server fault holds the queue in order.
+- 61f12ff: A tool call under a run limit costs less. The hook asks git once for the repository's folders and its HEAD commit, not once per use (a call under a limit `across: machine` started 11 git processes, now 1), and keeps the root commit that names the repository in `.git/nodrail/root`, found again only when HEAD moves: finding it walks the whole history, 0.2 s in a repository of 100,000 commits.
+- 9dec676: A file that can't be read isn't taken for an empty one. On Windows, a file another program has open can refuse a read for a moment: Nodrail now tries again instead of writing the file anew without what it held. If run limit leases from an older Nodrail can't be read, the refusal says which file to delete.
+- 8369ff3: On Windows, hooks running side by side no longer fail when one replaces a file another has open. The run limit store, the saved policy and its last check, saved evidence, stored credentials, the setup record and the telemetry status are tried again for a moment. A run limit store that can't be written still refuses the call, and no slot is lost or freed.
+- 94538b8: On Windows, a call is much less likely to be refused when several other hooks read the run limit store at the same time. The tries to replace a file another hook has open could all fall on the moment the others read it, as pauses on Windows end on the same clock tick. They now also run between ticks. A slot whose release finds the store open in another program is tried again, in the same 600 ms in all, so it is much less likely to stay taken until it expires. A store that can't be written still refuses the call.
+- Updated dependencies [b555c74]
+- Updated dependencies [99e0d8b]
+- Updated dependencies [e010ca8]
+- Updated dependencies [b2c7aa2]
+- Updated dependencies [540244c]
+- Updated dependencies [dace24b]
+- Updated dependencies [99e0d8b]
+- Updated dependencies [ddc2bcf]
+- Updated dependencies [f12377f]
+- Updated dependencies [f327ace]
+- Updated dependencies [90b3700]
+- Updated dependencies [49440a1]
+- Updated dependencies [61f12ff]
+- Updated dependencies [b59d3c2]
+- Updated dependencies [6ed79af]
+- Updated dependencies [df3de59]
+- Updated dependencies [9dec676]
+- Updated dependencies [665ff56]
+- Updated dependencies [8369ff3]
+- Updated dependencies [94538b8]
+  - @nodrail/sdk@0.18.0
+
 ## 0.14.0
 
 ### Minor Changes
