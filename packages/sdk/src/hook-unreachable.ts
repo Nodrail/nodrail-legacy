@@ -271,6 +271,17 @@ const CONNECTION_CODES = new Set([
   "UND_ERR_CONNECT_TIMEOUT",
 ]);
 
+type Asking = {
+  timeoutMs: number;
+  timeoutOpens?: boolean;
+  /** The control plane counts the call: cut short, it would go uncounted. */
+  counts?: boolean;
+};
+
+/** The request's time limit: a shorter one while the breaker holds. */
+const limitOf = (reach: Reach | null, { timeoutMs, counts }: Asking) =>
+  !counts && reach?.open() ? Math.min(timeoutMs, OPEN_TIMEOUT_MS) : timeoutMs;
+
 /**
  * Sends a request with `timeoutMs`, or OPEN_TIMEOUT_MS while the breaker
  * holds. Unanswered is thrown when it couldn't connect, ran out of time or
@@ -284,27 +295,17 @@ const CONNECTION_CODES = new Set([
 export async function ask(
   reach: Reach | null,
   send: (signal: AbortSignal) => Promise<Response>,
-  {
-    timeoutMs,
-    timeoutOpens = false,
-    counts = false,
-  }: {
-    timeoutMs: number;
-    timeoutOpens?: boolean;
-    /** The control plane counts the call: cut short, it would go uncounted. */
-    counts?: boolean;
-  },
+  asking: Asking,
 ): Promise<Response> {
-  const limit =
-    !counts && reach?.open() ? Math.min(timeoutMs, OPEN_TIMEOUT_MS) : timeoutMs;
+  const limit = limitOf(reach, asking);
   let response: Response;
   try {
     response = await send(AbortSignal.timeout(limit));
   } catch (error) {
     const why = unansweredBy(error);
     if (!why) throw error;
-    if (why === "connection" || (timeoutOpens && limit === timeoutMs))
-      reach?.unanswered();
+    const full = asking.timeoutOpens && limit === asking.timeoutMs;
+    if (why === "connection" || full) reach?.unanswered();
     throw why === "timeout"
       ? new Unanswered("it timed out", why)
       : new Unanswered("no connection");
