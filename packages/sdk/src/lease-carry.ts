@@ -11,6 +11,7 @@ import { z } from "zod";
 import { DISPATCH_LEASE_SECONDS } from "./coordination-rules.ts";
 import { entryShape, type Lease } from "./lease-entry.ts";
 import { readIfThere, retryWhileOpen } from "./replace-file.ts";
+import { readRegular } from "./regular-file.ts";
 
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
 const ref32 = z.string().regex(/^[0-9a-f]{32}$/);
@@ -127,7 +128,9 @@ function keyFiles(directory: string) {
  * nodrail wrote holds nothing. One that can't be read refuses the call.
  */
 function parsed<T>(file: string, shape: z.ZodType<T>): T | null {
-  const text = on(file, "read", () => readIfThere(file));
+  const text = on(file, "read", () =>
+    readIfThere(file, undefined, readRegular),
+  );
   if (text === null) return null;
   try {
     const result = shape.safeParse(JSON.parse(text));

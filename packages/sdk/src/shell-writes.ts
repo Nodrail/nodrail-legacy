@@ -2,9 +2,9 @@
 // a link pointing at one or above one, and a tree copied, moved, synced or
 // extracted where it would create or overwrite one. Best effort, like every
 // read of a shell line: a control, not a sandbox.
-import { readdirSync } from "node:fs";
-import { basename, dirname, relative, sep } from "node:path";
-import { makesLink, programWords } from "./commands.ts";
+import { readdirSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, sep } from "node:path";
+import { makesLink, plainCommand, programWords } from "./commands.ts";
 import { isWithin } from "./paths.ts";
 import {
   expandWildcard,
@@ -51,20 +51,26 @@ const recursive = (args: string[], letters: RegExp) =>
 type TreeCopy = {
   to: string;
   sources: string[];
-  /** `SRC/` copies SRC's contents (rsync), not SRC itself. */
+  /** `SRC/` copies SRC's contents: always for rsync, on macOS for cp. */
   slashIsContents: boolean;
+  /** A folder's contents are copied, however it is written: ditto. */
+  contents?: boolean;
   /** An archive: what it holds can't be read from the line. */
   opaque: boolean;
 };
 
 /** `-t dir` with every operand a source, else the last operand. */
-function copyOf(args: string[], slashIsContents = false): TreeCopy | null {
+function copyOf(
+  args: string[],
+  slashIsContents = false,
+  contents = false,
+): TreeCopy | null {
   const names = operands(args);
   const target = optionValue(args, "-t", "--target-directory");
   const to = target ?? names.at(-1) ?? null;
   if (to === null) return null;
   const sources = target === null ? names.slice(0, -1) : names;
-  return { to, sources, slashIsContents, opaque: false };
+  return { to, sources, slashIsContents, contents, opaque: false };
 }
 
 const extracts = (args: string[]) =>
@@ -87,17 +93,18 @@ type Destination = (args: string[], cwd: string) => TreeCopy | null;
  * this machine, and what `tar -x` or `unzip` extract into.
  */
 const TREE_COPIES = new Map<string, Destination>([
-  ["cp", (args) => (recursive(args, /[rRa]/) ? copyOf(args) : null)],
+  ["cp", (args) => (recursive(args, /[rRa]/) ? copyOf(args, true) : null)],
   ["mv", (args) => copyOf(args)],
   ["install", (args) => copyOf(args)],
-  // ditto copies a folder's contents.
-  ["ditto", (args) => copyOf(args, true)],
+  ["ditto", (args) => copyOf(args, true, true)],
   [
     "rsync",
     (args) => {
       const copy = recursive(args, /[ra]/) ? copyOf(args, true) : null;
       // A remote destination (`host:path`) isn't this machine's.
-      return copy && /^[^/]*:/.test(copy.to) ? null : copy;
+      return copy && !isAbsolute(copy.to) && /^[^/]*:/.test(copy.to)
+        ? null
+        : copy;
     },
   ],
   [
@@ -124,22 +131,35 @@ function entriesOf(folder: string): string[] | null {
   }
 }
 
+function isFile(path: string) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The names a source lands under in the destination, or null when they
- * can't be told: its own name, or with `SRC/.` (`SRC/` for rsync) the
- * names in it, read on disk; a wildcard lands as what it matches.
+ * can't be told: its own name, or with `SRC/.` the names in it, read on
+ * disk, or either with `SRC/`, as the program and the system have it; a
+ * wildcard lands as what it matches.
  */
 function landingNames(source: string, cwd: string, copy: TreeCopy) {
-  const contents =
-    /(?:^|\/)\.$/.test(source) ||
-    (copy.slashIsContents && source.endsWith("/"));
-  if (contents) return entriesOf(wordPath(source, cwd));
+  const itself = basename(source.replace(/\/+$/, "")) || source;
+  if (/(?:^|\/)\.$/.test(source)) return entriesOf(wordPath(source, cwd));
+  if (copy.contents || (copy.slashIsContents && source.endsWith("/"))) {
+    // A file is copied by its own name.
+    if (copy.contents && isFile(wordPath(source, cwd))) return [itself];
+    const names = entriesOf(wordPath(source, cwd));
+    return names && [...names, itself];
+  }
   if (GLOB.test(source)) {
     const parts = wildcardParts(source, cwd);
     const found = parts ? expandWildcard(parts.folder, parts.rest) : null;
     return found && found.map((path) => basename(path));
   }
-  return [basename(source.replace(/\/+$/, "")) || source];
+  return [itself];
 }
 
 /**
@@ -192,7 +212,7 @@ const nearRoot = (path: string, roots: string[]) =>
  */
 export function writesOntoRoot(command: string, cwd: string, roots: string[]) {
   let later = false;
-  for (const words of programWords(command)) {
+  for (const words of programWords(command).map(plainCommand)) {
     if (makesLink(words))
       for (const { target, path } of linkTargets(words, cwd))
         if (nearRoot(path, roots)) return target;

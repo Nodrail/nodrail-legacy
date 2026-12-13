@@ -3,7 +3,6 @@
 // come from. Counts and names only: never a finding's text, an argument or
 // anything a person or agent wrote.
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { SpanRecord } from "./otlp.ts";
 import { sessionRef } from "./session-ref.ts";
 import { keyAttributes, type KeyValues } from "./keys.ts";
@@ -18,12 +17,15 @@ import {
   type ResolvedShape,
 } from "./shapes/index.ts";
 import type { ReceiptContract } from "./shapes/receipt.ts";
+import { readRegularBytes } from "./regular-file.ts";
 
 /** The policy file's full SHA-256, the same digest the lock records. */
 export function policyRevision(paths: readonly string[]) {
   if (paths.length !== 1) return null;
   try {
-    return createHash("sha256").update(readFileSync(paths[0]!)).digest("hex");
+    return createHash("sha256")
+      .update(readRegularBytes(paths[0]!))
+      .digest("hex");
   } catch {
     // A folder of rules: no single file to name.
     return null;

@@ -4,13 +4,7 @@
 // lock ids and sha256 digests of repository-relative paths, and of the
 // repository they are in, are ever sent.
 import { createHash } from "node:crypto";
-import {
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { patchHeaders, type HookResult } from "./actions.ts";
@@ -26,13 +20,15 @@ import { parseEvent } from "./local-hook.ts";
 import { fullPath, relativePath } from "./paths.ts";
 import { pathLocksOf, type PolicyDocument } from "./policies.ts";
 import {
+  callFolder,
+  callRun,
   git,
   nodrailDirectory,
   repositoryName,
-  runKey,
   type Environment,
 } from "./run-key.ts";
 import { sessionRef } from "./session-ref.ts";
+import { readRegular, writeRegular } from "./regular-file.ts";
 
 /** Most path digests one report carries, and most lock ids. */
 export const MAX_TOUCHED_PATHS = 50;
@@ -73,18 +69,21 @@ function namedPaths(event: Record<string, unknown>): string[] | null {
 type Changed = { paths: string[]; cwd: string; root: string };
 
 /**
- * The repository-relative POSIX paths a file-changing call touches, with
- * the repository's top folder, or null for any other call. A path outside
- * the repository, or with no repository, is left out: it can't overlap
- * another run's work there.
+ * The repository-relative POSIX paths a file-changing call touches in the
+ * repository `folder` is in, with that repository's top folder, or null for
+ * any other call. A path outside the repository, or with no repository, is
+ * left out: it can't overlap another run's work there.
  */
-function changedFiles(event: Record<string, unknown>): Changed | null {
+function changedFiles(
+  event: Record<string, unknown>,
+  folder = text(event.cwd) ?? "",
+): Changed | null {
   const raw = namedPaths(event);
   if (raw === null) return null;
   const cwd = text(event.cwd);
   const none = { paths: [], cwd: cwd ?? "", root: "" };
   if (!cwd || !raw.length) return none;
-  const top = git(cwd, ["rev-parse", "--show-toplevel"]);
+  const top = git(folder, ["rev-parse", "--show-toplevel"]);
   const root = top ? fullPath(top, null) : null;
   if (!root) return none;
   const paths = new Set<string>();
@@ -93,7 +92,7 @@ function changedFiles(event: Record<string, unknown>): Changed | null {
     const relative = absolute ? relativePath(root, absolute) : null;
     if (relative) paths.add(relative.split(/[\\/]+/).join("/"));
   }
-  return { paths: [...paths], cwd, root };
+  return { paths: [...paths], cwd: folder, root };
 }
 
 /**
@@ -157,10 +156,9 @@ export type Coordination = {
 };
 
 /**
- * What a file change would tell the control plane, worked out here with
- * nothing sent: its paths, the path locks they fall under, and its
- * repository; or why a change a lock covers can't be checked. Null for a
- * call that changes no file, or when nothing would be told or asked.
+ * What a file change would tell the control plane of one repository, worked
+ * out here with nothing sent: its paths, the path locks they fall under, and
+ * the repository; or why a change a lock covers can't be checked.
  */
 export type TouchPlan =
   | { refusal: string; lock?: string }
@@ -171,9 +169,40 @@ export type TouchPlan =
       repository: string;
     };
 
+/**
+ * A change's plans: in the repository the call runs in and, when that is
+ * another, in the one it is counted in, whose files it can reach from there.
+ * None for a call that changes no file, or when nothing would be told or asked.
+ */
+export function touchPlans(
+  stdin: string,
+  input: { document: PolicyDocument; connected: boolean },
+): TouchPlan[] {
+  const event = parseEvent(stdin) as Record<string, unknown> | null;
+  if (event?.hook_event_name !== "PreToolUse") return [];
+  const runs = text(event.cwd) ?? process.cwd();
+  let counted = runs;
+  try {
+    counted = callFolder(event);
+  } catch {
+    // The project can't be found: the call is refused where its run is named.
+  }
+  const here = touchPlan(stdin, input, runs);
+  if (counted === runs || (here && "refusal" in here))
+    return here ? [here] : [];
+  const there = touchPlan(stdin, input, counted);
+  const plans = [here, there].filter((plan) => plan !== null);
+  // Two clones of one repository, or two of its folders: told once.
+  return JSON.stringify(here) === JSON.stringify(there)
+    ? plans.slice(0, 1)
+    : plans;
+}
+
+/** A change's plan in the repository `folder` is in: where it runs, unless said. */
 export function touchPlan(
   stdin: string,
   input: { document: PolicyDocument; connected: boolean },
+  folder?: string,
 ): TouchPlan | null {
   const event = parseEvent(stdin) as Record<string, unknown> | null;
   if (event?.hook_event_name !== "PreToolUse") return null;
@@ -182,7 +211,7 @@ export function touchPlan(
   let changed: Changed | null;
   let repository = "";
   try {
-    changed = changedFiles(event);
+    changed = changedFiles(event, folder);
     if (changed?.paths.length)
       repository = repositoryDigest(changed.cwd, changed.root);
   } catch (error) {
@@ -210,6 +239,18 @@ export function touchPlan(
   };
 }
 
+/** Each plan told in turn, until one is refused or held. */
+export async function sendAllTouches(
+  plans: readonly TouchPlan[],
+  input: { target: TouchTarget; env: Environment },
+): Promise<Coordination> {
+  for (const [index, plan] of plans.entries()) {
+    const answer = await sendTouches(plan, input, index);
+    if (answer.refusal || answer.held) return answer;
+  }
+  return {};
+}
+
 /**
  * Tells the control plane what a change the rules allow touches, and asks
  * for the path locks it falls under: a lock another run holds denies the
@@ -221,6 +262,7 @@ export function touchPlan(
 export async function sendTouches(
   plan: TouchPlan,
   input: { target: TouchTarget; env: Environment },
+  index = 0,
 ): Promise<Coordination> {
   if ("refusal" in plan) return plan;
   const { event, ...body } = plan;
@@ -228,11 +270,9 @@ export async function sendTouches(
     body.locks.length ? { refusal: unavailable, lock: body.locks[0] } : {};
   if (!input.target) return fail();
   const session = text(event.session_id);
-  const cwd = text(event.cwd);
   let run: string | null = null;
   try {
-    run =
-      cwd && session ? runKey(cwd, session, input.env, { pin: false }) : null;
+    run = session ? callRun(event, input.env, { pin: false }) : null;
   } catch {
     return fail();
   }
@@ -271,7 +311,7 @@ export async function sendTouches(
     rememberTouches(
       event,
       { run, session: sessionRef(session), ...body, locks: fresh },
-      input.env,
+      { env: input.env, index },
     );
     return {};
   } catch {
@@ -300,21 +340,21 @@ function pendingFolder(cwd: string, session: string, env: Environment) {
   return join(nodrailDirectory(cwd, env), "touches", sessionRef(session));
 }
 
-const callFile = (id: string) => `${sha256(id).slice(0, 32)}.json`;
+const callFile = (id: string, index: number) =>
+  `${sha256(id).slice(0, 32)}${index ? `-${index}` : ""}.json`;
 
 function rememberTouches(
   event: Record<string, unknown>,
   pending: Pending,
-  env: Environment,
+  { env, index }: { env: Environment; index: number },
 ) {
-  const cwd = text(event.cwd);
   const session = text(event.session_id);
   const id = text(event.tool_use_id);
-  if (!cwd || !session || !id) return;
+  if (!session || !id) return;
   try {
-    const folder = pendingFolder(cwd, session, env);
+    const folder = pendingFolder(callFolder(event), session, env);
     mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, callFile(id)), JSON.stringify(pending));
+    writeRegular(join(folder, callFile(id, index)), JSON.stringify(pending));
   } catch {
     // Not kept, the touch stays counted as before: it never blocks the call.
   }
@@ -326,23 +366,20 @@ function takePending(
   env: Environment,
   call: string | null,
 ): Pending[] {
-  const cwd = text(event.cwd);
   const session = text(event.session_id);
-  if (!cwd || !session) return [];
+  if (!session) return [];
   let folder: string;
   let names: string[];
   try {
-    folder = pendingFolder(cwd, session, env);
-    names = call ? [callFile(call)] : readdirSync(folder);
+    folder = pendingFolder(callFolder(event), session, env);
+    names = call ? [callFile(call, 0), callFile(call, 1)] : readdirSync(folder);
   } catch {
     return [];
   }
   return names.flatMap((name) => {
     const file = join(folder, name);
     try {
-      const parsed = pendingShape.safeParse(
-        JSON.parse(readFileSync(file, "utf8")),
-      );
+      const parsed = pendingShape.safeParse(JSON.parse(readRegular(file)));
       rmSync(file, { force: true });
       return parsed.success ? [parsed.data] : [];
     } catch {

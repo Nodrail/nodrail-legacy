@@ -1,8 +1,9 @@
 import { homedir } from "node:os";
+import nodePath from "node:path";
 import { recordPolicyCheck } from "./hook-policy-status.ts";
 import { spoolFolder } from "./telemetry.ts";
 import { hookCredential } from "./hook-credential.ts";
-import { allowQuietly } from "./actions.ts";
+import { allowQuietly, nonEmptyText } from "./actions.ts";
 import { readHookConnection, type HookConnection } from "./hook-connection.ts";
 import { loadHookPolicy, type HookPolicy } from "./hook-policy.ts";
 import {
@@ -16,9 +17,9 @@ import {
 import { evaluateHook, hookOptions } from "./hook-evaluate.ts";
 import { hookIsStep } from "./hook-guard.ts";
 import { hostName, reporterOf, sessionOf, sinkOf } from "./hook-reporting.ts";
-import { toolIntegrity } from "./local-hook.ts";
+import { parseEvent, toolIntegrity } from "./local-hook.ts";
 import { keysOf, type PolicyDocument } from "./policies.ts";
-import type { Environment } from "./run-key.ts";
+import { placeCall, realPath, type Environment } from "./run-key.ts";
 import { hookGuards, type Guards } from "./hook-setup.ts";
 import { runOutcome } from "./run-hook.ts";
 import { settleTouches } from "./hook-touches.ts";
@@ -65,6 +66,8 @@ export type HookIo = {
   write(text: string): void;
   writeError(text: string): void;
   self?: readonly string[];
+  /** The folder the host runs its hooks in: the session's. */
+  cwd?: string;
   home?: string;
   fetch?: typeof fetch;
 };
@@ -129,13 +132,72 @@ async function watchFailure(
 const invalidConnection =
   "Nodrail: the repository lock differs from the applied policy or the hook configuration is invalid. nodrail plan says why; then run nodrail apply again.\n";
 
+/** Where the hook process itself is, which no agent picks. */
+type HookSeat = { env: Environment; home: string; cwd: string };
+
+/**
+ * The project whose installed policy judges the call: the folder holding the
+ * `.nodrail` its files are in. Rules kept anywhere else, or for the person
+ * (in their home folder), judge whatever project the session is in: the one
+ * Claude Code names, else the folder the host runs its hooks in.
+ */
+export function hookProject(
+  { values, paths }: Pick<HookRun, "values" | "paths">,
+  { env, home, cwd }: HookSeat,
+  path: typeof nodePath.posix = nodePath,
+) {
+  for (const file of [values.connect, values["protect-list"], ...paths]) {
+    if (!file) continue;
+    const folder = path.dirname(path.resolve(file));
+    if (path.basename(folder) !== ".nodrail") continue;
+    const root = path.dirname(folder);
+    // Compared as the platform compares paths: Windows ignores case.
+    // By their real paths too: a home can be reached through a link.
+    if (
+      path.relative(home, root) &&
+      path.relative(realPath(home), realPath(root))
+    )
+      return root;
+  }
+  return nonEmptyText(env.CLAUDE_PROJECT_DIR) ?? cwd;
+}
+
+/**
+ * The event with where its call is counted, which the host's `cwd` doesn't
+ * say: Codex sends there the folder the agent gave the call.
+ */
+function placedEvent(
+  event: HostEvent,
+  input: Omit<HookRun, "document">,
+  place: HookSeat,
+): HostEvent {
+  const project = hookProject(input, place);
+  const session = input.values.host === "codex" ? place.cwd : undefined;
+  const placed = (stdin: string) => {
+    const parsed = parseEvent(stdin);
+    return parsed
+      ? JSON.stringify(placeCall(parsed, { project, session }, place.env))
+      : stdin;
+  };
+  const stdin = placed(event.stdin);
+  return {
+    ...event,
+    stdin,
+    step: event.step === event.stdin ? stdin : event.step && placed(event.step),
+  };
+}
+
 export async function hookCommand(
   input: Omit<HookRun, "document">,
   io: HookIo,
   local: LoadRepositoryPolicy,
 ) {
   const env = io.env ?? process.env;
-  const event = hostEvent(await io.readStdin(), input.values.host, env);
+  const event = placedEvent(
+    hostEvent(await io.readStdin(), input.values.host, env),
+    input,
+    { env, home: io.home ?? homedir(), cwd: io.cwd ?? process.cwd() },
+  );
   if (event.step) hookIsStep();
   const { settings, error } = connectionFor(input.values);
   if (event.step && isOutcome(event.step)) {

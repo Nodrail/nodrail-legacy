@@ -140,7 +140,8 @@ function fieldOf(descriptor: Descriptor, field: string): unknown {
     descriptor.toolKey === "shell" &&
     descriptor.resourceKind === "command"
   )
-    return descriptor.operationKey === "command.run"
+    return descriptor.operationKey === "command.run" &&
+      descriptor.params.cut !== true
       ? (commandWords(descriptor.resourceId) ?? undefined)
       : undefined;
   return readField(descriptor.params, field);
@@ -254,6 +255,51 @@ export function coveredParts(
 }
 
 /**
+ * Each command a line still shows when it is judged whole (a secret in it, an
+ * assignment in front, shell syntax, too long to show) or names its program
+ * by its path. Only a rule that denies, a gate or a limit may be asked about
+ * them: what is hidden could change what an allow allows.
+ */
+export function shownCommands(descriptor: Descriptor): Descriptor[] {
+  const { toolKey, params } = descriptor;
+  if (toolKey !== "shell") return [];
+  const shown = Object.hasOwn(params, "visible_commands")
+    ? params.visible_commands
+    : null;
+  return (Array.isArray(shown) ? shown : []).flatMap((each: unknown) => {
+    const command = readField({ each }, "each.command");
+    if (typeof command !== "string") return [];
+    return {
+      ...descriptor,
+      operationKey: "command.run",
+      resourceId: command,
+      params: {
+        ...params,
+        command,
+        cut: readField({ each }, "each.cut") === true,
+        unread: readField({ each }, "each.unread") === true,
+      },
+    };
+  });
+}
+
+/**
+ * The rules as they are asked about a command `shownCommands` gives: one that
+ * couldn't be read may be any, so a rule on some commands is on it too.
+ */
+export const askedAbout = (command: Descriptor, rules: EvaluatedRule[]) =>
+  command.params.unread === true
+    ? rules.map((rule): EvaluatedRule => ({
+        ...rule,
+        resource: {
+          kind: rule.resource.kind,
+          match: "any",
+        } as typeof rule.resource,
+        conditions: [],
+      }))
+    : rules;
+
+/**
  * A chain of simple commands is as safe as its worst part. A rule on the whole
  * line can vouch for parts nothing covers, but never overrule a part's deny.
  */
@@ -264,8 +310,14 @@ export function evaluate(
   values: ContractValues | null = null,
 ): Evaluation {
   const whole = evaluateOne(descriptor, rules, now, values);
+  if (whole.outcome === "deny") return whole;
+  const strict = rules.filter((rule) => rule.effect !== "allow");
+  for (const command of strict.length ? shownCommands(descriptor) : []) {
+    const held = evaluateOne(command, askedAbout(command, strict), now, values);
+    if (held.outcome !== "none") return held;
+  }
   const parts = chainOf(descriptor);
-  if (!parts || whole.outcome === "deny") return whole;
+  if (!parts) return whole;
   const each = parts.map((part) =>
     evaluateOne(partOf(descriptor, part), rules, now, values),
   );

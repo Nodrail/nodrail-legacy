@@ -13,36 +13,42 @@ import { PACKAGE_VERSION } from "./version.ts";
 import {
   callerCandidate,
   deferToAppliedHook,
-  resolveHookCaller,
   HANDBACK_TOOL,
-  runKey,
 } from "../hook-runs.ts";
+import { asSent, callFolder, placeCall } from "../run-key.ts";
+import { CLOUD_DEADLINE_MS } from "../hook-guard.ts";
+import {
+  decideThere,
+  keysOf,
+  placesOf,
+  runOf,
+  timedOut,
+  type HookEvent,
+  type Places,
+} from "./hook-places.ts";
 import { blockedText } from "./blocked-text.ts";
 import { resolveConnection, type Environment } from "./connection.ts";
 import { localReadTools } from "./setup.ts";
-import { revisionAt } from "./subject.ts";
-import { hookContractFields } from "./hook-contracts.ts";
 import { refusedReceipt, withNote } from "./receipt-answers.ts";
 import { finishStep } from "./receipt-step.ts";
 // Not ./index.ts: the hook bundles only the client, never the SDK.
-import { authorize } from "./authorize.ts";
 import {
   NodrailClient,
   type Decision,
   type RunRef,
   type StepEvent,
 } from "./client.ts";
+import { isUnread, UNREAD_REFUSAL } from "../unread-line.ts";
 
 export { describeToolCall, redact, type HookResult } from "../actions.ts";
 
 export const HOOK_VERSION = PACKAGE_VERSION;
 
-/** Nodrail answers at once; past this the call is denied, within the hook's own time limit. */
-const HOOK_DEADLINE_MS = 25_000;
-
 export type AgentKind = "claude-code" | "codex";
 
 export type HookDeps = {
+  /** The folder the host runs its hooks in: the session's. */
+  cwd?: string;
   fetch?: typeof fetch;
   agent?: AgentKind;
   deadlineMs?: number;
@@ -57,45 +63,6 @@ function clientFrom(env: Environment, deps: HookDeps) {
     adapterVersion: `${deps.agent ?? "claude-code"}-hook/${HOOK_VERSION}`,
     fetch: deps.fetch,
   });
-}
-
-type HookEvent = {
-  hook_event_name?: unknown;
-  tool_name?: unknown;
-  tool_input?: unknown;
-  tool_use_id?: unknown;
-  cwd?: unknown;
-  duration_ms?: unknown;
-  is_interrupt?: unknown;
-  tool_response?: unknown;
-  session_id?: unknown;
-  source?: unknown;
-  agent_id?: unknown;
-  agent_type?: unknown;
-  agent_name?: unknown;
-  session_agent?: unknown;
-  last_assistant_message?: unknown;
-};
-
-/** The step taking a call, from the subagent fields Claude Code adds. */
-function stepOf(event: HookEvent) {
-  return resolveHookCaller(event, "unnamed").step;
-}
-
-/**
- * The run a call belongs to: NODRAIL_RUN, else the key pinned to the session
- * (`<repo>/<branch>`, or `session:<id>` on the default branch), the same rule
- * the local ledger uses. Without one, no run is sent.
- */
-function runOf(event: HookEvent, env: Environment): RunRef | undefined {
-  const key = runKey(
-    text(event.cwd) ?? process.cwd(),
-    text(event.session_id),
-    env,
-  );
-  if (!key) return undefined;
-  const step = stepOf(event);
-  return step ? { key, step } : { key };
 }
 
 const readTools = new Set<string>(localReadTools);
@@ -120,13 +87,6 @@ function checkReadLocally(name: string, event: HookEvent): HookResult {
   return { exitCode: 0, stdout: "", stderr: "" };
 }
 
-const timedOut: Decision = {
-  allowed: false,
-  code: "TIMED_OUT",
-  reason: null,
-  reference: null,
-};
-
 /** The first to settle, or null once `ms` has passed. */
 async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -147,9 +107,9 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
  * past the deadline the answer is a block, whatever happens meanwhile.
  */
 async function decideInTime(
-  ask: Promise<Decision>,
+  ask: Promise<Decision | { refusal: string }>,
   deadlineMs: number,
-): Promise<Decision> {
+): Promise<Decision | { refusal: string }> {
   return (await within(ask, deadlineMs)) ?? timedOut;
 }
 
@@ -186,34 +146,24 @@ async function beforeTool(
   );
   if (!descriptor)
     return deny("Nodrail: this call could not be described, so it is blocked.");
-  let run: RunRef | undefined;
+  // A server from before this could take an unread line for a harmless one.
+  if (isUnread(descriptor)) return deny(UNREAD_REFUSAL);
+  let places: Places;
   try {
-    run = runOf(event, env);
+    places = placesOf(event, env);
   } catch (error) {
     // Without its run, a budget couldn't count this call: blocked instead.
     return deny(
       `Nodrail: ${(error as Error).message} So this action is blocked.`,
     );
   }
-  // What Cloud's `where` reads: the brief's reported fields, classified
-  // inputs masked. Checked here, so an invalid brief never reaches Cloud.
-  const fields = await hookContractFields(descriptor, input as Input, {
-    cwd: text(event.cwd) ?? process.cwd(),
-    env,
-  });
-  if ("refusal" in fields) return deny(fields.refusal);
-
   const decision = await decideInTime(
-    authorize(client, fields.action, key, {
-      run,
-      agent: callerCandidate(event),
-      // The work the agent's session is in, as the runtime reads it.
-      subject: revisionAt(text(event.cwd) ?? process.cwd()),
-    }),
-    deps.deadlineMs ?? HOOK_DEADLINE_MS,
+    decideThere(places, { client, event, env, descriptor, key }),
+    deps.deadlineMs ?? CLOUD_DEADLINE_MS,
   );
   // Staying silent hands back to the agent's own permissions: a Nodrail allow
   // can only ever narrow what the agent may do, never widen it.
+  if ("refusal" in decision) return deny(decision.refusal);
   return decision.allowed ? allowQuietly : deny(blockedText(decision));
 }
 
@@ -240,25 +190,27 @@ async function afterTool(
   const interrupted =
     event.hook_event_name === "PostToolUseFailure" &&
     event.is_interrupt === true;
-  try {
-    const action = await client.findByKey(key);
-    await client.report(action.action_id, {
-      key,
-      agent: callerCandidate(event),
-      outcome: interrupted ? "unknown" : failed ? "failure" : "success",
-      permitId: action.permit_id,
-      details: {
-        ...(typeof event.duration_ms === "number"
-          ? { duration_ms: event.duration_ms }
-          : {}),
-        ...(event.hook_event_name === "PostToolUseFailure"
-          ? { interrupted: event.is_interrupt === true }
-          : {}),
-      },
-    });
-  } catch {
-    // A report is optional; losing one must not disturb the agent.
-  }
+  // A key it wasn't counted under in a second run isn't there: nothing to say.
+  for (const each of keysOf(event, env, key))
+    try {
+      const action = await client.findByKey(each);
+      await client.report(action.action_id, {
+        key: each,
+        agent: callerCandidate(event),
+        outcome: interrupted ? "unknown" : failed ? "failure" : "success",
+        permitId: action.permit_id,
+        details: {
+          ...(typeof event.duration_ms === "number"
+            ? { duration_ms: event.duration_ms }
+            : {}),
+          ...(event.hook_event_name === "PostToolUseFailure"
+            ? { interrupted: event.is_interrupt === true }
+            : {}),
+        },
+      });
+    } catch {
+      // A report is optional; losing one must not disturb the agent.
+    }
   return allowQuietly;
 }
 
@@ -275,7 +227,7 @@ async function onStep(
   const client = clientFrom(env, deps);
   let run: RunRef | undefined;
   try {
-    run = runOf(event, env);
+    run = runOf(asSent(event), env);
   } catch {
     // Unrecorded, the step has no verdict, and a gate that needs it stays closed.
     return allowQuietly;
@@ -312,7 +264,7 @@ async function onStep(
 const whereOf = (event: HookEvent, env: Environment) => {
   const { url, credential } = resolveConnection(env);
   return {
-    cwd: text(event.cwd) ?? process.cwd(),
+    cwd: callFolder(asSent(event)),
     env,
     cache: createHash("sha256")
       .update(`${url}\n${credential ?? ""}`)
@@ -339,7 +291,7 @@ async function onHandback(
   let note: string | null = null;
   let run: RunRef | undefined;
   try {
-    run = runOf(event, env);
+    run = runOf(asSent(event), env);
   } catch {
     run = undefined;
   }
@@ -368,7 +320,7 @@ async function onHandback(
   }
   // Recording took part of the hook's time: the decision gets what is left.
   const deadlineMs =
-    (deps.deadlineMs ?? HOOK_DEADLINE_MS) - (Date.now() - started);
+    (deps.deadlineMs ?? CLOUD_DEADLINE_MS) - (Date.now() - started);
   const decided = await beforeTool(event, env, {
     ...deps,
     deadlineMs: Math.max(0, deadlineMs),
@@ -430,6 +382,19 @@ function connectionFailure(event: HookEvent, error: string) {
   return allowQuietly;
 }
 
+/** The event counted in the session's project, whatever folder the call runs in. */
+function placed(event: HookEvent, env: Environment, deps: HookDeps) {
+  const here = deps.cwd ?? process.cwd();
+  return placeCall(
+    event,
+    {
+      project: text(env.CLAUDE_PROJECT_DIR) ?? here,
+      session: deps.agent === "codex" ? here : undefined,
+    },
+    env,
+  );
+}
+
 export async function runHook(
   stdin: string,
   env: Environment,
@@ -444,6 +409,7 @@ export async function runHook(
     );
   }
   if (projectOwnsSession(event, env, deps.agent)) return allowQuietly;
+  event = placed(event, env, deps);
   const { error } = resolveConnection(env);
   if (error) return connectionFailure(event, error);
   switch (event.hook_event_name) {

@@ -4,13 +4,12 @@
 import { hookTimeLeft } from "./hook-guard.ts";
 import { createHash } from "node:crypto";
 import {
-  appendFileSync,
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   readdirSync,
   statSync,
@@ -20,6 +19,7 @@ import { join } from "node:path";
 import { withProcessLock } from "./local-lock.ts";
 import { runEvent, type RunEvent } from "./runs.ts";
 import { writtenRecord } from "./run-watched.ts";
+import { readGrowing, appendRegular } from "./regular-file.ts";
 export { ledgerDirectory, runKey, type Environment } from "./run-key.ts";
 
 /** Past this, a run is too long to decide on; start another with NODRAIL_RUN. */
@@ -90,7 +90,7 @@ function readFile(file: string): readonly Line[] {
  * be read throws: a history with a hole in it can't be trusted to hold a gate.
  */
 function parseFile(file: string): Line[] {
-  const text = readFileSync(file, "utf8");
+  const text = readGrowing(file);
   const lines = text.split("\n");
   const torn = text.endsWith("\n") ? null : lines.pop();
   const items = lines.flatMap((line, index) => {
@@ -140,7 +140,7 @@ export function readRun(directory: string, run: string): RunEvent[] {
 function endsMidLine(file: string) {
   let handle: number;
   try {
-    handle = openSync(file, "r");
+    handle = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
@@ -163,11 +163,11 @@ function endsMidLine(file: string) {
  */
 function repairTail(file: string) {
   if (!endsMidLine(file)) return;
-  const text = readFileSync(file, "utf8");
+  const text = readGrowing(file);
   const whole = text.slice(0, text.lastIndexOf("\n") + 1);
   try {
     parseLine(text.slice(whole.length), file);
-    appendFileSync(file, "\n");
+    appendRegular(file, "\n");
   } catch {
     truncateSync(file, Buffer.byteLength(whole));
   }
@@ -180,7 +180,7 @@ export function record(directory: string, run: string, event: RunEvent) {
   const written = writtenRecord(event) ?? runEvent.parse(event);
   const line = `${JSON.stringify({ run, event: written })}\n`;
   repairTail(file);
-  appendFileSync(file, line);
+  appendRegular(file, line);
 }
 
 /**

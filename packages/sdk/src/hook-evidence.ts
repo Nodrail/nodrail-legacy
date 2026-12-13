@@ -122,6 +122,8 @@ export async function hookEvidence(
 ): Promise<EvidenceReader | null> {
   if (!hasEvidence(options.document)) return null;
   const event = parseEvent(stdin);
+  // Where the call runs, as `nodrail evidence` writes it there: the work a
+  // gate asks about is that folder's, wherever the call is counted.
   const cwd = nonEmptyText(event?.cwd) ?? process.cwd();
   const ledger = ledgerOf(cwd, input.env);
   const local = localReader(ledger);

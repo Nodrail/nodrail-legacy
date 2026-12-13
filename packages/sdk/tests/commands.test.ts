@@ -405,7 +405,7 @@ describe("chains", () => {
     ["git push && unknown", "deny"],
     ["cd a && mystery", "allow"],
     ["cd a && pnpm test -w", "deny"],
-    ["cd a && $(rm x)", "none"],
+    ["cd a && $(rm x)", "deny"],
   ])("%j is %s", (command, outcome) => {
     expect(chain(command)).toBe(outcome);
   });

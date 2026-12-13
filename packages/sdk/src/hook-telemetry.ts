@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { readFileSync } from "node:fs";
 import type { Judged } from "./local-hook.ts";
 import { hasContracts, type PolicyDocument } from "./policies.ts";
 import {
@@ -21,6 +20,7 @@ import {
 } from "./reporting-spans.ts";
 import type { RunEvent } from "./runs.ts";
 import type { KeyValues } from "./keys.ts";
+import { readRegular } from "./regular-file.ts";
 
 /** What the hook hands its observer once a call is judged. */
 export type Observed = {
@@ -90,9 +90,7 @@ export type HookReporting = {
 
 function telemetryLocation(input: HookReporting) {
   try {
-    const config = telemetryFile.parse(
-      JSON.parse(readFileSync(input.file, "utf8")),
-    );
+    const config = telemetryFile.parse(JSON.parse(readRegular(input.file)));
     return {
       folder: spoolFolder(input.home ?? homedir(), input.file),
       reportReceipts: config.traces.receipts === true,

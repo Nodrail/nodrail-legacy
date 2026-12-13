@@ -1,4 +1,13 @@
+import {
+  CLOUD_DEADLINE_MS,
+  hookIsStep,
+  stuckAnswer,
+  watchHook,
+} from "../hook-guard.ts";
 import { runHook, type AgentKind } from "./hooks.ts";
+
+/** After the deadline this hook answers by itself, and under its 30 s limit. */
+const WATCHDOG_MS = CLOUD_DEADLINE_MS + 1_000;
 
 /**
  * Exit 2 is what blocks a tool in both agents. Any other failure lets it run
@@ -37,9 +46,15 @@ function isToolCall(stdin: string) {
 async function main() {
   const agent: AgentKind =
     process.argv[2] === "codex" ? "codex" : "claude-code";
+  // Codex reads no answer from a hook that was killed, and this command has no
+  // shell deny after it: ended early there, the call would only run sooner.
+  if (agent !== "codex") watchHook(stuckAnswer("claude-code"), WATCHDOG_MS);
   let stdin = "";
   for await (const chunk of process.stdin) stdin += String(chunk);
-  if (!isToolCall(stdin)) failure = 0;
+  if (!isToolCall(stdin)) {
+    failure = 0;
+    hookIsStep();
+  }
   const result = await runHook(stdin, process.env, { agent });
   if (result.stderr) process.stderr.write(result.stderr);
   // The answer is written in full before the process ends.

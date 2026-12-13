@@ -12,13 +12,12 @@ import {
   existsSync,
   fstatSync,
   mkdirSync,
-  readFileSync,
   readSync,
 } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { withRunLock } from "./ledger.ts";
-import { openRegular } from "./regular-file.ts";
+import { openRegular, readGrowing } from "./regular-file.ts";
 import { KEY_NAME, KEY_VALUE } from "./keys.ts";
 import { issueList } from "./runs.ts";
 
@@ -104,7 +103,7 @@ export function readEvidence(ledger: string, name: string): EvidenceEvent[] {
   if (!existsSync(file)) return [];
   const seen = new Set<string>();
   const events: EvidenceEvent[] = [];
-  for (const line of readFileSync(file, "utf8").split("\n")) {
+  for (const line of readGrowing(file).split("\n")) {
     if (!line.trim()) continue;
     let parsed: EvidenceEvent;
     try {

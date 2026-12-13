@@ -3,6 +3,7 @@
 // denies further work once one is used up, or a subagent on a lever's model
 // once it is past the lever's share. Without a control plane, every call
 // they cover is denied.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { forgetStandings } from "../src/hook-budget-standing.ts";
 import { hookCommand } from "../src/hook-command.ts";
 import { runRef } from "../src/reporting-spans.ts";
+import { callPlaces, placeCall } from "../src/run-key.ts";
 import { sessionRef } from "../src/session-ref.ts";
 import type { TelemetryBudgetStanding } from "../src/telemetry-budget.ts";
 import { compilePolicies } from "../src/yaml.ts";
@@ -197,6 +199,34 @@ describe("connected: the control plane says where telemetry budgets stand", () =
     expect(new Headers(init.headers).get("authorization")).toBe(
       "Bearer test-token",
     );
+  });
+
+  test("a session in two runs is asked about both, in its own project too", async () => {
+    const { run, root, policyDigest } = setup("on", { NODRAIL_RUN: "" });
+    const env = { NODRAIL_LEDGER: join(root, "runs") };
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+    git("init", "--quiet", "-b", "work");
+    git(
+      ...["-c", "user.name=t", "-c", "user.email=t@example.test"],
+      ...["commit", "--quiet", "--allow-empty", "-m", "a"],
+    );
+    // Its first call runs elsewhere and is counted in the project's run too;
+    // then the session goes on in the project.
+    const { work } = callPlaces(
+      placeCall({ cwd: tmpdir(), session_id: "s1" }, { project: root }, env),
+      env,
+    );
+    const elsewhere = runRef(work.run!);
+    const plane = controlPlane(policyDigest, () => {
+      const [last] = plane.standings().slice(-1);
+      const spent = [...last!.searchParams.values()].includes(elsewhere);
+      return Response.json({ budgets: [standing(spent ? "exhausted" : "ok")] });
+    });
+    expect(denied((await run(bash)).stdout).permissionDecisionReason).toBe(
+      EXHAUSTED,
+    );
+    expect(plane.standings()).toHaveLength(2);
   });
 
   test("once a budget is used up, every further call is denied with its standing", async () => {

@@ -33,7 +33,9 @@ import {
   admitAcross,
   countsOnMachine,
   leaseStores,
+  placesOf,
   releaseAcross,
+  releaseAt,
   renewAcross,
   peekAcross,
   type LeaseStore,
@@ -49,7 +51,7 @@ import {
 } from "./limit-values.ts";
 import { parseEvent } from "./local-hook.ts";
 import { keysOf, runLimitsOf, type PolicyDocument } from "./policies.ts";
-import { runKey, type Environment } from "./run-key.ts";
+import { callFolder, callRun, type Environment } from "./run-key.ts";
 import { latestStop } from "./run-stop.ts";
 import type { LimitWait } from "./run-waited.ts";
 
@@ -98,6 +100,8 @@ export const stoppedIn = (ledger: string) => (run: string) => {
 type Here = Required<Pick<RunLimitPlace, "document" | "env" | "now">> & {
   host?: string;
   watch?: boolean;
+  /** False: a full limit is answered at once. */
+  waits?: boolean;
   /** A connected project: the control plane may hold places meanwhile. */
   connected?: boolean;
   /** Only says what is full: nothing is taken. */
@@ -114,16 +118,20 @@ function runOf(
   | { run: string; session: string; keys: Record<string, string> }
   | RunLimitAnswer {
   const session = nonEmptyText(event.session_id);
-  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
   try {
-    const run = runKey(cwd, session, place.env, { pin: false });
+    const run = callRun(event, place.env, { pin: false });
     if (!run || !session)
       return combined(
         asked.map((limit) =>
           cannot(limit, "its run can't be told (it has no session id)"),
         ),
       );
-    const keys = currentKeys(cwd, run, place.env, keysOf(place.document));
+    const keys = currentKeys(
+      callFolder(event),
+      run,
+      place.env,
+      keysOf(place.document),
+    );
     return { run, session, keys };
   } catch (error) {
     const why = `its run couldn't be named (${(error as Error).message})`;
@@ -178,11 +186,10 @@ function claimsOf(asked: RunLimit[], input: Claiming) {
 /** Only a sign of life: what its session holds is renewed. */
 function renew(event: Record<string, unknown>, place: Here) {
   const session = nonEmptyText(event.session_id);
-  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
   try {
     if (session)
       renewAcross(
-        leaseStores(cwd, place.env, onMachine(place.document)),
+        leaseStores(callFolder(event), place.env, onMachine(place.document)),
         session,
         place.now,
         keyLimitsOf(place.document),
@@ -252,7 +259,7 @@ function countHere(
   });
   // Refused before counting: nothing is taken.
   if (answers.some((answer) => answer.refusal)) return combined(answers);
-  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
+  const cwd = callFolder(event);
   let result: ReturnType<typeof admitAcross>;
   let wait: LimitWait | null;
   let at = place.now;
@@ -285,7 +292,7 @@ function countHere(
       // Without its limits' waits, a refusal is answered at once. No
       // limit waits in a connected project: its call may hold a place the
       // control plane gave it, and its requests take time of their own.
-      place.watch || place.connected ? [] : limits,
+      place.watch || place.connected || place.waits === false ? [] : limits,
       place.now,
     ));
   } catch (error) {
@@ -307,7 +314,8 @@ function countHere(
 
 /** Gives back the leases one admission took, once its call is denied after all. */
 export function rollbackDeniedDispatch(
-  place: { cwd: string; env: Environment },
+  event: Record<string, unknown>,
+  env: Environment,
   attempts: string[] | undefined,
   result?: HookResult,
 ) {
@@ -317,8 +325,9 @@ export function rollbackDeniedDispatch(
   )
     return;
   try {
-    const stores = leaseStores(place.cwd, place.env, "existing");
-    for (const attempt of attempts) releaseAcross(stores, { attempt });
+    releaseAt(event, env, "existing", (stores) => {
+      for (const attempt of attempts) releaseAcross(stores, { attempt });
+    });
   } catch {
     // Unresolved claims stay counted until the session stops or ends.
   }
@@ -341,6 +350,25 @@ function notCountedHere(
         (!countsCalls(limit) || holdsSlot(limit, event, host, now)),
     )
     .map(uncounted);
+}
+
+/**
+ * `countHere` in the call's project and, when it runs elsewhere, there too:
+ * the project's pass counted it across the machine, and waited for a place
+ * if its limits wait.
+ */
+function countEverywhere(
+  event: Record<string, unknown>,
+  limits: RunLimit[],
+  place: Here,
+) {
+  if (!limits.length) return [];
+  const apart = limits.filter((limit) => !countsOnMachine([limit]));
+  return placesOf(event, place.env).map((counted, at) =>
+    at === 0
+      ? countHere(counted, limits, place)
+      : countHere(counted, apart, { ...place, waits: false }),
+  );
 }
 
 /**
@@ -376,34 +404,25 @@ export function runLimitGate(
   const answers = place.connected
     ? [shared]
     : notCountedHere(event, limits, place.host, now);
-  if (here.length)
-    answers.push(
-      countHere(event, here, {
-        document: place.document,
-        env,
-        now,
-        host: place.host,
-        watch: place.watch,
-        connected: place.connected,
-        attemptId: randomUUID(),
-      }),
-    );
-  return withoutRefusedClaims(combined(answers), event, env);
-}
-
-/** Refused by another limit: what this attempt took is given back. */
-function withoutRefusedClaims(
-  answer: RunLimitAnswer,
-  event: Record<string, unknown>,
-  env: Environment,
-): RunLimitAnswer {
-  if (!answer.refusal || !answer.dispatchClaims?.length) return answer;
-  rollbackDeniedDispatch(
-    { cwd: nonEmptyText(event.cwd) ?? process.cwd(), env },
-    answer.dispatchClaims,
-  );
-  const { dispatchClaims: _, ...rest } = answer;
-  return rest;
+  const attemptId = randomUUID();
+  const asked = {
+    document: place.document,
+    env,
+    now,
+    connected: place.connected,
+    host: place.host,
+    watch: place.watch,
+    attemptId,
+  };
+  answers.push(...countEverywhere(event, here, asked));
+  const answer = combined(answers);
+  // Refused by another limit: what this attempt took is given back.
+  if (answer.refusal && answer.dispatchClaims?.length) {
+    rollbackDeniedDispatch(event, env, answer.dispatchClaims);
+    const { dispatchClaims: _, ...rest } = answer;
+    return rest;
+  }
+  return answer;
 }
 
 /**

@@ -11,7 +11,7 @@
 // another value, a run stopped (`nodrail stop`). Changed under one lock and
 // written whole (temporary file, then rename), so a reader never sees half
 // a store; values and session ids are kept only as digests.
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { z } from "zod";
 import { type RunLimitCount } from "./coordination-rules.ts";
 import { carryOver, leasesToCarry, type KeyLimitOf } from "./lease-carry.ts";
@@ -24,6 +24,7 @@ import {
   OPEN_MS,
   openElsewhere,
   retryWhileOpen,
+  readIfThere,
 } from "./replace-file.ts";
 import { sessionRef } from "./session-ref.ts";
 import { writeWhole } from "./write-whole.ts";
@@ -38,6 +39,7 @@ import {
   BUSY,
   type Lease,
 } from "./lease-entry.ts";
+import { readRegular } from "./regular-file.ts";
 export {
   LEASE_REF,
   type Lease,
@@ -51,14 +53,9 @@ export {
 /** How often a sign of life rewrites a session's leases. */
 export const RENEW_SECONDS = 60;
 
-export function read(file: string): Lease[] {
-  let text: string;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
+export function read(file: string, most?: number): Lease[] {
+  const text = readIfThere(file, most, readRegular);
+  if (text === null) return [];
   // A store that can't be read is never taken for an empty one.
   try {
     return storeShape.parse(JSON.parse(text)).leases;
@@ -125,7 +122,7 @@ function changing<T>(
             `${file} changed while this nodrail was stalled, so nothing was written. Retry.`,
           );
       };
-      const own = read(file);
+      const own = read(file, openMs);
       const earlier = carryOver(directory, own, keyLimits);
       const stored = [...own, ...earlier.leases];
       if (stored.length > own.length) {
@@ -363,7 +360,7 @@ export function admitLeases(directory: string, input: Admitting) {
   let unlocked: ReturnType<typeof admitted> | null = null;
   try {
     if (!leasesToCarry(directory))
-      unlocked = admitted(read(fileOf(directory)), input);
+      unlocked = admitted(read(fileOf(directory), 0), input);
   } catch {
     // Unreadable without the lock: the locked read below says why.
   }
@@ -385,7 +382,7 @@ export function admitLeases(directory: string, input: Admitting) {
  * and changing nothing: what a waiting call looks at between admissions.
  */
 export const peekFull = (directory: string, input: Admitting) =>
-  admitted(read(fileOf(directory)), input).full;
+  admitted(read(fileOf(directory), 0), input).full;
 
 /**
  * A sign of life of a session: its leases are renewed, so they don't

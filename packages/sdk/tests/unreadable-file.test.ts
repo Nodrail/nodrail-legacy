@@ -6,13 +6,14 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { sendDecisionQueue } from "../src/decision-sender.ts";
 import { reachFile, reachOf } from "../src/hook-unreachable.ts";
@@ -27,6 +28,7 @@ const real = await vi.hoisted(async () => {
   const fs = await import("node:fs");
   return {
     readFileSync: fs.readFileSync,
+    openSync: fs.openSync,
     readdirSync: fs.readdirSync,
     renameSync: fs.renameSync,
     rmSync: fs.rmSync,
@@ -37,6 +39,7 @@ vi.mock("node:fs", async (original) => {
   return {
     ...fs,
     readFileSync: vi.fn(fs.readFileSync),
+    openSync: vi.fn(fs.openSync),
     readdirSync: vi.fn(fs.readdirSync),
     renameSync: vi.fn(fs.renameSync),
     rmSync: vi.fn(fs.rmSync),
@@ -57,19 +60,28 @@ function refuse(
 ) {
   let reads = 0;
   let failed = 0;
-  vi.mocked(fs.readFileSync).mockImplementation(((
-    ...args: Parameters<typeof real.readFileSync>
-  ) => {
-    if (args[0] === file && ++reads > after && failed < times) {
+  const check = (path: unknown) => {
+    if (path === file && ++reads > after && failed < times) {
       failed += 1;
       throw Object.assign(new Error(`${code}: held open`), { code });
     }
+  };
+  vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
+    check(path);
+    return real.openSync(path, flags, mode);
+  });
+  vi.mocked(fs.readFileSync).mockImplementation(((
+    ...args: Parameters<typeof real.readFileSync>
+  ) => {
+    check(args[0]);
     return real.readFileSync(...args);
   }) as typeof real.readFileSync);
   return () => failed;
 }
-const allow = () =>
+const allow = () => {
+  vi.mocked(fs.openSync).mockImplementation(real.openSync);
   vi.mocked(fs.readFileSync).mockImplementation(real.readFileSync);
+};
 
 const json = (file: string) => JSON.parse(real.readFileSync(file, "utf8"));
 
@@ -485,6 +497,15 @@ describe("the run pinned to a session", () => {
     const [name] = real.readdirSync(join(ledger, "sessions"));
     return { root, env, key, first, file: join(ledger, "sessions", `${name}`) };
   }
+
+  test.skipIf(process.platform === "win32")(
+    "new session pins are private to the owner",
+    () => {
+      const { file } = pinned();
+      expect(statSync(file).mode & 0o077).toBe(0);
+      expect(statSync(dirname(file)).mode & 0o077).toBe(0);
+    },
+  );
 
   test.each([true, false])(
     "outlasts a read Windows refuses for a moment (pin: %s)",

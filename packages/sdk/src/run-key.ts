@@ -2,11 +2,13 @@
 // No zod and no YAML: the Cloud hook bundles this and must stay small.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { readIfThere } from "./replace-file.ts";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { hookTimeLeft, hookWait } from "./hook-guard.ts";
+import { OPEN_MS, readIfThere } from "./replace-file.ts";
 import { nonEmptyText } from "./text.ts";
+import { readGrowing, writeRegular } from "./regular-file.ts";
 
 export type Environment = Record<string, string | undefined>;
 
@@ -30,11 +32,15 @@ function printed(cwd: string, args: string[]) {
   const result = spawnSync("git", args, {
     cwd,
     encoding: "utf8",
-    timeout: GIT_TIMEOUT_MS,
+    // Zero would mean no limit.
+    timeout: Math.max(
+      1,
+      Math.min(GIT_TIMEOUT_MS, Math.floor(hookTimeLeft() - 1_000)),
+    ),
   });
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
     throw new Error(
-      `git didn't answer within ${GIT_TIMEOUT_MS / 1000} s, so the run's history can't be found.`,
+      `git didn't answer in time, so the run's history can't be found.`,
     );
   return { status: result.status, stdout: result.stdout ?? "" };
 }
@@ -118,7 +124,7 @@ function rootCommit(cwd: string, { common, own, head }: GitPlace) {
     try {
       // A reader that sees half of it finds the root again.
       mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, `${head} ${root}`);
+      writeRegular(file, `${head} ${root}`);
     } catch {
       // Not kept: found again next time.
     }
@@ -127,7 +133,7 @@ function rootCommit(cwd: string, { common, own, head }: GitPlace) {
 
 function readWords(file: string) {
   try {
-    return readFileSync(file, "utf8").split(" ");
+    return readGrowing(file).split(" ");
   } catch {
     return [];
   }
@@ -184,6 +190,150 @@ export function checksDirectory(env: Environment = process.env) {
   return join(env.HOME || homedir(), ".nodrail", "checks");
 }
 
+/**
+ * The event's field that keeps where the hook placed the call (`placeCall`).
+ * A host never sends it, and the hook always writes its own over it.
+ */
+const PLACED = "nodrail_place";
+
+/** The folder a call is counted in, and the one its session started in. */
+type Placed = { folder: string; start: string } | { problem: string };
+
+/** The shared git folder `cwd` is in, by its real path; null outside git. */
+function sharedGit(cwd: string) {
+  const place = gitPlace(cwd);
+  return place && realPath(resolve(cwd, place.common));
+}
+
+/** A path with its links followed, or as it is when it isn't there. */
+export function realPath(path: string) {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * The folder a call is counted in: the one the host says it runs in, only
+ * while that is a work tree of `project`'s own repository, so each worktree
+ * keeps its branch. Anywhere else (outside git, a nested repository, another
+ * clone, git's own folder, a folder that isn't there) is the project itself:
+ * on some hosts the agent picks the call's folder, and it must not pick which
+ * stops, limits and budgets hold. A relative NODRAIL_LEDGER is the project's.
+ */
+function placedIn(project: string, folder: string | null, env: Environment) {
+  if (!folder || folder === project) return project;
+  if (env.NODRAIL_LEDGER && !isAbsolute(env.NODRAIL_LEDGER)) return project;
+  const shared = sharedGit(project);
+  // Git says what is a work tree: one can be inside a bare repository's folder.
+  const own =
+    shared !== null &&
+    shared === sharedGit(folder) &&
+    git(folder, ["rev-parse", "--is-inside-work-tree"]) === "true";
+  return own ? folder : project;
+}
+
+/**
+ * The event with where its call is counted: in `project`, whose policy
+ * judges it. `session` is the folder the session started in, when the host
+ * gives each call a folder of its own (Codex): a run not pinned yet is named
+ * there. A project that can't be found is said wherever it is asked for.
+ */
+export function placeCall<T extends Record<string, unknown>>(
+  event: T,
+  { project, session }: { project: string; session?: string },
+  env: Environment,
+): T {
+  let placed: Placed;
+  try {
+    if (!existsSync(project))
+      throw new Error(`the project's folder (${project}) isn't there.`);
+    const folder = placedIn(project, nonEmptyText(event.cwd), env);
+    const start = session ? placedIn(project, session, env) : folder;
+    placed = { folder, start };
+  } catch (error) {
+    placed = { problem: (error as Error).message };
+  }
+  return { ...event, [PLACED]: placed };
+}
+
+function placedOf(event: object) {
+  const placed = (event as { [PLACED]?: Placed })[PLACED];
+  if (placed && "problem" in placed) throw new Error(placed.problem);
+  return placed;
+}
+
+/**
+ * The folder whose stops, limits, budgets and leases hold for a call. Never
+ * where its relative paths are, nor the work it is about: see `asSent`.
+ */
+export const callFolder = (event: { cwd?: unknown }) =>
+  placedOf(event)?.folder ?? nonEmptyText(event.cwd) ?? process.cwd();
+
+/**
+ * The event as the host sent it, read where the call runs: the work its gates
+ * are about (its steps, its evidence, its revision) is that folder's. A gate
+ * met by the project's work says nothing about another repository's.
+ */
+export function asSent<T extends object>(event: T): T {
+  const { [PLACED]: _, ...sent } = event as T & { [PLACED]?: Placed };
+  return sent as T;
+}
+
+/** `asSent`, for an event still as text; what isn't one is left as it is. */
+export function textAsSent(stdin: string) {
+  try {
+    const event = JSON.parse(stdin) as unknown;
+    return event && typeof event === "object"
+      ? JSON.stringify(asSent(event))
+      : stdin;
+  } catch {
+    return stdin;
+  }
+}
+
+/** Whether a call runs away from where it is counted. */
+export function isAway(event: { cwd?: unknown }) {
+  const placed = placedOf(event);
+  const there = nonEmptyText(event.cwd) ?? process.cwd();
+  return !!placed && (placed.folder !== there || placed.start !== there);
+}
+
+/**
+ * Whether a call can be in two runs: the one it is counted in and the one it
+ * runs in. Also in its own project, for a session whose first call ran
+ * elsewhere, which has a pin of each (see `callPlaces`).
+ */
+export function mayBeInTwoRuns(
+  event: { cwd?: unknown; session_id?: unknown },
+  env: Environment,
+) {
+  if (isAway(event)) return true;
+  if (!placedOf(event)) return false;
+  return !!pinnedApart(event, env, ledgerDirectory(callFolder(event), env));
+}
+
+/** The run a call is counted in: `runKey`, where its session is. */
+export const callRun = (
+  event: { cwd?: unknown; session_id?: unknown },
+  env: Environment,
+  found: { pin?: boolean; directory?: string; known?: string | null } = {},
+) => {
+  const session = nonEmptyText(event.session_id);
+  const sent = nonEmptyText(event.cwd) ?? process.cwd();
+  const placed = placedOf(event);
+  return placed
+    ? projectRun(placed.start, sent, { ...found, session, env })
+    : runKey(sent, session, env, found);
+};
+
+/** The call's placement, for an event read as another one. */
+export const placementOf = (event: object) => {
+  const placed = (event as { [PLACED]?: Placed })[PLACED];
+  return placed ? { [PLACED]: placed } : {};
+};
+
 export type Placement = {
   directory: string;
   run: string | null;
@@ -202,14 +352,47 @@ export function runPlacement(
   { pin = true, placed }: { pin?: boolean; placed?: Placement } = {},
 ): Placement {
   if (placed && !pin) return placed;
-  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
+  const cwd = callFolder(event);
   const directory = placed?.directory ?? ledgerDirectory(cwd, env);
-  const run = runKey(cwd, nonEmptyText(event.session_id), env, {
+  const run = callRun(event, env, {
     pin,
     directory,
     known: placed?.run,
   });
   return { directory, run, cwd, env };
+}
+
+/**
+ * Both places of a call: `work`, where it runs, whose history its gates read,
+ * and `project`, where its stops and budgets also hold; null when the two are
+ * one run, as they are unless the call left its session's repository. `placed`
+ * is where the call is counted, when that was found already. Both are found
+ * before either is used: `project` names its run before `work` pins one.
+ */
+export function callPlaces(
+  event: Record<string, unknown>,
+  env: Environment,
+  { pin = true, placed: found }: { pin?: boolean; placed?: Placement } = {},
+): { work: Placement; project: Placement | null } {
+  const placed = placedOf(event);
+  const sent = asSent(event);
+  if (!isAway(event)) {
+    const directory =
+      found?.directory ?? ledgerDirectory(callFolder(event), env);
+    const apart = placed && pinnedApart(event, env, directory);
+    const work = runPlacement(sent, env, {
+      pin,
+      placed: apart ? undefined : found,
+    });
+    const one = !apart || apart === work.run;
+    return { work, project: one ? null : { ...work, run: apart } };
+  }
+  const project = runPlacement(event, env, { pin, placed: found });
+  const work = runPlacement(sent, env, { pin });
+  const one =
+    work.run === project.run &&
+    realPath(work.directory) === realPath(project.directory);
+  return { work, project: one ? null : project };
 }
 
 /** The run ledger: NODRAIL_LEDGER, else `runs` in the Nodrail directory. */
@@ -279,19 +462,31 @@ function computeKey(cwd: string, sessionId: string | null) {
  * another run, and miss this one's stop.
  */
 function pinned(file: string, key: () => string | null, write: boolean) {
-  const pin = () => readIfThere(file)?.trim().slice(0, MAX_KEY);
-  const kept = pin();
+  const keptKey = () =>
+    readIfThere(file, hookWait(OPEN_MS), readGrowing)?.trim().slice(0, MAX_KEY);
+  const kept = keptKey();
   if (kept) return kept;
   const computed = key()?.slice(0, MAX_KEY) ?? null;
   if (!computed || !write) return computed;
   try {
-    writeFileSync(file, computed, { flag: "wx" });
+    writeFileSync(file, computed, { flag: "wx", mode: 0o600 });
     return computed;
   } catch {
     // Another event of this session pinned it first, or the folder is read-only.
-    return pin() || computed;
+    return keptKey() || computed;
   }
 }
+
+function makeFolder(directory: string) {
+  try {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+  } catch {
+    // Unpinned, the key is still the right one for this event.
+  }
+}
+
+const pinName = (session: string) =>
+  createHash("sha256").update(session).digest("hex").slice(0, 32);
 
 /**
  * The run a call belongs to. NODRAIL_RUN when set; otherwise the key pinned
@@ -318,29 +513,65 @@ export function runKey(
     directory ?? ledgerDirectory(cwd, env),
     env,
   );
-  try {
-    if (pin) mkdirSync(sessions, { recursive: true });
-  } catch {
-    // Unpinned, the key is still the right one for this event.
-  }
-  const name = createHash("sha256").update(sessionId).digest("hex");
-  return pinned(join(sessions, name.slice(0, 32)), compute, pin);
+  if (pin) makeFolder(sessions);
+  return pinned(join(sessions, pinName(sessionId)), compute, pin);
+}
+
+/** The pin of the project's run, for a session whose first call ran elsewhere. */
+const apartPin = (sessions: string, session: string) =>
+  join(sessions, `${pinName(session)}-project`);
+
+/** The run in that pin, found from the call's ledger; null without one. */
+function pinnedApart(
+  event: { session_id?: unknown },
+  env: Environment,
+  ledger: string,
+) {
+  const session = nonEmptyText(event.session_id);
+  if (env.NODRAIL_RUN?.trim() || !session) return null;
+  const beside = env.NODRAIL_LEDGER ? ledger : dirname(ledger);
+  const file = apartPin(join(beside, "sessions"), session);
+  return existsSync(file) ? pinned(file, () => null, false) : null;
 }
 
 /**
- * What the HEAD file of the folder's worktree says (`ref: refs/heads/x`), or
- * null when it can't be read or doesn't name the branch (the reftable
- * format). No git process of its own: it only tells whether HEAD moved.
+ * The run of a session that is in `start`, for a call that runs in `sent`. A
+ * session pinned already keeps its run. One that isn't is named at `start`,
+ * in a pin of its own when its first call runs elsewhere. The folder of that
+ * call then doesn't choose the run its budgets and stops are in, and the
+ * ordinary pin, whose run the gates of later calls read, is still written by
+ * the first call that runs there, on the branch it is on by then.
  */
-export function headText(cwd: string): string | null {
-  const place = gitPlace(cwd);
-  if (!place) return null;
-  try {
-    const text = readFileSync(join(resolve(cwd, place.own), "HEAD"), "utf8");
-    return text.includes(".invalid") ? null : text.trim() || null;
-  } catch {
-    return null;
-  }
+function projectRun(
+  start: string,
+  sent: string,
+  {
+    session,
+    env,
+    pin = true,
+    directory: ledger,
+    known,
+  }: {
+    session: string | null;
+    env: Environment;
+    pin?: boolean;
+    directory?: string;
+    known?: string | null;
+  },
+) {
+  if (env.NODRAIL_RUN?.trim() || !session)
+    return runKey(start, session, env, { pin, known });
+  const directory = sessionsDirectory(
+    ledger ?? ledgerDirectory(start, env),
+    env,
+  );
+  const apart = apartPin(directory, session);
+  if (existsSync(apart)) return pinned(apart, () => null, false);
+  const file = join(directory, pinName(session));
+  const key = () => known ?? computeKey(start, session);
+  if (pin) makeFolder(directory);
+  const elsewhere = start !== sent && !existsSync(file);
+  return pinned(elsewhere ? apart : file, key, pin);
 }
 
 /**

@@ -1,15 +1,13 @@
-import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
+import { readRegular } from "./regular-file.ts";
 
 /** Find the project lock above the cached policy file and compare its digest. */
 export function policyDigestWarning(path: string, digest: string) {
   let directory = dirname(resolve(path));
   for (;;) {
     try {
-      const lock = parse(
-        readFileSync(join(directory, "nodrail.lock.yaml"), "utf8"),
-      ) as {
+      const lock = parse(readRegular(join(directory, "nodrail.lock.yaml"))) as {
         effective?: { sha256?: unknown };
       } | null;
       const expected = lock?.effective?.sha256;

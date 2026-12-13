@@ -150,6 +150,12 @@ export const stepInput = z
     path: ["via"],
   });
 
+/**
+ * The call is only counted in this run (`action.count_only`): it runs in
+ * another, which judges its gates. Sent again with its permit.
+ */
+const countOnly = z.literal(true).optional();
+
 export const submitActionInput = z
   .object({
     agent: runtimeAgent,
@@ -164,6 +170,7 @@ export const submitActionInput = z
     params: boundedJson(MAX_PARAMS_BYTES),
     adapter_version: z.string().min(1).max(32).optional(),
     run: runInput.extend({ subject: subjectInput.optional() }).optional(),
+    count_only: countOnly,
   })
   .strict();
 
@@ -173,6 +180,7 @@ export const permitInput = z
     nonce: z.string().min(16).max(128),
     /** The revision again at permit time: the work may have changed meanwhile. */
     subject: subjectInput.optional(),
+    count_only: countOnly,
   })
   .strict();
 

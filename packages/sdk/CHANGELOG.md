@@ -107,6 +107,12 @@
 
 ### Patch Changes
 
+- Security: deny rules and gates stay in force when a command cannot be read safely. Path checks have a bounded amount of filesystem work.
+
+- Security: policy checks, stops and accounting stay tied to the appropriate runs when a call works in another folder. Host settings and local enforcement state have stronger write protection.
+
+- File reads and hook waits are bounded. A file that is temporarily unreadable is kept intact.
+
 - b555c74: Audit mode (`enforce: watch`) no longer blocks or waits on a full run limit, and says which calls it would have denied.
 
   - A call past a full run limit goes ahead at once and is recorded as `run.watched` with the new reason `limit` and the limit's id. A change a path lock would refuse, which already went ahead, is now recorded with the reason `path_lock`. `nodrail runs audit` and `nodrail plan` count both.

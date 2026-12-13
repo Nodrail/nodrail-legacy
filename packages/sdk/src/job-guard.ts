@@ -21,7 +21,7 @@ import {
 import { join, relative, resolve, sep } from "node:path";
 import type { JobAttempt } from "./job-hook.ts";
 import { canonicalPath, isWithin } from "./paths.ts";
-import { openRegular } from "./regular-file.ts";
+import { openRegular, readRegular } from "./regular-file.ts";
 import {
   setupLift,
   withLedger,
@@ -125,7 +125,7 @@ export function guardedDigest(
 ) {
   let text: string;
   try {
-    text = readFileSync(join(root, PROTECT_LIST_FILE), "utf8");
+    text = readRegular(join(root, PROTECT_LIST_FILE));
   } catch {
     throw new Error(`its protect list (${PROTECT_LIST_FILE}) can't be read`);
   }

@@ -428,6 +428,7 @@ function connected(rules: string) {
       write: (text) => out.push(text),
       writeError: (text) => err.push(text),
       readStdin: async () => stdin,
+      cwd: at.repo,
       home: at.repo,
       env: {
         HOME: at.repo,

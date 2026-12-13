@@ -25,6 +25,7 @@ import { holdOf, placeOf } from "@/server/modules/runs/history";
 import { enterRun } from "@/server/modules/runs/steps";
 import {
   activePolicy,
+  countedPolicy,
   initialFor,
   judge,
   readsRuns,
@@ -87,6 +88,13 @@ async function replay(
   return toStatus(existing, context);
 }
 
+/** A submitted call, which is only counted in a run it names. */
+function submitted(rawInput: unknown) {
+  const input = parseInput(submitActionInput, rawInput);
+  if (input.count_only && !input.run) throw new AppError("INVALID_INPUT");
+  return input;
+}
+
 /**
  * Records what the agent wants to do and what the rules say. READY only means a
  * permit may be requested: nothing here lets a tool run.
@@ -102,8 +110,9 @@ export async function submitAction(
     agent,
     adapter_version: adapterVersion,
     run: declared,
+    count_only: countOnly,
     ...descriptor
-  } = parseInput(submitActionInput, rawInput);
+  } = submitted(rawInput);
   const caller = await runtimeCaller(context, agent);
   context = caller.context;
   if (caller.refusal)
@@ -125,7 +134,7 @@ export async function submitAction(
   );
   if (stopped) return stopped;
 
-  const policy = await activePolicy(context);
+  const policy = countedPolicy(await activePolicy(context), countOnly);
   const place = declared
     ? await enterRun(
         context,
@@ -154,6 +163,7 @@ export async function submitAction(
     evaluation,
     place,
     hold,
+    countOnly,
   });
   if (!inserted) {
     const winner = await findByKey(context, key);
@@ -162,10 +172,9 @@ export async function submitAction(
   }
   await recordSubject(context, id, "submit", declared?.subject);
 
-  await consumeIntent(context);
+  // The run it runs in is charged for it.
+  if (!countOnly) await consumeIntent(context);
   const held = await holdNoted(context, { id, hold }, caller.agent, place);
-  const unmatched = verdict.outcome === "none";
-
   if (evaluation === "denied")
     await recordSubmitDenial(context, { id, policyVersionId, verdict, held });
   await stopForGuard(context, verdict, place, policy.guardKeys);
@@ -173,7 +182,7 @@ export async function submitAction(
     context,
     descriptor,
     id,
-    observedOutcome(evaluation, unmatched),
+    observedOutcome(evaluation, verdict.outcome === "none"),
   );
   return toStatus(await loadAction(context, id), context);
 }
@@ -203,9 +212,10 @@ async function recheck(
   context: RuntimeContext,
   row: StatusRow,
   caller: CallerOfCall,
+  countOnly: boolean | undefined,
 ) {
   const descriptor = descriptorOf(row);
-  const policy = await activePolicy(context);
+  const policy = countedPolicy(await activePolicy(context), countOnly);
   const place = await placeOf(context, row.id, readsRuns(policy));
   const judged = await judge(context, policy, descriptor, {
     place,
@@ -296,10 +306,12 @@ export async function requestPermit(
   if (await stoppedPermit(context, row, place, descriptorOf(row)))
     return blocked(row, "DENIED", "run_stopped");
 
-  const { policyVersionId, verdict, ...judged } = await recheck(context, row, {
-    agent: caller.agent,
-    enrolled: caller.enrolled,
-  });
+  const { policyVersionId, verdict, ...judged } = await recheck(
+    context,
+    row,
+    { agent: caller.agent, enrolled: caller.enrolled },
+    input.count_only,
+  );
   const decision = {
     actionRequestId: row.id,
     agentId,

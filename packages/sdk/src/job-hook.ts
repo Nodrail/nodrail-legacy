@@ -13,7 +13,7 @@ import { DENIAL_ID } from "./host-denial.ts";
 import { JOB_TOKEN, jobSession } from "./job-brief.ts";
 import { readRun, record, runFile, withRunLock } from "./ledger.ts";
 import type { LocalHookOptions } from "./local-hook.ts";
-import { ledgerDirectory, type Environment } from "./run-key.ts";
+import { callFolder, ledgerDirectory, type Environment } from "./run-key.ts";
 import { sameAttempt } from "./run-lifecycle.ts";
 import type { RunEvent } from "./runs.ts";
 import { sessionRef } from "./session-ref.ts";
@@ -82,11 +82,10 @@ export function jobContext(
   } catch {
     // Not an event: the run's own reading still holds.
   }
-  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
   const id = nonEmptyText(event.session_id);
   const session = id ? sessionRef(id).slice(0, 12) : null;
   try {
-    const directory = ledgerDirectory(cwd, env);
+    const directory = ledgerDirectory(callFolder(event), env);
     if (!existsSync(runFile(directory, run))) return null;
     return withRunLock(directory, run, () => {
       const events = readRun(directory, run);

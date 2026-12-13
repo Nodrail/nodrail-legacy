@@ -28,7 +28,7 @@ import { reachOf, type Reach } from "./hook-unreachable.ts";
 import { homedir } from "node:os";
 import { countedByServer } from "./coordination-rules.ts";
 import { parseEvent, type LocalHookOptions } from "./local-hook.ts";
-import type { Environment } from "./run-key.ts";
+import { textAsSent, type Environment } from "./run-key.ts";
 import type { Guards } from "./hook-setup.ts";
 import { keysOf, runLimitsOf } from "./policies.ts";
 import { protectedPaths } from "./rules-guard.ts";
@@ -55,10 +55,14 @@ export function hookOptions(
   const { values, document, now, paths } = run;
   const host =
     values.host === "codex" ? ("codex" as const) : ("claude-code" as const);
-  // A job's session, as the ledger shows its attempt running.
-  const job = session
-    ? jobContext(session.event.stdin, session.env, now)
-    : null;
+  // A job's session, as the ledger shows its attempt running: where the call
+  // runs for what it lets the session do, and in its project for what holds it.
+  const attempt = (stdin: string) =>
+    session ? jobContext(stdin, session.env, now) : null;
+  const sent = session ? textAsSent(session.event.stdin) : "";
+  const job = attempt(sent);
+  const held = job ?? (session ? attempt(session.event.stdin) : null);
+  const guarded = jobGuard(held, guards.setup);
   return {
     document,
     declared: run.declared,
@@ -68,10 +72,10 @@ export function hookOptions(
     host,
     // A job's Claude Code session prompts nobody: the rules' allow stands.
     jobAllows: host === "claude-code" && !session?.event.copilot && !!job,
-    jobAttempt: job,
+    jobAttempt: held,
     // Only in a session the ledger shows as the job's running attempt,
     // while the protected files match how they were when it started.
-    ...jobGuard(job, guards.setup),
+    ...(job ? guarded : { ...guarded, lift: null }),
     revision: revisionReader(paths),
     unmatched:
       values.unmatched === "allow" ? ("allow" as const) : ("deny" as const),

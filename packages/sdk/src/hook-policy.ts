@@ -1,6 +1,6 @@
 import { withinHook } from "./hook-requests.ts";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -14,6 +14,7 @@ import { policyRefusal } from "./hook-policy-error.ts";
 import { breakerHolds, unansweredBy } from "./hook-unreachable.ts";
 import { replaceFile } from "./replace-file.ts";
 import { spoolFolder } from "./telemetry.ts";
+import { readRegular } from "./regular-file.ts";
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const hash = (value: string) =>
@@ -52,7 +53,7 @@ async function readCache(
   token: string,
 ) {
   try {
-    const cache = cachedPolicy.parse(JSON.parse(await readFile(file, "utf8")));
+    const cache = cachedPolicy.parse(JSON.parse(readRegular(file)));
     if (cache.scope !== scope || !matchesPin(cache.source, pin)) return null;
     const tag = entityTag.safeParse(cache.etag);
     const etag =

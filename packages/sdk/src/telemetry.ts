@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
-  appendFileSync,
   closeSync,
   constants,
   fstatSync,
@@ -22,7 +21,7 @@ import {
   LocalLockBusy,
   releaseHeldLock,
 } from "./local-lock.ts";
-import { openRegular } from "./regular-file.ts";
+import { appendRegular, openRegular, readRegular } from "./regular-file.ts";
 import { readIfThere, replaceFile } from "./replace-file.ts";
 import { secretValue } from "./secret-refs.ts";
 import { telemetryFile } from "./telemetry-schema.ts";
@@ -150,10 +149,10 @@ export function enqueue(folder: string, span: object) {
     // No queue yet.
   }
   if (size + line.length > MAX_SPOOL) {
-    appendFileSync(join(folder, DROPPED), "x", { mode: 0o600 });
+    appendRegular(join(folder, DROPPED), "x", 0o600);
     return false;
   }
-  appendFileSync(join(folder, SPOOL), line, { mode: 0o600 });
+  appendRegular(join(folder, SPOOL), line, 0o600);
   return true;
 }
 
@@ -184,9 +183,7 @@ export type TelemetryStatus = {
 
 export function readStatus(folder: string): TelemetryStatus | null {
   try {
-    return JSON.parse(
-      readFileSync(join(folder, STATUS), "utf8"),
-    ) as TelemetryStatus;
+    return JSON.parse(readRegular(join(folder, STATUS))) as TelemetryStatus;
   } catch {
     return null;
   }
@@ -198,7 +195,7 @@ export function readStatus(folder: string): TelemetryStatus | null {
  * counts as none.
  */
 export function statusToKeep(folder: string): TelemetryStatus | null {
-  const text = readIfThere(join(folder, STATUS));
+  const text = readIfThere(join(folder, STATUS), undefined, readRegular);
   try {
     return text === null ? null : (JSON.parse(text) as TelemetryStatus);
   } catch {
@@ -304,7 +301,7 @@ export function batches(folder: string) {
     Math.max(0, waiting.length - MAX_BATCHES),
   )) {
     const lines = batchLines(join(folder, name));
-    appendFileSync(join(folder, DROPPED), "x".repeat(lines.length));
+    appendRegular(join(folder, DROPPED), "x".repeat(lines.length));
     rmSync(join(folder, name), { force: true });
   }
   return waiting;
@@ -320,7 +317,7 @@ export async function sendSpool(
   env: Record<string, string | undefined>,
   send: typeof fetch = fetch,
 ) {
-  const config = telemetryFile.parse(JSON.parse(readFileSync(file, "utf8")));
+  const config = telemetryFile.parse(JSON.parse(readRegular(file)));
   const until = Date.now() + SEND_FOR;
   let counts: Counts | undefined;
   let error: string | undefined;

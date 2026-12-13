@@ -2,12 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   lstatSync,
   mkdirSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
+import { readRegularBytes, readRegular } from "./regular-file.ts";
 import { replaceFile } from "./replace-file.ts";
 
 const settingsFile = ".claude/settings.json";
@@ -28,7 +28,7 @@ const hash = (value: string | Buffer) =>
 function snapshot(root: string) {
   return inputs.map((file) => {
     try {
-      return hash(readFileSync(join(root, file)));
+      return hash(readRegularBytes(join(root, file)));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return null;
@@ -110,9 +110,7 @@ export function recordAppliedHook(
         : [];
     }),
   );
-  const previous = privatePath(file, false, owner)
-    ? readFileSync(file, "utf8")
-    : null;
+  const previous = privatePath(file, false, owner) ? readRegular(file) : null;
   const settings = JSON.stringify(requiredHooks);
   const existing = priorRecord(previous);
   const generation =
@@ -146,7 +144,7 @@ function writePrivateRecord(file: string, value: string) {
 }
 
 function readSettings(root: string, file: string): Settings {
-  return JSON.parse(readFileSync(join(root, file), "utf8")) as Settings;
+  return JSON.parse(readRegular(join(root, file))) as Settings;
 }
 
 function localHooksAllowed(root: string) {
@@ -188,7 +186,7 @@ function appliedHook(
       !privatePath(file, false, owner)
     )
       return null;
-    const record = JSON.parse(readFileSync(file, "utf8")) as {
+    const record = JSON.parse(readRegular(file)) as {
       files: unknown;
       generation: string;
       requiredHooks: Record<string, unknown>;
@@ -234,7 +232,7 @@ export function deferToAppliedHook(
     }
     return (
       privatePath(sessionFile, false, owner) &&
-      readFileSync(sessionFile, "utf8") === installed
+      readRegular(sessionFile) === installed
     );
   } catch {
     return false;

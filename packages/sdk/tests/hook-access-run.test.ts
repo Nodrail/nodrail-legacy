@@ -39,7 +39,7 @@ const stdin = JSON.stringify({ cwd: "/work", session_id: "s-1" });
 
 describe("the call's run in the access check", () => {
   test("a run key git can't compute blocks the call, and nothing is asked", async () => {
-    vi.mocked(runKeys.runKey).mockImplementationOnce(() => {
+    vi.mocked(runKeys.callRun).mockImplementationOnce(() => {
       throw new Error("git didn't answer within 5 s");
     });
     const send = vi.fn<typeof fetch>();
@@ -62,9 +62,9 @@ describe("the call's run in the access check", () => {
         project_id: null,
       });
     };
-    vi.mocked(runKeys.runKey).mockImplementationOnce(() => null);
+    vi.mocked(runKeys.callRun).mockImplementationOnce(() => null);
     expect(await check(send)(stdin)).toEqual({ caller: "worker" });
-    vi.mocked(runKeys.runKey).mockImplementationOnce(() => "acme/feature");
+    vi.mocked(runKeys.callRun).mockImplementationOnce(() => "acme/feature");
     expect(await check(send)(stdin)).toEqual({ caller: "worker" });
     expect(asked).toEqual([null, "acme/feature"]);
   });
@@ -103,7 +103,7 @@ describe("the call's run in the access check", () => {
         "entry",
         { env: { NODRAIL_LEDGER: ledger, ...env }, keys },
       )(stdin);
-    vi.mocked(runKeys.runKey).mockImplementation(() => "acme/feature");
+    vi.mocked(runKeys.callRun).mockImplementation(() => "acme/feature");
     vi.mocked(runKeys.currentBranch).mockImplementation(() => "feat/ENG-6");
     try {
       await ask({ NODRAIL_ISSUE: "ENG-5" }, { issue });
@@ -121,7 +121,7 @@ describe("the call's run in the access check", () => {
       );
       await ask({ NODRAIL_ISSUE: "ENG-5" });
     } finally {
-      vi.mocked(runKeys.runKey).mockRestore();
+      vi.mocked(runKeys.callRun).mockRestore();
       vi.mocked(runKeys.currentBranch).mockRestore();
     }
     expect(asked).toEqual([

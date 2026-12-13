@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { CONTRACTS_FILE, hookReceipt } from "../../src/client/hook-contracts";
 import { readFixedReceipt } from "../../src/client/fixed-receipt";
-import { runHook } from "../../src/client/hooks";
+import { runHook } from "../support/cloud-hook.ts";
 import { parseReceipt } from "../../src/receipts";
 import { compilePolicies } from "../../src/yaml";
 import { contractDigest } from "../../src/shapes/index";

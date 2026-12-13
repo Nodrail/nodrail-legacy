@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { controlPlaneUrl } from "./connect-schema.ts";
@@ -7,6 +6,7 @@ import { secretRef } from "./connections.ts";
 import { controlPlaneOrigin } from "./hook-credential.ts";
 import { secretValue } from "./secret-refs.ts";
 import { spoolFolder } from "./telemetry.ts";
+import { readRegular } from "./regular-file.ts";
 
 export const reportFile = z.object({
   url: controlPlaneUrl,
@@ -31,8 +31,7 @@ export function decisionDestination(
   timeout?: number,
 ) {
   const config =
-    verified?.config ??
-    reportFile.parse(JSON.parse(readFileSync(file, "utf8")));
+    verified?.config ?? reportFile.parse(JSON.parse(readRegular(file)));
   const url = controlPlaneOrigin(config.url);
   if (
     !verified?.token &&

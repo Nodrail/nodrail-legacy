@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { parsePolicyArgs, type Values } from "./policy-cli-args.ts";
 import { parse } from "yaml";
@@ -8,8 +9,8 @@ import { version } from "../package.json";
 import { z } from "zod";
 import { describeArguments, describeToolCall } from "./actions.ts";
 import { toDescriptor, type Identity } from "./local-hook.ts";
-import { hookCommand } from "./hook-command.ts";
-import { guardHook, hookFailure } from "./hook-guard.ts";
+import { hookCommand, type HookIo } from "./hook-command.ts";
+import { guardHook, hookFailure, hostOf } from "./hook-guard.ts";
 import { sendDecisionQueue } from "./decision-sender.ts";
 import { sendSpool } from "./telemetry.ts";
 
@@ -46,6 +47,7 @@ import {
 import { simulate } from "./simulator.ts";
 import type { Descriptor } from "./evaluator.ts";
 import type { PolicyDocument } from "./policies.ts";
+import { readRegular } from "./regular-file.ts";
 
 const usage = `Usage: nodrail-policy <command> <rules file or folder>...
 
@@ -80,9 +82,15 @@ Commands:
 Files are loaded in the order given; a folder loads its .yaml files by name.
 Enforcing hooks block anything other than an allow. Nothing here issues a permit.`;
 
+const readAny = (path: string) => readFileSync(path, "utf8");
+
 const yamlFile = (name: string) => [".yaml", ".yml"].includes(extname(name));
 
-async function loadSources(paths: string[]): Promise<PolicySource[]> {
+/** `read` is one for the hook, which may wait for nothing; a person may pipe rules in. */
+async function loadSources(
+  paths: string[],
+  read: (path: string) => string,
+): Promise<PolicySource[]> {
   const files: string[] = [];
   for (const path of paths)
     if ((await stat(path)).isDirectory())
@@ -93,9 +101,7 @@ async function loadSources(paths: string[]): Promise<PolicySource[]> {
           .map((name) => join(path, name)),
       );
     else files.push(path);
-  return Promise.all(
-    files.map(async (name) => ({ name, text: await readFile(name, "utf8") })),
-  );
+  return Promise.all(files.map(async (name) => ({ name, text: read(name) })));
 }
 
 const show = ({ file, line, column, message }: PolicyIssue) =>
@@ -103,16 +109,16 @@ const show = ({ file, line, column, message }: PolicyIssue) =>
 
 async function compileOrReport(
   paths: string[],
-  quietWarnings = false,
+  forHook = false,
 ): Promise<{
   document: PolicyDocument;
   declared: ReadonlyMap<string, string>;
   count: number;
   policyDigest: string | null;
 } | null> {
-  const sources = await loadSources(paths);
+  const sources = await loadSources(paths, forHook ? readRegular : readAny);
   const result = compilePolicies(sources);
-  if (!quietWarnings)
+  if (!forHook)
     for (const warning of result.warnings)
       io.error(`warning: ${show(warning)}`);
   if (result.ok)
@@ -181,17 +187,9 @@ const caseFile = z.array(
 );
 
 /** Where the command line reads and writes, so tests can run it in-process. */
-export type Io = {
+export type Io = HookIo & {
   log: (text: string) => void;
   error: (text: string) => void;
-  write: (text: string) => void;
-  writeError: (text: string) => void;
-  readStdin: () => Promise<string>;
-  env?: Record<string, string | undefined>;
-  home?: string;
-  fetch?: typeof fetch;
-  /** How to run this command line again, as `nodrail policy` or alone. */
-  self?: readonly string[];
 };
 
 export const processIo: Io = {
@@ -253,7 +251,7 @@ function evalCommand({ values, document, now }: Run) {
 }
 
 async function testCommand({ values, document, now }: Run) {
-  const cases = caseFile.parse(parse(await readFile(values.cases!, "utf8")));
+  const cases = caseFile.parse(parse(readAny(values.cases!)));
   let failed = 0;
   for (const item of cases) {
     const { outcome, matchedRuleId } = simulate({
@@ -426,6 +424,7 @@ export async function runPolicyCommandLine(
       return await guardHook(
         () => runCli(argv, output),
         (text) => output.writeError(text),
+        { host: hostOf(argv) },
       );
     return await runCli(argv, output);
   } catch (error) {

@@ -9,8 +9,8 @@ import type { budgetExecution } from "./hook-budget-execution.ts";
 import { withWarning } from "./limit-on-access.ts";
 import {
   deniesCall,
-  sendTouches,
-  touchPlan,
+  sendAllTouches,
+  touchPlans,
   type Coordination,
   type TouchPlan,
   type TouchTarget,
@@ -27,8 +27,9 @@ import {
   toolIntegrity,
   type LocalHookOptions,
 } from "./local-hook.ts";
-import { runPlacement, type Environment } from "./run-key.ts";
-import { judgeInRun, runHook, stepOf } from "./run-hook.ts";
+import { callPlaces, type Environment, type Placement } from "./run-key.ts";
+import { countedOnly, judgeInRun, stepOf } from "./judge-in-run.ts";
+import { runHook } from "./run-hook.ts";
 import { unledgeredStop, watchedStop } from "./run-stop.ts";
 
 /** What preparing a call needs from the hook's evaluation. */
@@ -98,13 +99,13 @@ export async function decideCall(
   // control plane what it touches, or takes a lock. Watched, the rules
   // deny nothing, so every change that goes ahead is told; but past a full
   // run limit its run isn't an active one, so it takes no lock.
-  const plan =
-    held || caller.watchedDenial ? null : touchPlan(event, coordinated);
+  const plans =
+    held || caller.watchedDenial ? [] : touchPlans(event, coordinated);
   const allows = () =>
     watch ? !integrity : wouldAllow(event, prepared, { runs, env });
-  const asked = plan !== null && allows();
+  const asked = plans.length > 0 && allows();
   const coordination: Coordination = asked
-    ? await sendTouches(plan, { target: input.target, env })
+    ? await sendAllTouches(plans, { target: input.target, env })
     : {};
   return () => {
     const decide = (options: LocalHookOptions) => {
@@ -123,7 +124,7 @@ export async function decideCall(
     const locked =
       coordination.refusal ??
       coordination.held ??
-      (plan && !asked && locksAsked(plan) && allows() ? raced : undefined);
+      (!asked && plans.some(locksAsked) && allows() ? raced : undefined);
     const result = withWarning(
       decide(
         locked ? lockedOut(prepared, coordination, locked, watch) : prepared,
@@ -223,22 +224,26 @@ function wouldAllow(
   const quiet = { ...options, observe: null };
   try {
     const parsed = parseEvent(event) ?? {};
-    const place = context.runs
-      ? runPlacement(parsed, context.env, { pin: false })
-      : null;
-    const judged = place?.run
-      ? judgeInRun(
-          event,
-          quiet,
-          {
-            run: place.run,
-            step: stepOf(parsed, options),
-            events: readRun(place.directory, place.run),
-          },
-          place,
-        )
-      : judgeToolCall(event, quiet);
-    return told(judged) === "allow";
+    const { work, project } = context.runs
+      ? callPlaces(parsed, context.env, { pin: false })
+      : { work: null, project: null };
+    const judged = (place: Placement | null, options: LocalHookOptions) =>
+      place?.run
+        ? judgeInRun(
+            event,
+            options,
+            {
+              run: place.run,
+              step: stepOf(parsed, options),
+              events: readRun(place.directory, place.run),
+            },
+            place,
+          )
+        : judgeToolCall(event, options);
+    return (
+      told(judged(work, quiet)) === "allow" &&
+      (!project || told(judged(project, countedOnly(quiet))) === "allow")
+    );
   } catch {
     return true;
   }

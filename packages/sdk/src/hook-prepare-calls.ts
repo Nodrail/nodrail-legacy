@@ -22,7 +22,6 @@ import type { CountedPlaces } from "./end-counted.ts";
 import { withRunLimits } from "./limit-on-access.ts";
 import { parseEvent, type LocalHookOptions } from "./local-hook.ts";
 import type { Environment } from "./run-key.ts";
-import { nonEmptyText } from "./text.ts";
 
 /**
  * The call's refusal before the rules, in order: a stopped run, a full run
@@ -61,7 +60,7 @@ async function callerOf(
             unanswered = ids;
           },
         });
-  if (unanswered)
+  if (unanswered && !budget)
     return {
       ...checked,
       unanswered: [...(checked.unanswered ?? []), ...unanswered],
@@ -111,11 +110,7 @@ export function prepareCalls(input: {
     let decided = false;
     const giveBack = () => {
       if (decided || !claims?.length) return;
-      const parsed = parseEvent(event) ?? {};
-      rollbackDeniedDispatch(
-        { cwd: nonEmptyText(parsed.cwd) ?? process.cwd(), env },
-        claims,
-      );
+      rollbackDeniedDispatch(parseEvent(event) ?? {}, env, claims);
     };
     try {
       const { mayHold, ...checked } = await access(event, {

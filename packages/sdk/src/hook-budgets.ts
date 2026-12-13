@@ -17,9 +17,10 @@ import {
 import { readingFields } from "./outcome-readings.ts";
 import { BUDGET_LABELS, limitsOf } from "./policies.ts";
 import { stepOf } from "./run-hook.ts";
-import { runPlacement, type Environment } from "./run-key.ts";
+import { callPlaces, type Environment } from "./run-key.ts";
 import { ask, Unanswered, type Reach } from "./hook-unreachable.ts";
 import { holdingBudgets } from "./unreachable-entries.ts";
+import type { Step } from "./run-steps.ts";
 
 const response = z.object({
   expires_at: z.iso.datetime({ offset: true }).nullable(),
@@ -111,6 +112,8 @@ function requirements(
   const calls = new Map<string, { tool: string; operation: string }>();
   const ids = new Set<string>();
   const amounts: [string, number][] = [];
+  const each = new Map<string, { tool: string; operation: string }>();
+  const runIds = new Set<string>();
   judgeToolCall(stdin, {
     ...options,
     run,
@@ -118,8 +121,13 @@ function requirements(
     budgets: {
       shared: (budget, call, fallback) => {
         const { tool, operation } = call;
-        calls.set(`${tool}.${operation}`, { tool, operation });
+        const name = `${tool}.${operation}`;
+        calls.set(name, { tool, operation });
         ids.add(budget.id);
+        if (budget.per !== "day") {
+          each.set(name, { tool, operation });
+          runIds.add(budget.id);
+        }
         const amount = admissionAmount(budget, call);
         if (
           budget.measure.kind === "sum" &&
@@ -131,8 +139,18 @@ function requirements(
       },
     },
   });
-  return { calls, ids, amounts };
+  return {
+    all: { calls, ids, amounts },
+    /** What a second run of the call is asked for: its budgets for each run. */
+    perRun: {
+      calls: each,
+      ids: runIds,
+      amounts: amounts.filter(([id]) => runIds.has(id)),
+    },
+  };
 }
+
+type Asked = ReturnType<typeof requirements>["all"];
 
 function budgetRequest(
   config: RemoteOptions,
@@ -163,21 +181,41 @@ function budgetRequest(
   );
 }
 
+/** Whether one run's reservation lets the call go on, and what its budgets say. */
+type Reserved = { goesOn: boolean; authority: BudgetAuthority };
+
 /**
  * The call's shared budgets when the control plane didn't answer: each
  * goes ahead uncounted if every one is marked `unreachable: allow`, else
  * the call is held as it always was.
  */
-function unanswered(config: RemoteOptions, ids: Set<string>): BudgetAuthority {
+function unanswered(config: RemoteOptions, ids: Set<string>): Reserved {
   const { reach } = config;
   if (!reach || holdingBudgets(reach.document, ids).length)
-    return unavailable("The control plane could not confirm the reservation.");
+    return {
+      goesOn: false,
+      authority: unavailable(
+        "The control plane could not confirm the reservation.",
+      ),
+    };
   config.onUnanswered?.([...ids]);
   return {
-    shared: (_budget, _call, fallback) => ({ ...fallback, state: "ok" }),
+    goesOn: true,
+    authority: {
+      shared: (_budget, _call, fallback) => ({ ...fallback, state: "ok" }),
+    },
   };
 }
 
+/**
+ * Reserves the call's shared budgets, in the project's run and, when it runs
+ * in another, in that one too: a budget for each run holds in both, as local
+ * ones do. Either refusal refuses the call, and what was claimed before it is
+ * given back with the call's other claims. The control plane reserves every
+ * shared budget on the operations it is sent, so the second request has only
+ * those a budget for each run counts; a daily budget on the same operation
+ * counts the call twice rather than leaving a run out.
+ */
 async function authorityFor(
   {
     stdin,
@@ -191,65 +229,69 @@ async function authorityFor(
   config: RemoteOptions,
   send: typeof fetch,
 ): Promise<BudgetAuthority> {
-  const { run } = runPlacement(event, config.env);
-  const step = run ? stepOf(event, options) : null;
-  const { calls, ids, amounts } = requirements(
+  const { work, project } = callPlaces(event, config.env);
+  const { run } = project ?? work;
+  const step = stepOf(event, options);
+  const { all, perRun } = requirements(
     stdin,
     options,
     run ? { run, step, events: [] } : null,
   );
-  if (!ids.size) return "local";
+  if (!all.ids.size) return "local";
   const key = callKey(options.keyHost ?? options.host ?? "claude-code", event);
-  if (!key || !config.policyDigest)
+  const { policyDigest } = config;
+  if (!key || !policyDigest)
     return unavailable(
       "The host could not identify this call or its policy revision.",
     );
-  try {
-    return await reserved(
-      { key, options, run, step, calls, ids, amounts },
-      { ...config, policyDigest: config.policyDigest },
+  const reserve = (asked: Asked, at: string | null, fingerprint: string) =>
+    reserveIn(
+      asked,
+      { key: fingerprint, run: at, step: at ? step : null },
+      {
+        ...config,
+        policyDigest,
+        agent: options.caller,
+        document: options.document,
+      },
       send,
-    );
-  } catch (error) {
-    if (error instanceof Unanswered && error.because !== "busy")
-      return unanswered(config, ids);
-    if (error instanceof Unanswered)
-      return unavailable(
-        "The control plane is busy with other calls. Retry it.",
-      );
-    throw error;
-  }
+    ).catch((error: unknown) => {
+      if (error instanceof Unanswered && error.because !== "busy")
+        return unanswered(config, asked.ids);
+      if (error instanceof Unanswered)
+        return {
+          goesOn: false,
+          authority: unavailable(
+            "The control plane is busy with other calls. Retry it.",
+          ),
+        };
+      throw error;
+    });
+  const first = await reserve(all, run, key);
+  if (!first.goesOn || work.run === run || !perRun.ids.size)
+    return first.authority;
+  const second = await reserve(perRun, work.run, `${key}#work`);
+  return second.goesOn ? first.authority : second.authority;
 }
 
-/** Reserves the call's shared budgets and starts its lease. */
-async function reserved(
-  {
-    key,
-    options,
-    run,
-    step,
-    calls,
-    ids,
-    amounts,
-  }: {
-    key: string;
-    options: LocalHookOptions;
-    run: string | null;
-    step: ReturnType<typeof stepOf> | null;
-    calls: Map<string, { tool: string; operation: string }>;
-    ids: Set<string>;
-    amounts: [string, number][];
+/** One run's reservation, started: a claim, or why there is none. */
+async function reserveIn(
+  { calls, ids, amounts }: Asked,
+  { key, run, step }: { key: string; run: string | null; step: Step | null },
+  config: RemoteOptions & {
+    policyDigest: string;
+    agent?: string;
+    document: LocalHookOptions["document"];
   },
-  config: RemoteOptions & { policyDigest: string },
   send: typeof fetch,
-): Promise<BudgetAuthority> {
+): Promise<Reserved> {
   const answer = await budgetRequest(
     config,
     "reserve",
     {
       call_fingerprint: key,
       policy_digest: config.policyDigest,
-      agent: options.caller,
+      agent: config.agent,
       calls: [...calls.values()],
       budget_ids: [...ids],
       ...(amounts.length ? { amounts: Object.fromEntries(amounts) } : {}),
@@ -259,24 +301,25 @@ async function reserved(
   );
   if (!answer.ok) throw new Error("Reservation failed");
   const reply = response.parse(await answer.json());
-  if (!canStart(reply, ids)) return fromReply(reply, ids);
+  const authority = fromReply(reply, ids);
+  if (!canStart(reply, ids)) return { goesOn: false, authority };
   // Reserved, the control plane answered: a start it doesn't answer blocks.
-  const claim = await startLease(
-    { ...config, policyDigest: config.policyDigest, agent: options.caller },
-    key,
-    reply.expires_at,
-    send,
-  ).catch((error: unknown) => {
-    if (error instanceof Unanswered) return null;
-    throw error;
-  });
+  const claim = await startLease(config, key, reply.expires_at, send).catch(
+    (error: unknown) => {
+      if (error instanceof Unanswered) return null;
+      throw error;
+    },
+  );
   if (!claim)
-    return unavailable("The shared budget execution claim was refused.");
+    return {
+      goesOn: false,
+      authority: unavailable("The shared budget execution claim was refused."),
+    };
   const readings = readingFields(
-    limitsOf(options.document).filter(({ id }) => ids.has(id)),
+    limitsOf(config.document).filter(({ id }) => ids.has(id)),
   );
   config.onClaim?.({ ...claim, readings });
-  return fromReply(reply, ids);
+  return { goesOn: true, authority };
 }
 
 function canStart(

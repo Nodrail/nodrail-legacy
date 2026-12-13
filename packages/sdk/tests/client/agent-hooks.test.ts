@@ -4,11 +4,8 @@ import { join, resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { resolveConnection } from "../../src/client/connection";
 import { isSafeUrl } from "../../src/client/index";
-import {
-  describeToolCall,
-  HOOK_VERSION,
-  runHook,
-} from "../../src/client/hooks";
+import { describeToolCall, HOOK_VERSION } from "../../src/client/hooks";
+import { runHook } from "../support/cloud-hook.ts";
 import { SDK_VERSION } from "../../src/client/sdk";
 import {
   claudeCodeHooks,
@@ -197,6 +194,7 @@ describe("the hook as Codex runs it", () => {
       JSON.stringify({
         hook_event_name: "PostToolUse",
         tool_use_id: "call_1",
+        cwd: tmpdir(),
         tool_response: { exit_code: 1 },
       }),
       env,

@@ -6,7 +6,8 @@ import type { JsonValue } from "./protocol.ts";
 /** Inputs larger than this are only fingerprinted, never sent. */
 export const MAX_INLINE_INPUT = 16 * 1024;
 
-const REDACTED = "[redacted]";
+/** What is shown where a secret was. */
+export const HIDDEN = "[redacted]";
 // A bare "key" is too common to hide, but OPENAI_KEY or private-key isn't.
 const sensitiveWord =
   /token|secret|passw(?:or)?d|pwd|api[_-]?key|[_-]keys?$|credential|authorization/i;
@@ -29,44 +30,49 @@ function basicValue(found: string, scheme: string, value: string) {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     // eslint-disable-next-line no-control-regex
     if (text.includes(":") && !/[\u0000-\u001f\u007f]/.test(text))
-      return `${scheme} ${REDACTED}`;
+      return `${scheme} ${HIDDEN}`;
   } catch {
     // Not base64, or not text: a word, not a credential.
   }
   return found;
 }
 
-const secretPatterns: [RegExp, string | typeof basicValue][] = [
+const secretPatterns: [RegExp, string | typeof basicValue, string?][] = [
   // A whole header value, whatever scheme it uses.
   [
     /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(\s*:\s*)[^'"\n]+/gi,
-    `$1$2${REDACTED}`,
+    `$1$2${HIDDEN}`,
   ],
-  [/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${REDACTED}`],
+  [/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${HIDDEN}`],
   // Basic credentials: the scheme, in any case, then base64 of
   // user:password. A word of prose after "basic" isn't that, so a value is
   // hidden only when it decodes to text holding a colon (see basicValue).
   // After `Authorization:` the header pattern above has already hidden any
   // scheme's value.
   [/\b(basic)[ \t]+([A-Za-z0-9+/=]+)/gi, basicValue],
-  [/([?&](?:key|sig|signature|auth|code)=)[^&\s'"]+/gi, `$1${REDACTED}`],
-  [/(\s-u\s+)[^\s:]+:\S+/g, `$1${REDACTED}`],
-  [/\b(mysql|mysqldump|mariadb)\b([^|;&\n]*\s-p)[^\s]+/g, `$1$2${REDACTED}`],
-  [/(\/\/)[^/\s:@]+:[^/\s@]+@/g, `$1${REDACTED}@`],
+  [/([?&](?:key|sig|signature|auth|code)=)[^&\s'"]+/gi, `$1${HIDDEN}`],
+  [/(\s-u\s+)[^\s:]+:\S+/g, `$1${HIDDEN}`],
+  // Avoid searching the remaining text after each program name without -p.
+  [
+    /\b(mysql|mysqldump|mariadb)\b([^|;&\n]*\s-p)[^\s]+/g,
+    `$1$2${HIDDEN}`,
+    "-p",
+  ],
+  [/(\/\/)[^/\s:@]+:[^/\s@]+@/g, `$1${HIDDEN}@`],
   // Known token shapes, found anywhere: a shell joins 0'ghp_…'_ into one word,
   // and the token must still be found inside it.
   [
     /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+)/g,
-    REDACTED,
+    HIDDEN,
   ],
   // sk- and sk_ are common inside ordinary words (task-…), so they need no
   // letter or digit just before them.
-  [/(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g, REDACTED],
+  [/(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g, HIDDEN],
   // Stripe, GitLab, Google and npm.
-  [/(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}/g, REDACTED],
+  [/(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}/g, HIDDEN],
   [
     /glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}/g,
-    REDACTED,
+    HIDDEN,
   ],
 ];
 
@@ -104,7 +110,7 @@ function redactNamedValues(text: string) {
     valueAt.lastIndex = at;
     const value = valueAt.exec(text);
     if (!value) continue;
-    shown += text.slice(copied, at) + REDACTED;
+    shown += text.slice(copied, at) + HIDDEN;
     copied = at + value[0].length;
   }
   return shown + text.slice(copied);
@@ -131,8 +137,10 @@ export function bounded(value: string) {
  */
 export const redact = (value: string) =>
   secretPatterns.reduce(
-    (current, [pattern, replacement]) =>
-      current.replace(pattern, replacement as string),
+    (current, [pattern, replacement, requiredText]) =>
+      requiredText && !current.includes(requiredText)
+        ? current
+        : current.replace(pattern, replacement as string),
     redactNamedValues(bounded(value)),
   );
 
@@ -167,7 +175,7 @@ export function redactJson(value: unknown): JsonValue {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        isSensitiveKey(key) ? REDACTED : redactJson(item),
+        isSensitiveKey(key) ? HIDDEN : redactJson(item),
       ]),
     );
   return value as JsonValue;

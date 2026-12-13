@@ -20,6 +20,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
+import { hookWait } from "./hook-guard.ts";
 import {
   DIFF_FLAGS,
   gitEnvironment,
@@ -272,7 +273,7 @@ export function readWorkRevision(
   cwd: string,
   options: ReadOptions = {},
 ): ReadResult {
-  const deadline = Date.now() + (options.budgetMs ?? TOTAL_MS);
+  const deadline = Date.now() + hookWait(options.budgetMs ?? TOTAL_MS);
   const steps = reading(cwd);
   let next = steps.next();
   while (!next.done) {

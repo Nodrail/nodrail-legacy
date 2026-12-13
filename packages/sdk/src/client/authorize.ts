@@ -22,6 +22,8 @@ export type AuthorizeOptions = {
    * (unknown), never left out or guessed. Without a reader nothing is sent.
    */
   subject?: SubjectReader | null;
+  /** Only count it in this run (`action.count_only`): another judges its gates. */
+  countOnly?: boolean;
 };
 
 /** Checks the server described the very call that is about to be made. */
@@ -38,7 +40,7 @@ async function resolve(
   client: NodrailClient,
   descriptor: ActionDescriptor,
   key: string,
-  { run, subject, agent }: AuthorizeOptions,
+  { run, subject, agent, countOnly }: AuthorizeOptions,
 ): Promise<Decision> {
   if (!isPlainJson(descriptor.params)) throw new Blocked("INVALID_ACTION");
   const read = () =>
@@ -46,6 +48,7 @@ async function resolve(
   const status = await client.submit(descriptor, key, run, {
     subject: read(),
     agent,
+    countOnly,
   });
   // Pause denials can carry redacted digests. A READY response still requires the full descriptor.
   if (status.code !== "DENIED" || status.reason !== "agent_paused")
@@ -56,7 +59,7 @@ async function resolve(
     throw new Blocked(status.code, status.reference, status.reason);
 
   // Read again: the work may have changed since the call was submitted.
-  const permit = await client.permit(status, read());
+  const permit = await client.permit(status, read(), { countOnly });
   return {
     allowed: true,
     actionId: permit.action_id,

@@ -152,6 +152,7 @@ function setup(
       {
         env: { ...env, ...at.env },
         self: [join(root, "detached-sender.test.mjs")],
+        cwd: root,
         readStdin: async () =>
           JSON.stringify({ session_id: "session-1", cwd: root, ...input }),
         write: (text) => {

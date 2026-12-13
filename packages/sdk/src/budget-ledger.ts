@@ -12,6 +12,7 @@
 //   unknown, and unknown holds.
 // - `across: environment` needs the shared online authority: locally it
 //   holds every call it covers.
+import { countsOperation } from "./commands.ts";
 import type { ContractValues } from "./evaluator.ts";
 import { dayWindow } from "./budget-windows.ts";
 import {
@@ -98,7 +99,10 @@ export function covers(budget: NumericBudget, call: BudgetCall, agent: string) {
       (call.tool === "claude-code" || call.tool === "codex") &&
       call.operation === "agent"
     );
-  return measure.tool === call.tool && measure.operation === call.operation;
+  return (
+    measure.tool === call.tool &&
+    countsOperation(measure.operation, call.operation)
+  );
 }
 
 /** The amount a call adds before it runs, or null when it can't be known. */

@@ -3,6 +3,7 @@
 // the slot, never for a person. The hook asks before the run lock, so a
 // waiting call stalls no other event of its run; each try is a fresh
 // admission under the lease store's lock, which is never held while waiting.
+import { hookTurnWait } from "./hook-guard.ts";
 import {
   limitPer,
   runLimitReason,
@@ -84,7 +85,7 @@ export function admitWaiting<T extends { full: FullLease[] }>(
     wait: seconds,
     outcome,
   });
-  const deadline = began + seconds * 1000;
+  const deadline = began + hookTurnWait(seconds * 1000);
   let at = clock();
   let seen = result.full;
   while (Date.now() < deadline) {

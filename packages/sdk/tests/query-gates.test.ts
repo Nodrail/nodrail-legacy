@@ -8,7 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
+  openSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -35,7 +35,7 @@ vi.mock("node:fs", async (original) => {
   return {
     ...fs,
     readdirSync: vi.fn(fs.readdirSync),
-    readFileSync: vi.fn(fs.readFileSync),
+    openSync: vi.fn(fs.openSync),
     statSync: vi.fn(fs.statSync),
   };
 });
@@ -395,13 +395,13 @@ describe("the hook's read of the ledger", () => {
     const document = two as Parameters<typeof historyReader>[0];
     const calls = (step: unknown) =>
       vi
-        .mocked(step as typeof readFileSync)
+        .mocked(step as typeof openSync)
         .mock.calls.filter(([file]) => String(file).startsWith(ledger)).length;
-    vi.mocked(readFileSync).mockClear();
+    vi.mocked(openSync).mockClear();
     vi.mocked(statSync).mockClear();
     vi.mocked(readdirSync).mockClear();
     expect(decide(historyReader(document, ledger)).outcome).toBe("allow");
-    expect(calls(readFileSync)).toBe(100);
+    expect(calls(openSync)).toBe(100);
     expect(calls(readdirSync)).toBe(1);
     // Each file's time, and again that of each one opened.
     expect(calls(statSync)).toBe(1_100);

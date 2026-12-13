@@ -2,6 +2,7 @@ import "server-only";
 import { descriptorDigest, type ActionDescriptor } from "@nodrail/sdk/protocol";
 import {
   MAIN_AGENT,
+  type PolicyDocument,
   type Descriptor,
   type SimulationResult,
 } from "@nodrail/sdk";
@@ -24,6 +25,32 @@ export async function activePolicy(context: RuntimeContext) {
   return {
     policyVersionId: active.policy_version_id,
     ...(await versionPolicy(context, active.policy_version_id)),
+  };
+}
+
+/**
+ * A version as a call that is only counted is judged by: its stops, loop
+ * guards and the budgets of its run. Its gates are about the work of the run
+ * it runs in, and a day's budget across the environment counts it there.
+ */
+export function countedPolicy(
+  policy: ActivePolicy,
+  countOnly: boolean | undefined,
+): ActivePolicy {
+  const { document } = policy;
+  if (!countOnly || document.version === 1) return policy;
+  const counted = { ...document, gates: [] };
+  return {
+    ...policy,
+    document:
+      "limits" in counted
+        ? ({
+            ...counted,
+            limits: counted.limits.filter(
+              ({ per, across }) => !(per === "day" && across === "environment"),
+            ),
+          } as PolicyDocument)
+        : counted,
   };
 }
 
