@@ -119,10 +119,9 @@ const actionAgent = `CASE WHEN to_jsonb(i)->>'enrollment_project_id' IS NULL THE
  * (a `failures` loop guard): each action's first reported outcome too, after
  * the rest; a guard joins it to its action by key, not by place.
  *
- * Where the run misses something (`unrecorded_seq`), steps begun before it
- * come without their start. A gate takes no finish whose start it doesn't
- * see, so what is missing, a change or a later `fail`, can't open one: the
- * review has to be done again.
+ * Where a report of the run was refused (`unrecorded_seq`), steps begun
+ * before it come without their start. A gate takes no finish whose start it
+ * doesn't see, so those reviews have to be done again.
  */
 export async function runEvents(
   { manager, workspaceId }: Scope,

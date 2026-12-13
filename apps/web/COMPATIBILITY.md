@@ -68,6 +68,30 @@ does so only to a server that lists `run.unanswered` in the `features` of
 - Run the `SharedLimitsAndSignedAnswers` migration before upgrading the
   server: it makes the table they are kept in.
 
+## Reports the server refused
+
+When the server refuses a step or a call a machine reported, for whatever
+reason, it marks the run there. Reviews that began before the mark have to be
+repeated before a gate counts them. The gate's explanation and the run's page
+say when the report was refused and why. A report sent again marks its run
+once.
+
+- **Run the `RunGaps` migration before deploying this server.** On a database
+  without it, every call the server decides in a run, under a policy with
+  gates or budgets, fails with a 503, and so does the run's page. A report the
+  server would refuse gets a 503 too, so it waits in the machine's queue with
+  everything behind it. The migration only adds nullable columns to `runs`,
+  and the server before it goes on serving on the new schema. Going up or down
+  waits at most 3 seconds for the table, and then fails having changed
+  nothing: run it again.
+- **To roll back, redeploy the server before it and leave the schema.** That
+  server neither sets nor reads marks. Reverting the migration forgets them.
+- **Over the month's allowance,** steps and calls are refused, so the runs
+  they belong to wait for new reviews, and those can be refused too until the
+  allowance resets or is raised. Runs with nothing refused are as before.
+- `GET /api/v1/runs/{id}` gains `refused`: the latest refused report's `at`
+  and `code`, or `null`.
+
 ## Engine level 13 and the tables it builds on
 
 The `SharedLimitsAndSignedAnswers` migration adds `active_calls`,

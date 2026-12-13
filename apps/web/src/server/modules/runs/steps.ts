@@ -35,7 +35,6 @@ import {
   liveRunPolicyIn,
   type Place,
   type ReceiptRecord,
-  type RunPolicy,
 } from "./history";
 import { nextSeq, orGap, requireWholeText } from "./gaps";
 
@@ -378,23 +377,20 @@ export async function recordStep(
   context: RuntimeContext,
   rawInput: unknown,
 ): Promise<StepAnswer> {
-  const input = parseInput(stepInput, rawInput);
-  const caller = await runtimeCaller(context, input.agent);
-  await touch(caller.context);
-  const policy = await runPolicyForStep(caller, input.policy_digest);
-  return orGap(caller.context, input.run.key, () =>
-    storeStep(caller, input, policy),
-  );
+  return orGap(context, [rawInput], () => storeStep(context, rawInput));
 }
 
 async function storeStep(
-  caller: Awaited<ReturnType<typeof runtimeCaller>>,
-  input: Input,
-  policy: RunPolicy | null,
+  context: RuntimeContext,
+  rawInput: unknown,
 ): Promise<StepAnswer> {
+  const input = parseInput(stepInput, rawInput);
   requireWholeText(input);
-  const { context } = caller;
+  const caller = await runtimeCaller(context, input.agent);
+  context = caller.context;
   input.step = callerStep(caller, input.step);
+  await touch(context);
+  const policy = await runPolicyForStep(caller, input.policy_digest);
   const place = await enterRun(context, input.run, policy !== null);
   const current = await ensureStep(context, place.runId, input.step, true);
   const where = [context.workspaceId, place.runId, input.step.id];

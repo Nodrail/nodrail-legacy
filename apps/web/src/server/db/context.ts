@@ -64,6 +64,8 @@ const statusFor: Record<ErrorCode, number> = {
 
 export class AppError extends Error {
   readonly status: number;
+  /** What was done before it was thrown is kept: see `withRuntime`. */
+  commits = false;
   /** `detail`: safe words for the caller, sent as the error's `message`. */
   constructor(
     readonly code: ErrorCode,
@@ -78,14 +80,14 @@ export class AppError extends Error {
 export class RecordedAccessDenial extends AppError {
   constructor(detail: string) {
     super("FORBIDDEN", detail);
+    this.commits = true;
   }
 }
 
 /**
  * Input no row can hold: it fails however often it is sent, so it is the
  * caller's to change, never a fault to try again. `cause`: what the database
- * said, when it was the one to refuse. Commits what was done first (the
- * run's mark that something is missing, `orGap`).
+ * said, when it was the one to refuse.
  */
 export class UnstorableInput extends AppError {
   constructor(cause?: unknown) {

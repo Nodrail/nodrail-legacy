@@ -1,4 +1,4 @@
-import { Check, Entity, Index, Unique, type Relation } from "typeorm";
+import { Check, Column, Entity, Index, Unique, type Relation } from "typeorm";
 import {
   Clock,
   Fk,
@@ -66,11 +66,16 @@ export class Run {
   @OptionalText() stopReason!: string | null;
   @OptionalText() stoppedByGuard!: string | null;
   /**
-   * The place of the latest step or change the server refused because no row
-   * can hold it: what happened there is missing, so no review begun before
-   * it opens a gate (`runEvents`).
+   * The place of the latest report of this run the server refused: what it
+   * said is missing, so no review begun before it counts (`runEvents`). With
+   * when, and the error's code. Set by `markGap` alone.
    */
   @OptionalSeq() unrecordedSeq!: string | null;
+  @OptionalTime() unrecordedAt!: Date | null;
+  @OptionalText() unrecordedCode!: string | null;
+  /** The refused reports' digests, newest first: each marks the run once. */
+  @Column({ type: "bigint", array: true, nullable: true })
+  unrecordedItems!: string[] | null;
   /** Its shared keys (`{"issue": "ENG-123"}`), as its hook last sent them. */
   @Keys() keys!: Record<string, string>;
   @Fk(() => Environment, inWorkspace("environment_id"))

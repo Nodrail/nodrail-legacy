@@ -782,8 +782,7 @@ describe("the sender", () => {
     },
   );
 
-  // A review sent after the change that followed it would read as a review of
-  // that change, and open the server's gate (run-gaps.test.ts in apps/web).
+  // The server's gates read a run in the order its reports arrive.
   test.each(["qa", "reviewer", "dev"])(
     "a fault on one step alone (%s's) lets nothing past it: the order is kept",
     async (failing) => {
