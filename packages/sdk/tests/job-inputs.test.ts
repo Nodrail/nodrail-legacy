@@ -809,6 +809,18 @@ describe("the agent's revision on its steps", () => {
     expect(JSON.stringify(span)).toContain("nodrail.agent.revision");
   });
 
+  test("a step's text is sent as a database can hold it", () => {
+    const sent = (event: Parameters<typeof stepItem>[1]) =>
+      stepItem("r\0", event, { policyDigest: null, document })!.item;
+    const step = { id: "s\u2400\ufffd" };
+    const finished = { ...finish(AFTER), step: "s\0\ud83d" } as const;
+    expect(sent(finished)).toMatchObject({ run: { key: "r\u2400" }, step });
+    const { agent, at } = finished;
+    expect(
+      sent({ type: "step.started", step: finished.step, agent, at }),
+    ).toMatchObject({ step });
+  });
+
   test("the hook reads it from beside the effective policy, by agent", () => {
     const project = mkdtempSync(join(tmpdir(), "nodrail-revisions-"));
     mkdirSync(join(project, ".nodrail"));

@@ -1,3 +1,4 @@
+import { gapText } from "@/contracts/v1/runs";
 import { render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import RunPage from "@/app/(product)/app/[workspace]/[environment]/activity/runs/[run]/page";
@@ -40,6 +41,7 @@ const run: RunDetailDto & RunOverviewDto = {
   guards: [],
   overlaps: [],
   timeline: [],
+  refused: { at, code: "INVALID_INPUT" },
   unanswered: {
     total: 1,
     calls: [
@@ -54,7 +56,7 @@ const run: RunDetailDto & RunOverviewDto = {
   },
 };
 
-test("a run's page shows the calls that went ahead unanswered", async () => {
+test("a run's page shows the calls that went ahead unanswered, and the report refused", async () => {
   read.page.mockResolvedValue({ run, canManage: false });
   render(
     await RunPage({
@@ -69,4 +71,7 @@ test("a run's page shows the calls that went ahead unanswered", async () => {
   expect(
     screen.getByRole("region", { name: "Unanswered calls" }),
   ).toHaveTextContent("outbox.publish");
+  expect(
+    screen.getByRole("region", { name: "Refused report" }),
+  ).toHaveTextContent(gapText(run.refused!));
 });
