@@ -15,6 +15,7 @@ import {
   type ReceiptContract,
 } from "../src/shapes/index";
 import { anyHeader, readHeaderBlock } from "../src/shapes/values";
+import { expectGrowth } from "./support/growth";
 
 /** Each agent's receipt contract from a workspace's declarations. */
 function contracts(manifest: unknown, agents: Record<string, string>) {
@@ -561,57 +562,54 @@ describe("boundaries", () => {
     );
   });
 
-  test("long entry spacing and verdict words finish within the timing budget", () => {
-    const spaces = " ".repeat(6_000);
-    const headline = "RECEIPT qa";
-    const valid = `${headline}\nresult: ${spaces}PASS!!!\nissue: x`;
-    const punctuated = `${headline}\nresult: PASS${"!".repeat(7_000)}x\nissue: x`;
-    const started = performance.now();
-    const entries = readHeaderBlock(valid, (line) =>
-      line === headline ? "qa" : null,
-    );
-    const reading = readContractReceipt(punctuated, contract, "qa");
-    expect(performance.now() - started).toBeLessThan(100);
-    expect(entries?.entries).toEqual([
+  const title = "RECEIPT qa";
+  const block = (message: string) =>
+    readHeaderBlock(message, (line) => (line === title ? "qa" : null), 16_384);
+
+  test("long entry spacing and verdict words take time in proportion to it", () => {
+    const valid = (size: number, turn = 0) =>
+      `${title}\nresult: ${" ".repeat(size)}PASS!!!\nissue: x${turn}`;
+    const punctuated = (size: number, turn = 0) =>
+      `${title}\nresult: PASS${"!".repeat(size)}x\nissue: x${turn}`;
+    const judge = (message: string) =>
+      readContractReceipt(message, contract, "qa");
+    expect(block(valid(6_000))?.entries).toEqual([
       ["result", "PASS!!!"],
-      ["issue", "x"],
+      ["issue", "x0"],
     ]);
-    expect(reading.state).toBe("invalid");
+    expect(judge(punctuated(7_000)).state).toBe("invalid");
+    expectGrowth({ size: 6_000, input: valid, run: block });
+    expectGrowth({ size: 7_000, input: punctuated, run: judge });
   });
 
   test("long entry spacing before an internal line separator fails quickly", () => {
-    const title = "RECEIPT qa";
-    const line = `result:${" ".repeat(12_000)}PASS\u2028extra`;
-    const started = performance.now();
-    const block = readHeaderBlock(`${title}\n${line}`, (text) =>
-      text === title ? "qa" : null,
-    );
-    expect(performance.now() - started).toBeLessThan(100);
-    expect(block).toBeNull();
+    const separated = (size: number, turn = 0) =>
+      `${title}\nresult:${" ".repeat(size)}PASS\u2028extra${turn}`;
+    expect(block(separated(12_000))).toBeNull();
+    expectGrowth({ size: 12_000, input: separated, run: block });
   });
 
   test("unknown keys and long continuation spacing retain the block's rules", () => {
-    const spaces = " ".repeat(7_000);
-    const head = "RECEIPT qa";
-    const message = `${head}\nresult: PASS\n\nUnknown key:${spaces}x\nissue:\n- ${spaces}continued`;
-    const started = performance.now();
-    const block = readHeaderBlock(
-      message,
-      (line) => (line === head ? "qa" : null),
-      16_384,
-    );
-    expect(performance.now() - started).toBeLessThan(100);
-    expect(block?.entries).toEqual([
+    const spaced = (size: number, turn = 0) => {
+      const spaces = " ".repeat(size);
+      return `${title}\nresult: PASS\n\nUnknown key:${spaces}x\nissue:\n- ${spaces}continued${turn}`;
+    };
+    expect(block(spaced(7_000))?.entries).toEqual([
       ["result", "PASS"],
-      ["issue", "continued"],
+      ["issue", "continued0"],
     ]);
+    expectGrowth({ size: 7_000, input: spaced, run: block });
   });
 
   test("200,000 characters before a header take no time", () => {
-    const message = `${"RECEIPT qa\nx\n".repeat(20_000)}RECEIPT qa\nresult: PASS\nissue: x\n`;
-    const started = performance.now();
-    expect(readContractReceipt(message, contract, "qa").state).toBe("valid");
-    expect(performance.now() - started).toBeLessThan(200);
+    const after = (size: number, turn = 0) =>
+      `${`${title}\nx\n`.repeat(size)}${title}\nresult: PASS\nissue: x${turn}\n`;
+    const judge = (message: string) =>
+      readContractReceipt(message, contract, "qa");
+    expect(judge(after(20_000)).state).toBe("valid");
+    // Past the end that is read, and as much as is read whole.
+    for (const size of [20_000, 1_200])
+      expectGrowth({ size, input: after, run: judge });
   });
 });
 

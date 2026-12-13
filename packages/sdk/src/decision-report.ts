@@ -32,6 +32,7 @@ import { decisionDenial, denialRule } from "./host-denial.ts";
 import { parseEvent, type StepReport } from "./local-hook.ts";
 import { stepItem } from "./decision-steps.ts";
 import type { RunEvent } from "./runs.ts";
+import { storable } from "./storable.ts";
 import { limitsOf, type PolicyDocument } from "./policies.ts";
 import {
   readOutcomeFields,
@@ -234,7 +235,7 @@ export function decisionItem(
   const verdict = reportedVerdict(observed);
   const { denial, ruleId } = deniedBy(observed, verdict);
   const reason = judged.refusal ?? judged.decision?.explanation;
-  return {
+  return storable({
     ...decisionMarkers(judged.action.tool, event, pausedAgents),
     ...decisionDescriptor(
       judged.action,
@@ -255,7 +256,7 @@ export function decisionItem(
     decided_at: (input.now ?? new Date()).toISOString(),
     policy_digest: input.policyDigest,
     ...(run ? { run: decisionRun(run, step, agent, keys) } : {}),
-  };
+  });
 }
 
 /** PostToolUse ran it; PostToolUseFailure says it failed. Else null. */

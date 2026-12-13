@@ -1,8 +1,8 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
-import { describeError } from "@/server/log";
-import { AppError } from "@/server/db/context";
+import { describeError, logUnstorable, safePath } from "@/server/log";
+import { AppError, isUnstorable } from "@/server/db/context";
 
 /**
  * What the runtime API and the personal API share: bearer tokens only, JSON
@@ -48,18 +48,31 @@ export async function readBody(
   }
 }
 
-/** Runs one API call and answers in the shared shape, whatever happens. */
+/** A request's method and path, as a log names it. */
+export const routeOf = (request: NextRequest) =>
+  `${request.method} ${safePath(request.nextUrl.pathname)}`;
+
+/**
+ * Runs one API call and answers in the shared shape, whatever happens.
+ * `route` names it in the log where `label` names many.
+ */
 export async function answer(
   label: string,
-  run: () => Promise<unknown>,
+  run: (requestId: string) => Promise<unknown>,
+  route = label,
 ): Promise<NextResponse> {
   const requestId = randomUUID();
   try {
-    const body = await run();
+    const body = await run(requestId);
     return body instanceof NextResponse
       ? body
       : NextResponse.json(body, { headers: privateHeaders });
   } catch (error) {
+    if (isUnstorable(error)) {
+      logUnstorable({ route, requestId }, error);
+      const { code, status } = new AppError("INVALID_INPUT");
+      return failure(code, status, requestId);
+    }
     if (error instanceof AppError) {
       // Not a fault, but an integration that keeps one run key too long.
       if (error.code === "RUN_TOO_LONG")

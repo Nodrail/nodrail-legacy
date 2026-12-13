@@ -20,6 +20,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { shellDirectories } from "../src/shell-directories.ts";
 import { setupLift, touchedData, touchedSetup } from "../src/rules-guard.ts";
 import { movedRefusal } from "../src/unknown-folder.ts";
+import { expectGrowth } from "./support/growth.ts";
 
 const SKILL = "agents/skills/qa/SKILL.md";
 
@@ -234,22 +235,27 @@ test("names the word that could reach the setup", () => {
   expect(movedRefusal('cd "$X" && pnpm test', sub, guard)).toBeNull();
 });
 
+const cds = (count: number) =>
+  Array.from({ length: count }, (_, index) => `cd d${index}`);
+// As many moves as are followed, and many more, which are judged unread.
 test.each([
-  [
-    "40 chained cds",
-    Array.from({ length: 40 }, (_, i) => `cd d${i}`).join(" && ") +
-      " && rm nodrail.yaml",
-  ],
-  ["4000 -C options", Array.from({ length: 4000 }, () => "-C x").join(" ")],
-  [
-    "a loop of 40 cds",
-    `for i in 1; do ${Array.from({ length: 40 }, (_, i) => `cd d${i}`).join("; ")}; done; ls`,
-  ],
-])("judges %s in under 200 ms", (_name, command) => {
-  const start = performance.now();
-  refused(command, sub);
-  expect(performance.now() - start).toBeLessThan(200);
-});
+  ["chained cds, each followed", 32, (n) => cds(n).join(" && ")],
+  ["chained cds, too many to follow", 400, (n) => cds(n).join(" && ")],
+  ["-C options", 4000, (n) => "-C x ".repeat(n)],
+  ["a loop of cds, each followed", 32, (n) => `${cds(n).join("; ")}; done`],
+  ["a loop of too many cds", 400, (n) => `${cds(n).join("; ")}; done`],
+] satisfies [string, number, (size: number) => string][])(
+  "judges %s in time that grows no faster than the line",
+  (name, size, line) => {
+    const loop = name.startsWith("a loop");
+    expectGrowth({
+      size,
+      input: (count, turn) =>
+        `${loop ? "for i in 1; do " : ""}${line(count)} ; rm nodrail.yaml ${turn}`,
+      run: (command) => refused(command, sub),
+    });
+  },
+);
 
 test("the folders a line can be in, each from the ones before it", () => {
   expect(shellDirectories("ls", sub)).toEqual({

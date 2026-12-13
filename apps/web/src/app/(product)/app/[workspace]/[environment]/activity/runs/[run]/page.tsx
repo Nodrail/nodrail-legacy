@@ -10,6 +10,7 @@ import {
 import { TelemetryBudgets } from "@/features/policies/components/telemetry-budgets";
 import { RunJobPanel } from "@/features/runs/components/run-job-panel";
 import { RunTimeline } from "@/features/runs/components/run-timeline";
+import { RunRefusedNote } from "@/features/runs/components/run-refused-note";
 import { RunUnansweredPanel } from "@/features/runs/components/run-unanswered-panel";
 import { RunUsagePanel } from "@/features/usage/components/run-usage-panel";
 import { RunStopControl } from "@/features/stops/components/run-stop-control";
@@ -69,6 +70,7 @@ export default async function RunPage({
           run={run}
           canManage={canManage}
         />
+        <RunRefusedNote refused={run.refused} />
         <RunJobPanel job={run.job} base={base} />
         <div data-tour="run-timeline">
           <Card

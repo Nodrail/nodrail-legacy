@@ -8,6 +8,7 @@ import {
   renderPolicies,
   type CompileResult,
 } from "../src/yaml";
+import { expectGrowth } from "./support/growth";
 
 const yaml = (text: string, name = "rules.yaml") => ({ name, text });
 
@@ -281,18 +282,17 @@ describe("lists and macros", () => {
 describe("files built to do harm or nothing", () => {
   test("nested macros stop at the limit instead of filling memory", () => {
     const fan = Array.from({ length: 20 }, () => "    - macro: m").join("\n");
-    let text =
-      "- macro: m0\n  condition:\n    - { field: a, op: eq, value: 1 }\n";
-    for (let level = 1; level < 12; level += 1)
-      text += `- macro: m${level}\n  condition:\n${fan.replaceAll("macro: m", `macro: m${level - 1}`)}\n`;
-    text +=
-      "- rule: R\n  command: ls\n  condition:\n    - macro: m11\n  effect: deny\n";
-    const started = performance.now();
-    const issues = issuesOf(compile(text));
-    expect(performance.now() - started).toBeLessThan(1000);
+    const nested = (levels: number, turn = 0) => {
+      let text = `- macro: m0\n  condition:\n    - { field: a, op: eq, value: ${turn} }\n`;
+      for (let level = 1; level < levels; level += 1)
+        text += `- macro: m${level}\n  condition:\n${fan.replaceAll("macro: m", `macro: m${level - 1}`)}\n`;
+      return `${text}- rule: R\n  command: ls\n  condition:\n    - macro: m${levels - 1}\n  effect: deny\n`;
+    };
+    const issues = issuesOf(compile(nested(12)));
     expect(issues.map((issue) => issue.message).join()).toContain(
       "20 conditions",
     );
+    expectGrowth({ size: 12, input: nested, run: compile });
   });
 
   test.each([

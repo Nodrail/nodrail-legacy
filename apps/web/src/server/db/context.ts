@@ -64,6 +64,8 @@ const statusFor: Record<ErrorCode, number> = {
 
 export class AppError extends Error {
   readonly status: number;
+  /** What was done before it was thrown is kept: see `withRuntime`. */
+  commits = false;
   /** `detail`: safe words for the caller, sent as the error's `message`. */
   constructor(
     readonly code: ErrorCode,
@@ -78,6 +80,19 @@ export class AppError extends Error {
 export class RecordedAccessDenial extends AppError {
   constructor(detail: string) {
     super("FORBIDDEN", detail);
+    this.commits = true;
+  }
+}
+
+/**
+ * Input no row can hold: it fails however often it is sent, so it is the
+ * caller's to change, never a fault to try again. `cause`: what the database
+ * said, when it was the one to refuse.
+ */
+export class UnstorableInput extends AppError {
+  constructor(cause?: unknown) {
+    super("INVALID_INPUT");
+    this.cause = cause;
   }
 }
 
@@ -150,6 +165,20 @@ export const isContention = (error: unknown) =>
 
 /** Whether a statement ran past its `statement_timeout`. */
 export const isOutOfTime = (error: unknown) => sqlStateOf(error) === "57014";
+
+/** SQL states for a value that no row can hold. */
+const UNSTORABLE = new Set([
+  "22007", // invalid_datetime_format
+  "22008", // datetime_field_overflow
+  "22009", // invalid_time_zone_displacement_value
+  "22021", // character_not_in_repertoire
+  "22P02", // invalid_text_representation
+  "22P05", // untranslatable_character
+]);
+
+/** Whether the request holds something that no row can. */
+export const isUnstorable = (error: unknown) =>
+  error instanceof UnstorableInput || UNSTORABLE.has(sqlStateOf(error) ?? "");
 
 function translate(error: unknown): unknown {
   const sqlState = sqlStateOf(error);

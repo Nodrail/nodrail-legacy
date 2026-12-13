@@ -11,7 +11,7 @@
 // another value, a run stopped (`nodrail stop`). Changed under one lock and
 // written whole (temporary file, then rename), so a reader never sees half
 // a store; values and session ids are kept only as digests.
-import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { z } from "zod";
 import { type RunLimitCount } from "./coordination-rules.ts";
 import { carryOver, leasesToCarry, type KeyLimitOf } from "./lease-carry.ts";
@@ -19,7 +19,12 @@ import { keepDurations } from "./lease-durations.ts";
 import { LOCK_WAIT_MS } from "./ledger.ts";
 import { LockTakenOver } from "./lock-holder.ts";
 import { withProcessLock } from "./local-lock.ts";
-import { OPEN_MS, openElsewhere, retryWhileOpen } from "./replace-file.ts";
+import {
+  identity,
+  OPEN_MS,
+  openElsewhere,
+  retryWhileOpen,
+} from "./replace-file.ts";
 import { sessionRef } from "./session-ref.ts";
 import { writeWhole } from "./write-whole.ts";
 import {
@@ -27,7 +32,6 @@ import {
   digest,
   fileOf,
   current,
-  entryShape,
   storeShape,
   MAX_LEASES,
   seenOf,
@@ -69,12 +73,6 @@ export function read(file: string): Lease[] {
   }
 }
 
-/** Which store file is in place: none, or its inode, last change and size. */
-const identity = (file: string) => {
-  const state = statSync(file, { throwIfNoEntry: false });
-  return state ? `${state.ino}:${state.mtimeMs}:${state.size}` : "none";
-};
-
 /**
  * Writes the store whole, fenced: only while this process still holds the
  * lock and the store is the one it read, so a writer that stalled past the
@@ -98,7 +96,8 @@ function write(
 /**
  * Changes the store under its lock: `change` returns the leases to keep, or
  * null for none changed, and those whose call ended, whose time is kept.
- * What an earlier nodrail kept is carried in first.
+ * What an earlier nodrail kept is stored first, then deleted from where it
+ * was: a call refused because that failed has taken no place yet.
  */
 function changing<T>(
   directory: string,
@@ -118,7 +117,7 @@ function changing<T>(
   return withProcessLock(
     `${file}.lock`,
     (lock) => {
-      const readAt = identity(file);
+      let readAt = identity(file);
       const fence = () => {
         lock.fence();
         if (identity(file) !== readAt)
@@ -126,16 +125,16 @@ function changing<T>(
             `${file} changed while this nodrail was stalled, so nothing was written. Retry.`,
           );
       };
-      const carried = leasesToCarry(directory)
-        ? carryOver(directory, keyLimits).flatMap((lease) => {
-            const valid = entryShape.safeParse(lease);
-            return valid.success ? [valid.data] : [];
-          })
-        : [];
-      const stored = [...read(file), ...carried];
+      const own = read(file);
+      const earlier = carryOver(directory, own, keyLimits);
+      const stored = [...own, ...earlier.leases];
+      if (stored.length > own.length) {
+        write(file, stored, fence, openMs);
+        readAt = identity(file);
+      }
+      earlier.remove();
       const { leases, result, ended } = change(stored);
       if (leases) write(file, leases, fence, openMs);
-      else if (carried.length) write(file, stored, fence, openMs);
       if (ended?.length) keepDurations(directory, ended, new Date());
       return result;
     },

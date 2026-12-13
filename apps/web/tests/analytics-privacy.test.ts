@@ -11,6 +11,7 @@ import {
   scrubEvent,
   unknownRoute,
 } from "@nodrail/web-shared/analytics/sanitize";
+import { expectGrowth } from "../../../packages/sdk/tests/support/growth";
 import nextConfig from "../next.config";
 
 const origin = "https://nodrail.test";
@@ -28,13 +29,15 @@ function event(
 }
 
 describe("route patterns", () => {
-  test("long runs of separators preserve the route within the timing budget", () => {
-    const separators = "/".repeat(80_000);
-    const started = performance.now();
-    const middle = routePattern(`/invite${separators}abc123`);
-    const trailing = routePattern(`/invite/abc123${separators}`);
-    expect(performance.now() - started).toBeLessThan(100);
-    expect([middle, trailing]).toEqual(["/invite/[token]", "/invite/[token]"]);
+  test("long runs of separators preserve the route, in time that grows no faster than they do", () => {
+    const middle = (size: number, turn = 0) =>
+      `/invite${"/".repeat(size)}abc123${turn}`;
+    const trailing = (size: number, turn = 0) =>
+      `/invite/abc123${turn}${"/".repeat(size)}`;
+    for (const path of [middle, trailing]) {
+      expect(routePattern(path(80_000))).toBe("/invite/[token]");
+      expectGrowth({ size: 80_000, input: path, run: routePattern });
+    }
   });
 
   test.each([

@@ -169,7 +169,20 @@ export type RunDetailDto = RunSummaryDto & {
   timeline: RunEntryDto[];
   /** Calls its machine says went ahead unanswered; null when none may. */
   unanswered: RunUnansweredDto | null;
+  /** The latest report of this run Nodrail refused; null when none was. */
+  refused: RunGapDto | null;
 };
+
+/** A step or call reported in a run that Nodrail refused, and why. */
+export type RunGapDto = { at: string; code: string };
+
+/** Why reviews are needed again, as a gate and the run's page say it. */
+export function gapText({ at, code }: RunGapDto) {
+  const when = `${at.slice(0, 16).replace("T", " ")} UTC`;
+  return code === "QUOTA_EXCEEDED"
+    ? `A report of this run was refused at ${when} because the month's allowance is used up. Review again once it resets or is raised: until then, new reviews can be refused too.`
+    : `A report of this run was refused at ${when} (${code}). Review again.`;
+}
 
 export type RunListDto = { runs: RunSummaryDto[]; nextCursor: string | null };
 

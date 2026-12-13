@@ -449,10 +449,11 @@ for (const [name, outcome] of Object.entries(expected)) {
   // Windows: 98,448 bytes then. Raised from 98,500 when it came to be tried
   // between the clock's ticks too: 98,636 bytes then. It holds the
   // check that a control plane address is a plain host name as well: 98,865
-  // bytes then.
+  // bytes then. Raised from 99,000 when a file it can't read came to be tried
+  // again, and never taken for an empty one: 99,047 bytes then.
   const bundled = readFileSync(join(installed, "nodrail-hook.mjs"), "utf8");
   check(
-    Buffer.byteLength(bundled) <= 99_000,
+    Buffer.byteLength(bundled) <= 99_500,
     `the hook grew to ${Buffer.byteLength(bundled)} bytes`,
   );
   for (const marker of ["ZodError", "YAMLParseError"])
