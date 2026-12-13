@@ -434,8 +434,8 @@ describe("GET /runtime/capabilities", () => {
         "notifications.webhook",
         "step.revision",
         "run.inputs",
-        "evidence.keyed",
         "limit.calls",
+        "evidence.keyed",
       ],
     });
   });
