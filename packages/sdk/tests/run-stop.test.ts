@@ -37,6 +37,7 @@ import {
 } from "../src/run-stop.ts";
 import { cli } from "./run-cli.ts";
 import { connectFolder } from "./support/connected-folder.ts";
+import { expectGrowth } from "./support/growth.ts";
 import { commitAll, hookAnswer, scratchRepo } from "./support/hook-answers.ts";
 
 const GIT_TESTS = 30_000;
@@ -394,11 +395,14 @@ describe("a person stopping a local run", { timeout: GIT_TESTS }, () => {
     );
     // A reason full of spaces that never ends in one is read in linear time.
     const spaced = `a${" \t".repeat(50_000)}b`;
-    const started = performance.now();
     expect(stopRefusal("r", { by: "person", reason: spaced })).toContain(
       "b. A person",
     );
-    expect(performance.now() - started).toBeLessThan(500);
+    expectGrowth({
+      size: 50_000,
+      input: (size, turn) => `a${turn}${" \t".repeat(size)}b`,
+      run: (reason) => stopRefusal("r", { by: "person", reason }),
+    });
     expect(stopRefusal("r", { by: "person", reason: " x .. \n" })).toContain(
       ": x. A person",
     );
