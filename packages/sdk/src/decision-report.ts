@@ -189,11 +189,11 @@ function decisionDescriptor(
     tool: action.tool,
     operation: action.operation,
     resource: includeArguments
-      ? storable(action.resource)
+      ? action.resource
       : { kind: action.resource.kind, id: REDACTED_RESOURCE },
-    params: includeArguments ? storable(action.params) : {},
+    params: includeArguments ? action.params : {},
     ...(includeArguments && reason
-      ? { reason: storable(reason.slice(0, MAX_REASON)) }
+      ? { reason: reason.slice(0, MAX_REASON) }
       : {}),
   };
 }
@@ -233,7 +233,7 @@ export function decisionItem(
   const verdict = reportedVerdict(observed);
   const { denial, ruleId } = deniedBy(observed, verdict);
   const reason = judged.refusal ?? judged.decision?.explanation;
-  return {
+  return storable({
     ...decisionMarkers(judged.action.tool, event, pausedAgents),
     ...decisionDescriptor(
       judged.action,
@@ -254,7 +254,7 @@ export function decisionItem(
     decided_at: (input.now ?? new Date()).toISOString(),
     policy_digest: input.policyDigest,
     ...(run ? { run: decisionRun(run, step, agent, keys) } : {}),
-  };
+  });
 }
 
 /** PostToolUse ran it; PostToolUseFailure says it failed. Else null. */

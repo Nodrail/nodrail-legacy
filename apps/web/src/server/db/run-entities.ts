@@ -65,6 +65,12 @@ export class Run {
   @OptionalUuid() stoppedBy!: string | null;
   @OptionalText() stopReason!: string | null;
   @OptionalText() stoppedByGuard!: string | null;
+  /**
+   * The place of the latest step or change the server refused because no row
+   * can hold it: what happened there is missing, so no review begun before
+   * it opens a gate (`runEvents`).
+   */
+  @OptionalSeq() unrecordedSeq!: string | null;
   /** Its shared keys (`{"issue": "ENG-123"}`), as its hook last sent them. */
   @Keys() keys!: Record<string, string>;
   @Fk(() => Environment, inWorkspace("environment_id"))

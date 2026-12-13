@@ -118,8 +118,8 @@ export function unansweredRequests(
   return out;
 }
 
-/** How long a report the control plane keeps failing on is tried: a day. */
-export const TRIED_MS = 24 * 60 * 60 * 1000;
+/** How long a call the control plane keeps failing on is tried: a day. */
+const TRIED_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Sends the items, counting what became of each, and answers with those to

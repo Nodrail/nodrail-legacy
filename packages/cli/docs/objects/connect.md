@@ -105,6 +105,14 @@ When the policy fits, run `nodrail connect --local` (`enforce: on`), then `apply
 - The policy itself comes from a verified cached copy whose digest matches the lock when it can't be fetched. With no cache, a mismatched live policy or a rejected credential, the hook blocks in enforcement mode.
 - The first enrollment claims the project id in the workspace for the person who enrolls; another person needs `projects:apply` from an admin.
 
+## What the hook reports
+
+The hook queues each decision, step and outcome, and sends them in the order they happened, so the server's gates read a run as it went. Each report is recorded or refused by itself:
+
+- **A refused report is counted and not sent again.** `nodrail status` says how many, and why. When the server refuses a step or a change because its database can't hold it, it marks the run there: a review that began earlier no longer opens a gate, and the work has to be reviewed again.
+- **A server fault holds the queue.** Nothing passes a report that the server answers with a 5xx, however long that lasts. `nodrail status` says how many reports wait, with the error. Past the queue's limit, new reports are dropped and counted.
+- **Some characters are replaced.** A NUL is sent as its visible symbol (U+2400) and half of a character pair (a broken emoji, say) as the replacement character (U+FFFD), because the server can't store either. The policy judged the call as it was written.
+
 ## When the control plane can't answer
 
 By default, a connected call the server doesn't answer is blocked. That includes no network, a request that takes longer than its time limit, and an HTTP 5xx. A policy can mark [run limits](run-limits.md) and the [budgets](budgets.md) the server counts (`across: environment`, or measured by telemetry) with `unreachable: allow` (engine level 11). A call those entries cover then goes ahead uncounted while the server can't answer:

@@ -7,7 +7,6 @@ import { Client } from "pg";
 import { describe, expect, test, vi } from "vitest";
 import { lateHostReport } from "@/contracts/v1/activity";
 import { POST as decisionsRoute } from "@/app/api/v1/runtime/decisions/route";
-import { POST as stepsRoute } from "@/app/api/v1/runtime/steps/route";
 import { readWorkspace, withRuntime, withWorkspace } from "@/server/db/context";
 import { listActivity } from "@/server/modules/activity";
 import { admissionId } from "@/server/modules/runtime/admission";
@@ -544,6 +543,8 @@ describe("host decisions", () => {
       "half a character in its arguments",
       { params: { command: "echo \ud83d" } },
     ],
+    ["half a character in a parameter's name", { params: { "\ud83d": 1 } }],
+    ["a NUL in a parameter's name", { params: { "a\0": 1 } }],
     ["a NUL in its resource", { resource: { kind: "file", id: "a\0" } }],
     ["a NUL in its reason", { reason: "a\0" }],
   ])("one with %s is refused alone, every time", async (_label, odd) => {
@@ -570,17 +571,6 @@ describe("host decisions", () => {
       { key: second, error: { code: "INVALID_INPUT" } },
       { key: third, action_id: expect.any(String) },
     ]);
-  });
-
-  test("a step no row can hold is refused with 422, not 503", async () => {
-    const { token } = await rig();
-    const sent = await postJson(stepsRoute, "runtime/steps", token, {
-      run: { key: "feat/a" },
-      step: { id: "dev-1", agent: "dev\0" },
-      event: "started",
-    });
-    expect(sent.status).toBe(422);
-    expect(sent.json.error.code).toBe("INVALID_INPUT");
   });
 
   test("recorded: false is read only on a deny, a refusal no ledger records", async () => {

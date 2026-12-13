@@ -118,6 +118,11 @@ const actionAgent = `CASE WHEN to_jsonb(i)->>'enrollment_project_id' IS NULL THE
  * counts only the actions before it, and every step up to now. `results`
  * (a `failures` loop guard): each action's first reported outcome too, after
  * the rest; a guard joins it to its action by key, not by place.
+ *
+ * Where the run misses something (`unrecorded_seq`), steps begun before it
+ * come without their start. A gate takes no finish whose start it doesn't
+ * see, so what is missing, a change or a later `fail`, can't open one: the
+ * review has to be done again.
  */
 export async function runEvents(
   { manager, workspaceId }: Scope,
@@ -138,6 +143,9 @@ export async function runEvents(
                 NULL AS initial_evaluation, NULL::boolean AS change
          FROM nodrail.run_steps s
          WHERE s.workspace_id = $1 AND s.run_id = $2 AND s.started_seq IS NOT NULL
+           AND s.started_seq > COALESCE((
+             SELECT r.unrecorded_seq FROM nodrail.runs r
+             WHERE r.workspace_id = $1 AND r.id = $2), 0)
          UNION ALL
          SELECT 'finished', NULL, NULL, s.finished_seq, s.finished_at,
                 s.step_key, s.agent, s.verdict, s.receipt, NULL, NULL, NULL, NULL

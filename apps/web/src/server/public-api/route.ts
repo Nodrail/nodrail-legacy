@@ -22,7 +22,7 @@ import {
   type ApiAccess,
   type TokenContext,
 } from "@/server/db/token-context";
-import { answer, bearerToken, readBody } from "@/server/http/api";
+import { answer, bearerToken, readBody, routeOf } from "@/server/http/api";
 import { environmentQuery } from "@/contracts/v1/public-api";
 import { gatherKeyFilters } from "@/contracts/v1/keys";
 import { noInput } from "@/contracts/v1/management";
@@ -96,29 +96,35 @@ function workspaceRoute<
   ) => Promise<unknown>,
 ) {
   return (request: NextRequest, segment: { params: Promise<Params> }) =>
-    answer("Management API", async () =>
-      toWire(
-        await enter(request, async (searchParams) => {
-          const query = readQuery(searchParams, needs.query) as z.infer<Schema>;
-          const body = await readBody(
-            request,
-            needs.maxBodyBytes ?? MAX_API_BODY_BYTES,
-          );
-          const params = await segment.params;
-          return async (context) => {
-            if (!context.capabilities.has(scopeCapability[needs.scope]))
-              throw new AppError("FORBIDDEN", `Requires ${needs.scope}.`);
-            const result = await handler(context, {
-              body,
-              params,
-              query,
-              environment:
-                query.environment ?? (await defaultEnvironment(context)),
-            });
-            return result === undefined ? { ok: true } : result;
-          };
-        }),
-      ),
+    answer(
+      "Management API",
+      async () =>
+        toWire(
+          await enter(request, async (searchParams) => {
+            const query = readQuery(
+              searchParams,
+              needs.query,
+            ) as z.infer<Schema>;
+            const body = await readBody(
+              request,
+              needs.maxBodyBytes ?? MAX_API_BODY_BYTES,
+            );
+            const params = await segment.params;
+            return async (context) => {
+              if (!context.capabilities.has(scopeCapability[needs.scope]))
+                throw new AppError("FORBIDDEN", `Requires ${needs.scope}.`);
+              const result = await handler(context, {
+                body,
+                params,
+                query,
+                environment:
+                  query.environment ?? (await defaultEnvironment(context)),
+              });
+              return result === undefined ? { ok: true } : result;
+            };
+          }),
+        ),
+      routeOf(request),
     );
 }
 

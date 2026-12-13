@@ -8,6 +8,7 @@ import { matchesDigest } from "@/server/security/secrets";
 import {
   AppError,
   RecordedAccessDenial,
+  UnstorableInput,
   transaction,
   workspaceForPrefix,
 } from "./context";
@@ -208,7 +209,11 @@ export async function withRuntime<T>(
         }),
       };
     } catch (error) {
-      if (error instanceof RecordedAccessDenial) return { error };
+      if (
+        error instanceof RecordedAccessDenial ||
+        error instanceof UnstorableInput
+      )
+        return { error };
       throw error;
     }
   });

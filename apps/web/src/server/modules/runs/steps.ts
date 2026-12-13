@@ -35,13 +35,12 @@ import {
   liveRunPolicyIn,
   type Place,
   type ReceiptRecord,
+  type RunPolicy,
 } from "./history";
+import { nextSeq, orGap, requireWholeText } from "./gaps";
 
 /** A run's shared keys, by name, as its hook sent them. */
 type RunKeys = Record<string, string>;
-
-/** The next place in a run. Drawn after the run is locked, when it is. */
-export const nextSeq = "nextval('nodrail.run_events')";
 
 /**
  * The run this installation declares, created on first use and locked until
@@ -381,10 +380,21 @@ export async function recordStep(
 ): Promise<StepAnswer> {
   const input = parseInput(stepInput, rawInput);
   const caller = await runtimeCaller(context, input.agent);
-  context = caller.context;
-  input.step = callerStep(caller, input.step);
-  await touch(context);
+  await touch(caller.context);
   const policy = await runPolicyForStep(caller, input.policy_digest);
+  return orGap(caller.context, input.run.key, () =>
+    storeStep(caller, input, policy),
+  );
+}
+
+async function storeStep(
+  caller: Awaited<ReturnType<typeof runtimeCaller>>,
+  input: Input,
+  policy: RunPolicy | null,
+): Promise<StepAnswer> {
+  requireWholeText(input);
+  const { context } = caller;
+  input.step = callerStep(caller, input.step);
   const place = await enterRun(context, input.run, policy !== null);
   const current = await ensureStep(context, place.runId, input.step, true);
   const where = [context.workspaceId, place.runId, input.step.id];

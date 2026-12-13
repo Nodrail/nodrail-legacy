@@ -5,7 +5,6 @@ import {
   type Capability,
   type Role,
 } from "@/contracts/v1/access";
-import { describeError } from "@/server/log";
 import { dataSourceOptions } from "./options";
 
 export type ErrorCode =
@@ -82,6 +81,19 @@ export class RecordedAccessDenial extends AppError {
   }
 }
 
+/**
+ * Input no row can hold: it fails however often it is sent, so it is the
+ * caller's to change, never a fault to try again. `cause`: what the database
+ * said, when it was the one to refuse. Commits what was done first (the
+ * run's mark that something is missing, `orGap`).
+ */
+export class UnstorableInput extends AppError {
+  constructor(cause?: unknown) {
+    super("INVALID_INPUT");
+    this.cause = cause;
+  }
+}
+
 export type HumanPrincipal = { userId: string; sessionId: string };
 
 /** A person acting through one of their personal API tokens. */
@@ -137,20 +149,6 @@ const getAuthSource = sourceFor("AUTH_DATABASE_URL");
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * What the request holds and no row can: a NUL or half a character pair in
- * text or JSON, or a time or offset out of range. It fails however often it
- * is sent, so it is the caller's to change, never a fault to try again.
- */
-const UNSTORABLE = new Set([
-  "22007", // invalid_datetime_format
-  "22008", // datetime_field_overflow
-  "22009", // invalid_time_zone_displacement_value
-  "22021", // character_not_in_repertoire
-  "22P02", // invalid_text_representation
-  "22P05", // untranslatable_character
-]);
-
 const sqlStateOf = (error: unknown) => {
   const { code, driverError } = error as {
     code?: string;
@@ -166,16 +164,24 @@ export const isContention = (error: unknown) =>
 /** Whether a statement ran past its `statement_timeout`. */
 export const isOutOfTime = (error: unknown) => sqlStateOf(error) === "57014";
 
-/** A database error as the API answers it, or as it is. */
-export function translate(error: unknown): unknown {
+/** SQL states for a value that no row can hold. */
+const UNSTORABLE = new Set([
+  "22007", // invalid_datetime_format
+  "22008", // datetime_field_overflow
+  "22009", // invalid_time_zone_displacement_value
+  "22021", // character_not_in_repertoire
+  "22P02", // invalid_text_representation
+  "22P05", // untranslatable_character
+]);
+
+/** Whether the request holds something that no row can. */
+export const isUnstorable = (error: unknown) =>
+  error instanceof UnstorableInput || UNSTORABLE.has(sqlStateOf(error) ?? "");
+
+function translate(error: unknown): unknown {
   const sqlState = sqlStateOf(error);
   if (isContention(error)) return new AppError("BUSY");
   if (sqlState === "23505") return new AppError("ALREADY_EXISTS");
-  if (sqlState && UNSTORABLE.has(sqlState)) {
-    // Logged: a query of ours that casts wrongly would look the same.
-    console.error("Input the database can't hold", describeError(error));
-    return new AppError("INVALID_INPUT");
-  }
   return error;
 }
 

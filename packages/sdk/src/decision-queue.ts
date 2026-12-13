@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { Queued } from "./decision-report.ts";
+import type { Queued, QueuedUnanswered } from "./decision-report.ts";
 import {
   batches,
   droppedAt,
@@ -63,7 +63,7 @@ export function readBatch(path: string) {
  * Leaves only `entries` in a batch, to be tried again after a rest, so the
  * batches behind it go meanwhile. Its file's time is when that is.
  */
-export function putAside(path: string, entries: readonly Queued[]) {
+export function putAside(path: string, entries: readonly QueuedUnanswered[]) {
   writeWhole(
     path,
     entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""),

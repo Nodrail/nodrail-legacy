@@ -19,15 +19,18 @@ import {
 } from "@/contracts/v1/runtime-decisions";
 import {
   AppError,
+  isUnstorable,
   parseInput,
-  translate,
   type RuntimeContext,
 } from "@/server/db/context";
+import { logUnstorable, type Asked } from "@/server/log";
 import { recordRuntimeDecision } from "@/server/modules/audit";
 import { attachSharedBudgets } from "@/server/modules/budgets/host-settle";
 import { lockHostCalls } from "@/server/modules/budgets/host-order";
 import { consumeIntent } from "@/server/modules/billing/metering";
 import { liveRunPolicy } from "@/server/modules/runs/history";
+import { changeOf } from "@/server/modules/runs/change";
+import { markGap, requireWholeText } from "@/server/modules/runs/gaps";
 import { enterRun } from "@/server/modules/runs/steps";
 import { insertRequest, observe, observedOutcome } from "./records";
 import { callerStep, runtimeCaller } from "./caller";
@@ -126,6 +129,7 @@ async function recordOne(
   live: Revision,
 ): Promise<HostDecisionResult> {
   const { idempotency_key: key, verdict } = input;
+  requireWholeText(input);
   const caller = await runtimeCaller(context, input.agent);
   context = caller.context;
   const action: ActionDescriptor = {
@@ -318,14 +322,16 @@ const keyOf = (raw: unknown) => {
 };
 
 /**
- * One item, in its own savepoint: what Cloud refuses for it (a bad item, one
- * the database can't hold, a key used for another payload, the month's
- * allowance) leaves nothing behind and answers its code; anything else fails the whole request.
+ * One item, in its own savepoint: what Cloud refuses for it (a bad item, a
+ * key used for another payload, the month's allowance) leaves nothing
+ * behind and answers its code; anything else fails the whole request. A
+ * change no row can hold marks its run, whose reviews came before it.
  */
 async function recordItem(
   context: RuntimeContext,
   raw: unknown,
   live: Revision,
+  asked?: Asked,
 ): Promise<HostDecisionResult> {
   const parsed = hostDecisionInput.safeParse(raw);
   if (!parsed.success)
@@ -337,9 +343,16 @@ async function recordItem(
     await manager.query("RELEASE SAVEPOINT host_decision");
     return result;
   } catch (failure) {
-    const error = translate(failure);
+    const unstorable = isUnstorable(failure);
+    const error = unstorable ? new AppError("INVALID_INPUT") : failure;
     if (!(error instanceof AppError) || error.code === "BUSY") throw failure;
     await manager.query("ROLLBACK TO SAVEPOINT host_decision");
+    if (unstorable) {
+      if (asked) logUnstorable(asked, failure);
+      const { run, verdict } = parsed.data;
+      if (run && verdict !== "deny" && changeOf(parsed.data))
+        await markGap(context, run.key);
+    }
     return {
       key: parsed.data.idempotency_key,
       error: {
@@ -354,6 +367,7 @@ async function recordItem(
 export async function recordHostDecisions(
   context: RuntimeContext,
   rawInput: unknown,
+  asked?: Asked,
 ): Promise<HostDecisionsDto> {
   const { decisions } = parseInput(hostDecisionsInput, rawInput);
   await lockHostCalls(context);
@@ -365,6 +379,6 @@ export async function recordHostDecisions(
   if (!live) throw new AppError("BUSY");
   const results: HostDecisionResult[] = [];
   for (const raw of decisions)
-    results.push(await recordItem(context, raw, live));
+    results.push(await recordItem(context, raw, live, asked));
   return { results };
 }
