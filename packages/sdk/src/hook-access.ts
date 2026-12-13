@@ -259,6 +259,7 @@ async function checkAccess(
     ...(agent ? { agent } : {}),
     ...place,
   });
+  const sent = Date.now();
   let response: Response;
   try {
     response = await ask(
@@ -294,6 +295,7 @@ async function checkAccess(
       reach.told(
         reachRef(place.run, agent),
         !reply.run_stopped && !reply.paused && "caller" in result,
+        sent,
       );
     return result;
   } catch {

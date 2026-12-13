@@ -2,11 +2,13 @@
 // a file per key value (`leases/key-<digest>.json`) and the dispatch leases
 // (`dispatch-leases.json`). Carried into the store once, under its lock,
 // then deleted, so an update never frees a place still held: one that can't
-// be read refuses the call, as the store itself does, and is kept.
+// be read or deleted refuses the call and says what to delete. One that last
+// changed longer ago than any lease lasts holds nothing, so it is ignored.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, rmdirSync, rmSync } from "node:fs";
+import { readdirSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { DISPATCH_LEASE_SECONDS } from "./coordination-rules.ts";
 import { entryShape, type Lease } from "./lease-entry.ts";
 import { readIfThere, retryWhileOpen } from "./replace-file.ts";
 
@@ -72,27 +74,60 @@ export const legacyGroup = (
 
 /** Whether an earlier nodrail's leases are still waiting to be carried over. */
 export const leasesToCarry = (directory: string) =>
-  existsSync(dispatchesFile(directory)) || keyFiles(directory).length > 0;
+  holding(dispatchesFile(directory)) || keyFiles(directory).length > 0;
 
-/** An earlier nodrail's key lease files; their lock files are left alone. */
-function keyFiles(directory: string) {
+/**
+ * Whether `path`, a file or the folder of them, can still hold a lease: it
+ * is there, and changed within the longest one, a dispatch's. An earlier
+ * nodrail wrote each file anew, which changes its folder too.
+ */
+function holding(path: string) {
+  const state = retryWhileOpen(() => statSync(path, { throwIfNoEntry: false }));
+  return (
+    !!state && Date.now() - state.mtimeMs <= DISPATCH_LEASE_SECONDS * 1_000
+  );
+}
+
+/** Runs `step` on `path`; a failure says what to delete, and what that does. */
+function on<T>(path: string, can: "read" | "deleted", step: () => T): T {
   try {
-    return retryWhileOpen(() => readdirSync(keysFolder(directory))).filter(
-      (name) => name.startsWith("key-") && name.endsWith(".json"),
-    );
+    return step();
   } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code === "ENOENT" || code === "ENOTDIR") return [];
-    throw error;
+    const held =
+      can === "read"
+        ? "the places it holds are then free at once"
+        : "what it held is already in the new store";
+    throw new Error(
+      `The run limit leases an earlier nodrail kept in ${path} can't be ${can} (${(error as Error).message}). Delete it to go on: ${held}. It is ignored an hour after it last changed.`,
+      { cause: error },
+    );
   }
+}
+
+/** An earlier nodrail's key lease files that can hold one; their lock files are left alone. */
+function keyFiles(directory: string) {
+  const folder = keysFolder(directory);
+  if (!holding(folder)) return [];
+  return on(folder, "read", () => {
+    try {
+      return retryWhileOpen(() => readdirSync(folder))
+        .filter((name) => name.startsWith("key-") && name.endsWith(".json"))
+        .map((name) => join(folder, name))
+        .filter(holding);
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT" || code === "ENOTDIR") return [];
+      throw error;
+    }
+  });
 }
 
 /**
  * A file's JSON as `shape` reads it, or null: one that isn't what an earlier
- * nodrail wrote holds nothing. One that can't be read throws.
+ * nodrail wrote holds nothing. One that can't be read refuses the call.
  */
 function parsed<T>(file: string, shape: z.ZodType<T>): T | null {
-  const text = readIfThere(file);
+  const text = on(file, "read", () => readIfThere(file));
   if (text === null) return null;
   try {
     const result = shape.safeParse(JSON.parse(text));
@@ -102,8 +137,7 @@ function parsed<T>(file: string, shape: z.ZodType<T>): T | null {
   }
 }
 
-function carryDispatches(directory: string): CarriedLease[] {
-  const file = dispatchesFile(directory);
+function carryDispatches(file: string): CarriedLease[] {
   return (parsed(file, dispatchFile)?.entries ?? []).flatMap((entry) => {
     if (!entry.limit) return [];
     const session = entry.session.slice(0, 32);
@@ -123,11 +157,9 @@ function carryDispatches(directory: string): CarriedLease[] {
   });
 }
 
-function carryKeys(directory: string, limits: readonly KeyLimitOf[]) {
-  const folder = keysFolder(directory);
+function carryKeys(files: string[], limits: readonly KeyLimitOf[]) {
   const leases: CarriedLease[] = [];
-  for (const name of keyFiles(directory)) {
-    const file = join(folder, name);
+  for (const file of files) {
     const lease = parsed(file, keyFile);
     const split = lease ? lease.key.indexOf("=") : -1;
     if (lease && split > 0) {
@@ -173,15 +205,11 @@ export function carryOver(
   own: readonly Lease[],
   keyLimits?: readonly KeyLimitOf[],
 ): { leases: Lease[]; remove: () => void } {
-  const folder = keysFolder(directory);
-  // Their lock files are an earlier nodrail's to take and give back: left alone.
-  const files = [
-    dispatchesFile(directory),
-    ...(keyLimits ? keyFiles(directory).map((name) => join(folder, name)) : []),
-  ];
+  const dispatches = [dispatchesFile(directory)].filter(holding);
+  const keys = keyLimits ? keyFiles(directory) : [];
   const leases = [
-    ...carryDispatches(directory),
-    ...(keyLimits ? carryKeys(directory, keyLimits) : []),
+    ...dispatches.flatMap(carryDispatches),
+    ...carryKeys(keys, keyLimits ?? []),
   ].flatMap((lease) => {
     const valid = entryShape.safeParse(lease);
     // Already in the store: its file couldn't be deleted after.
@@ -192,11 +220,13 @@ export function carryOver(
   return {
     leases,
     remove() {
-      for (const file of files)
-        retryWhileOpen(() => rmSync(file, { force: true }));
-      if (!keyLimits) return;
+      for (const file of [...dispatches, ...keys])
+        on(file, "deleted", () =>
+          retryWhileOpen(() => rmSync(file, { force: true })),
+        );
+      if (!keys.length) return;
       try {
-        rmdirSync(folder);
+        rmdirSync(keysFolder(directory));
       } catch {
         // Something else is in it, such as a lock file: left as it is.
       }

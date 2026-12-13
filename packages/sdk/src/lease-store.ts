@@ -96,7 +96,8 @@ function write(
 /**
  * Changes the store under its lock: `change` returns the leases to keep, or
  * null for none changed, and those whose call ended, whose time is kept.
- * What an earlier nodrail kept is carried in first.
+ * What an earlier nodrail kept is stored first, then deleted from where it
+ * was: a call refused because that failed has taken no place yet.
  */
 function changing<T>(
   directory: string,
@@ -116,7 +117,7 @@ function changing<T>(
   return withProcessLock(
     `${file}.lock`,
     (lock) => {
-      const readAt = identity(file);
+      let readAt = identity(file);
       const fence = () => {
         lock.fence();
         if (identity(file) !== readAt)
@@ -125,15 +126,15 @@ function changing<T>(
           );
       };
       const own = read(file);
-      const earlier = leasesToCarry(directory)
-        ? carryOver(directory, own, keyLimits)
-        : null;
-      const carried = earlier?.leases ?? [];
-      const stored = [...own, ...carried];
+      const earlier = carryOver(directory, own, keyLimits);
+      const stored = [...own, ...earlier.leases];
+      if (stored.length > own.length) {
+        write(file, stored, fence, openMs);
+        readAt = identity(file);
+      }
+      earlier.remove();
       const { leases, result, ended } = change(stored);
       if (leases) write(file, leases, fence, openMs);
-      else if (carried.length) write(file, stored, fence, openMs);
-      earlier?.remove();
       if (ended?.length) keepDurations(directory, ended, new Date());
       return result;
     },

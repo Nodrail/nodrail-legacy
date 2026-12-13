@@ -5,10 +5,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,18 +17,27 @@ import { beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { sendDecisionQueue } from "../src/decision-sender.ts";
 import { reachFile, reachOf } from "../src/hook-unreachable.ts";
 import { admitLeases, type LeaseLimit } from "../src/lease-store.ts";
+import { runHook } from "../src/run-hook.ts";
+import { runKey } from "../src/run-key.ts";
 import { sendSpool } from "../src/telemetry.ts";
 import { compilePolicies } from "../src/yaml.ts";
 
 const real = await vi.hoisted(async () => {
   const fs = await import("node:fs");
-  return { readFileSync: fs.readFileSync, rmSync: fs.rmSync };
+  return {
+    readFileSync: fs.readFileSync,
+    readdirSync: fs.readdirSync,
+    renameSync: fs.renameSync,
+    rmSync: fs.rmSync,
+  };
 });
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return {
     ...fs,
     readFileSync: vi.fn(fs.readFileSync),
+    readdirSync: vi.fn(fs.readdirSync),
+    renameSync: vi.fn(fs.renameSync),
     rmSync: vi.fn(fs.rmSync),
   };
 });
@@ -66,7 +76,8 @@ function folder() {
   const root = mkdtempSync(join(tmpdir(), "nodrail-unreadable-"));
   onTestFinished(() => {
     allow();
-    vi.mocked(fs.rmSync).mockImplementation(real.rmSync);
+    for (const step of ["readdirSync", "renameSync", "rmSync"] as const)
+      vi.mocked(fs[step]).mockImplementation(real[step] as never);
     rmSync(root, { recursive: true, force: true });
   });
   return root;
@@ -140,24 +151,14 @@ describe("what the control plane last said", () => {
     },
   );
 
-  test.each(CODES)(
-    "a stop that can't be added removes the file, tried again while that fails with %s",
-    (code) => {
-      const { file, reach } = reaching();
-      reach.told("run-a", true);
-      refuse(file, code, { times: Infinity });
-      let held = 1;
-      vi.mocked(fs.rmSync).mockImplementation((path, options) => {
-        if (path === file && held-- > 0)
-          throw Object.assign(new Error(code), { code });
-        real.rmSync(path, options);
-      });
-      expect(reach.told("run-a", false)).toBe(false);
-      allow();
-      expect(existsSync(file)).toBe(false);
-      expect(reach.recentlyClear("run-a")).toBe(false);
-    },
-  );
+  test("a look at a file that stays unreadable is short", () => {
+    const { file, reach } = reaching();
+    reach.told("run-a", true);
+    refuse(file, "EBUSY", { times: Infinity });
+    const started = performance.now();
+    reach.open();
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 
   test.each(CODES)("a look that fails once with %s is tried again", (code) => {
     const { file, reach } = reaching();
@@ -196,24 +197,6 @@ describe("what the control plane last said", () => {
       expect(reach.recentlyClear("run-c")).toBe(true);
     },
   );
-
-  test("a change made from a file a stop has removed since isn't written", () => {
-    const { file, reach } = reaching();
-    reach.told("run-a", true);
-    // Another hook couldn't keep run-a's stop: it removes the file just
-    // after this one read it.
-    let reads = 0;
-    vi.mocked(fs.readFileSync).mockImplementation(((
-      ...args: Parameters<typeof real.readFileSync>
-    ) => {
-      const text = real.readFileSync(...args);
-      if (args[0] === file && ++reads === 2) real.rmSync(file);
-      return text;
-    }) as typeof real.readFileSync);
-    expect(reach.told("run-c", true)).toBe(false);
-    allow();
-    expect(reach.recentlyClear("run-a")).toBe(false);
-  });
 
   test("a hook whose clock is some ms behind keeps the others' answers and stops", () => {
     let now = 5_000_000;
@@ -269,28 +252,97 @@ describe("the leases an earlier nodrail kept", () => {
     expect(existsSync(file)).toBe(false);
   });
 
-  test("refuse the call and are kept while they can't be read", () => {
+  test("refuse the call, kept, while they can't be read, and say what to delete", () => {
     const { root, file } = carried();
     refuse(file, "EBUSY", { times: Infinity });
-    expect(() => take(root)).toThrow("EBUSY");
+    expect(() => take(root)).toThrow(
+      `${file} can't be read (EBUSY: held open). Delete it`,
+    );
     expect(existsSync(file)).toBe(true);
     allow();
     expect(take(root).full).toHaveLength(1);
   });
 
-  test("are counted once when their file can't be deleted", () => {
+  test("refuse the call while their folder can't be listed", () => {
+    const { root } = carried();
+    const folder = join(root, "leases");
+    vi.mocked(fs.readdirSync).mockImplementation(((
+      ...args: Parameters<typeof real.readdirSync>
+    ) => {
+      if (args[0] === folder)
+        throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      return real.readdirSync(...args);
+    }) as never);
+    expect(() => take(root)).toThrow(`${folder} can't be read`);
+    // Nothing in it has changed for longer than a lease lasts.
+    const old = new Date(Date.now() - 61 * 60_000);
+    utimesSync(folder, old, old);
+    expect(take(root).full).toEqual([]);
+  });
+
+  test.each(["key-0123456789abcdef.json", "dispatch-leases.json"])(
+    "in %s that last changed over an hour ago hold nothing, so can't refuse a call",
+    (name) => {
+      const { root, file } = carried();
+      const old = join(
+        name.startsWith("key") ? join(root, "leases") : root,
+        name,
+      );
+      if (old !== file) {
+        rmSync(file);
+        writeFileSync(old, "{}");
+      }
+      const at = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+      refuse(old, "EACCES", { times: Infinity });
+      utimesSync(old, at(59), at(59));
+      expect(() => take(root)).toThrow("Delete it");
+      utimesSync(old, at(61), at(61));
+      expect(take(root).full).toEqual([]);
+    },
+  );
+
+  test("are in the store before their files are deleted", () => {
+    const { root, file } = carried();
+    vi.mocked(fs.renameSync).mockImplementation((from, to) => {
+      if (to === join(root, "leases.json"))
+        throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      real.renameSync(from, to);
+    });
+    expect(() => take(root)).toThrow("ENOSPC");
+    expect(existsSync(file)).toBe(true);
+    vi.mocked(fs.renameSync).mockImplementation(real.renameSync);
+    expect(take(root).full).toHaveLength(1);
+  });
+
+  test("a call refused because their file can't be deleted takes no place", () => {
     const { root, file } = carried();
     vi.mocked(fs.rmSync).mockImplementation((path, options) => {
       if (path === file)
         throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
       real.rmSync(path, options);
     });
-    expect(() => take(root)).toThrow("EBUSY");
-    expect(() => take(root)).toThrow("EBUSY");
+    const other: LeaseLimit = { id: "other", max: 1, count: "sessions" };
+    const admit = (session: string) =>
+      admitLeases(root, {
+        session,
+        run: session,
+        now: new Date(),
+        claims: [{ limit: other, value: "all" }],
+        counted: ["other"],
+        keyLimits,
+      });
+    for (const session of ["b", "c"])
+      expect(() => admit(session)).toThrow(
+        `${file} can't be deleted (EBUSY). Delete it`,
+      );
+    const kept = json(join(root, "leases.json")).leases;
+    expect(kept.map((lease: { limit: string }) => lease.limit)).toEqual([
+      "solo",
+    ]);
     vi.mocked(fs.rmSync).mockImplementation(real.rmSync);
-    expect(take(root).full).toHaveLength(1);
-    expect(json(join(root, "leases.json")).leases).toHaveLength(1);
-    expect(readdirSync(root)).toEqual(["leases.json"]);
+    expect(admit("d").full).toEqual([]);
+    expect(json(join(root, "leases.json")).leases).toHaveLength(2);
+    expect(existsSync(join(root, "leases"))).toBe(false);
   });
 });
 
@@ -329,29 +381,129 @@ describe("what a sender keeps", () => {
     }
   });
 
+  function telemetry() {
+    const root = folder();
+    const config = join(root, "telemetry.json");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        project: "app",
+        traces: {
+          endpoint: "https://traces.example",
+          protocol: "otlp-http/json",
+        },
+      }),
+    );
+    const file = join(root, "status.json");
+    writeFileSync(file, JSON.stringify(status));
+    return { root, config, file };
+  }
+
   test.each(CODES)(
     "telemetry's counts outlast a read that fails once with %s",
     async (code) => {
-      const root = folder();
-      const config = join(root, "telemetry.json");
-      writeFileSync(
-        config,
-        JSON.stringify({
-          project: "app",
-          traces: {
-            endpoint: "https://traces.example",
-            protocol: "otlp-http/json",
-          },
-        }),
-      );
-      writeFileSync(join(root, "status.json"), JSON.stringify(status));
-      const failed = refuse(join(root, "status.json"), code);
+      const { root, config, file } = telemetry();
+      const failed = refuse(file, code);
       await sendSpool(root, config, {});
       expect(failed()).toBe(1);
-      expect(json(join(root, "status.json"))).toMatchObject({
-        sent: 3,
-        rejected: 2,
-      });
+      expect(json(file)).toMatchObject({ sent: 3, rejected: 2 });
     },
   );
+
+  test("telemetry's counts stay as they are while they can't be read", async () => {
+    const { root, config, file } = telemetry();
+    const before = real.readFileSync(file, "utf8");
+    refuse(file, "EBUSY", { times: Infinity });
+    await sendSpool(root, config, {});
+    expect(real.readFileSync(file, "utf8")).toBe(before);
+  });
+});
+
+describe("the run pinned to a session", () => {
+  const hook = (cwd: string, env: Record<string, string>, name: string) =>
+    runHook(
+      JSON.stringify({
+        hook_event_name: name,
+        session_id: "s",
+        tool_use_id: "t",
+        agent_type: "dev",
+        agent_id: "a1",
+        cwd,
+        tool_name: "Bash",
+        tool_input: { command: "ls" },
+        tool_response: {},
+      }),
+      { document: run.document, now: new Date(), unmatched: "allow" },
+      env,
+    );
+  const compiledRun = compilePolicies([
+    {
+      name: "rules.yaml",
+      text: `- rule: Commands
+  tool: shell
+  operation: command.run
+  resource: { kind: command, match: any }
+  effect: allow
+`,
+    },
+  ]);
+  if (!compiledRun.ok) throw new Error(JSON.stringify(compiledRun));
+  const run = compiledRun;
+
+  /** A session pinned on feat/a, now on feat/b. */
+  function pinned() {
+    const root = folder();
+    const ledger = folder();
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: root, stdio: "ignore" });
+    git("init", "-q", "-b", "feat/a");
+    const env = { NODRAIL_LEDGER: ledger };
+    const key = (pin: boolean) => runKey(root, "s", env, { pin });
+    const first = key(true);
+    expect(first).toMatch(/feat\/a$/);
+    git("symbolic-ref", "HEAD", "refs/heads/feat/b");
+    const [name] = real.readdirSync(join(ledger, "sessions"));
+    return { root, env, key, first, file: join(ledger, "sessions", `${name}`) };
+  }
+
+  test.each([true, false])(
+    "outlasts a read Windows refuses for a moment (pin: %s)",
+    (pin) => {
+      const { key, first, file } = pinned();
+      const failed = refuse(file, "EBUSY", { times: 2 });
+      expect(key(pin)).toBe(first);
+      expect(failed()).toBe(2);
+    },
+  );
+
+  test.each([true, false])(
+    "is never guessed while it can't be read (pin: %s)",
+    (pin) => {
+      const { key, file } = pinned();
+      refuse(file, "EBUSY", { times: Infinity });
+      expect(() => key(pin)).toThrow("EBUSY");
+      // Nor for a failure that isn't Windows'.
+      refuse(file, "EIO", { times: Infinity });
+      expect(() => key(pin)).toThrow("EIO");
+    },
+  );
+
+  test("a call is refused while it can't be read, and no other event fails", () => {
+    const { root, env, file } = pinned();
+    refuse(file, "EACCES", { times: Infinity });
+    const call = hook(root, env, "PreToolUse");
+    expect(call.stdout).toContain('"deny"');
+    expect(call.stdout).toContain("EACCES");
+    for (const name of [
+      "PostToolUse",
+      "PostToolUseFailure",
+      "SubagentStart",
+      "SubagentStop",
+    ])
+      expect(hook(root, env, name)).toMatchObject({
+        exitCode: 0,
+        stdout: "",
+        stderr: expect.stringContaining("EACCES") as string,
+      });
+  });
 });
