@@ -9,6 +9,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { Queued, QueuedUnanswered } from "./decision-report.ts";
+import { releaseHeldLock } from "./local-lock.ts";
+import { readIfThere } from "./replace-file.ts";
 import {
   batches,
   droppedAt,
@@ -16,6 +18,8 @@ import {
   readStatus,
   SPOOL,
   spoolFolder,
+  writeStatus,
+  type Counts,
 } from "./telemetry.ts";
 import { writeWhole } from "./write-whole.ts";
 
@@ -86,9 +90,16 @@ export function readyBatches(folder: string) {
 const KEPT_IDS = 2_000;
 const IDS = "ids.json";
 
+/**
+ * The ids the control plane gave the decisions sent so far. Throws when they
+ * can't be read: sending on without them would lose them. A file that isn't
+ * JSON holds none, or the queue would never be sent again.
+ */
 export function readIds(folder: string): Record<string, string> {
+  const text = readIfThere(join(folder, IDS));
+  if (text === null) return {};
   try {
-    const kept = JSON.parse(readFileSync(join(folder, IDS), "utf8")) as unknown;
+    const kept = JSON.parse(text) as unknown;
     return typeof kept === "object" && kept !== null
       ? (kept as Record<string, string>)
       : {};
@@ -100,6 +111,24 @@ export function readIds(folder: string): Record<string, string> {
 export function writeIds(folder: string, ids: Record<string, string>) {
   const entries = Object.entries(ids).slice(-KEPT_IDS);
   writeFileSync(join(folder, IDS), JSON.stringify(Object.fromEntries(entries)));
+}
+
+const LOCK = "sending";
+
+/**
+ * Keeps how a send went, and frees the sender's lock. What couldn't be read
+ * isn't rewritten; the next wake sends again.
+ */
+export function finish(
+  folder: string,
+  went: { ids?: Record<string, string>; counts?: Counts; error?: string },
+) {
+  try {
+    if (went.ids) writeIds(folder, went.ids);
+    if (went.counts) writeStatus(folder, went.counts, went.error);
+  } finally {
+    releaseHeldLock(join(folder, LOCK));
+  }
 }
 
 const linesIn = (path: string) =>
