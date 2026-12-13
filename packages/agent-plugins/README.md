@@ -85,6 +85,10 @@ A patch that touches several files, or renames one, is its own operation (tool
 `files`, operation `file.patch`), so a rule for one folder can't let a second
 file through.
 
+### What it doesn't guard
+
+The plugin has no setup guard. Your rules decide every call, and nothing is refused beyond them: if they allow any command or any file write, the agent can also change your host settings, the plugin itself or what Nodrail keeps in `.git/nodrail` and `~/.nodrail`. Allow the commands and paths you want, not all of them, or use the project hook that `nodrail apply` installs, which guards its own setup. See the [security model](https://github.com/Nodrail/nodrail/blob/main/packages/sdk/docs/security-model.md#what-it-doesnt-guarantee).
+
 ### Repository merge checks (GitHub pilot)
 
 The plugins above check supported tools when an agent tries to use them. For [PR #11](https://github.com/Nodrail/agent-plugins/pull/11), we separately ran a local adapter and configured GitHub to require its status on the target branch. Installing a Claude Code or Codex plugin does not configure branch protection. [Read the GitHub merge check pilot](https://nodrail.com/guides/github-merge-check-ai-agent-qa).

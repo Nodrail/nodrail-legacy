@@ -4,19 +4,25 @@
 // ledger holds the stop (`nodrail stop`, or a loop guard with
 // `then: stop_run`); on a control-plane connection the control plane does.
 import { existsSync } from "node:fs";
-import { nonEmptyText } from "./actions.ts";
 import {
   ledgerDirectory,
   readWholeRun,
   record,
   runFile,
-  runKey,
   withRunLock,
   type Environment,
 } from "./ledger.ts";
 import { stopDenial } from "./host-denial.ts";
 import { parseEvent, type LocalHookOptions } from "./local-hook.ts";
-import { runPlacement, type Placement } from "./run-key.ts";
+import {
+  asSent,
+  callFolder,
+  callRun,
+  gitPlace,
+  mayBeInTwoRuns,
+  runPlacement,
+  type Placement,
+} from "./run-key.ts";
 import type { RunEvent } from "./runs.ts";
 
 export type RunStopped = Extract<RunEvent, { type: "run.stopped" }>;
@@ -74,17 +80,20 @@ export function stopReason(text: string) {
 /**
  * The stop in force for the call's run, read without the run lock, for rules
  * that keep no ledger: a hook that never touches the ledger still honours
- * `nodrail stop`. Nothing is written, not even a session pin; a folder with
- * no ledger at all costs one look.
+ * `nodrail stop`. With `pin`, the session's run is pinned as any run's is, where
+ * git has worktrees it could move to: otherwise a stop of the run it started
+ * in would miss it there. Nothing else is written.
  */
 export function ledgerStop(
   event: { cwd?: unknown; session_id?: unknown },
   env: Environment,
+  { pin = false } = {},
 ) {
-  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
+  const cwd = callFolder(event);
   const directory = ledgerDirectory(cwd, env);
-  if (!existsSync(directory)) return null;
-  const run = runKey(cwd, nonEmptyText(event.session_id), env, { pin: false });
+  const pins = pin && gitPlace(cwd) !== null;
+  if (!pins && !existsSync(directory)) return null;
+  const run = callRun(event, env, { pin: pins, directory });
   if (!run || !existsSync(runFile(directory, run))) return null;
   // A run too long to decide on still says whether it is stopped.
   const stop = latestStop(readWholeRun(directory, run));
@@ -113,10 +122,22 @@ function refusedBy(find: () => FoundStop | null) {
   }
 }
 
-/** A local stop, for rules that keep no run ledger, so never read it. */
+/**
+ * A local stop, for rules that keep no run ledger, so never read it: in the
+ * run the call is counted in or the one it runs in, either holds.
+ */
 export function unledgeredStop(stdin: string, env: Environment) {
   const event = parseEvent(stdin);
-  return event && refusedBy(() => ledgerStop(event, env));
+  return (
+    event &&
+    refusedBy(
+      () =>
+        ledgerStop(event, env, { pin: true }) ??
+        // Also where the two are one folder: a session whose first call ran
+        // elsewhere has a run of each (see `callPlaces`).
+        ledgerStop(asSent(event), env),
+    )
+  );
 }
 
 /**
@@ -151,19 +172,26 @@ export function watchedStop(
   env: Environment,
   options: Parameters<typeof stopInForce>[1],
 ) {
-  const event = parseEvent(stdin);
+  const event = parseEvent(stdin) as Record<string, unknown> | null;
   let placed: Placement | undefined;
+  const stopAt = (place: Placement) => {
+    const { directory, run } = place;
+    if (!run) return null;
+    const events = readWholeRun(directory, run);
+    const stop = stopInForce(events, options, { directory, run });
+    return stop && { run, stop };
+  };
   const refusal =
     event &&
     refusedBy(() => {
-      placed = runPlacement(event as Record<string, unknown>, env, {
-        pin: false,
-      });
-      const { directory, run } = placed;
-      if (!run) return null;
-      const events = readWholeRun(directory, run);
-      const stop = stopInForce(events, options, { directory, run });
-      return stop && { run, stop };
+      placed = runPlacement(event, env, { pin: false });
+      // Where the call runs, when that is elsewhere: its stop holds too.
+      return (
+        stopAt(placed) ??
+        (mayBeInTwoRuns(event, env)
+          ? stopAt(runPlacement(asSent(event), env, { pin: false }))
+          : null)
+      );
     });
   return { refusal, placed };
 }

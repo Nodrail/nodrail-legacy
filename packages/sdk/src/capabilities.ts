@@ -6,9 +6,10 @@
 // queue (`capabilities.json`) for CAPABILITIES_TTL_MS, so a sender asks
 // at most once a TTL, and an upgraded server is used within one. Each
 // item goes in the form the server reads (`forServer`).
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { STEP_KEYS_FEATURE, type ControlPlaneFeature } from "./protocol.ts";
+import { readRegular } from "./regular-file.ts";
 
 /** How long a server's answer is kept. */
 export const CAPABILITIES_TTL_MS = 60 * 60 * 1000;
@@ -25,7 +26,7 @@ const names = (value: unknown): value is string[] =>
 /** The answer kept in `folder`, while it holds: never past one TTL from now. */
 function kept(folder: string, now: number): Features | null {
   try {
-    const raw = JSON.parse(readFileSync(join(folder, FILE), "utf8")) as unknown;
+    const raw = JSON.parse(readRegular(join(folder, FILE))) as unknown;
     if (
       isRecord(raw) &&
       typeof raw.until === "number" &&

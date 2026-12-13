@@ -3,7 +3,8 @@
 // dispatch's validated brief gives, when the dispatch goes ahead. And where
 // they go: only keys declared `share: cloud` ever leave the machine.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { briefValueAt, groupFieldIn } from "./brief-group-field.ts";
 import {
   extractKey,
@@ -26,11 +27,12 @@ import { countsHere, keyMismatch } from "./key-mismatch.ts";
 import type { KeyProblem } from "./query-requirement.ts";
 import {
   currentBranch,
-  headText,
+  gitPlace,
   ledgerDirectory,
   type Environment,
 } from "./run-key.ts";
 import type { RunEvent } from "./runs.ts";
+import { readRegular, writeRegular } from "./regular-file.ts";
 
 export type KeyPlace = {
   directory: string;
@@ -67,7 +69,7 @@ function marked(place: Marked, mark: string, content: string) {
     return false;
   }
   try {
-    return readFileSync(file, "utf8") === content;
+    return readRegular(file) === content;
   } catch {
     return false;
   }
@@ -75,7 +77,7 @@ function marked(place: Marked, mark: string, content: string) {
 
 function setMark(place: Marked, mark: string, content: string) {
   try {
-    writeFileSync(markFile(place, mark), content);
+    writeRegular(markFile(place, mark), content);
   } catch {
     // Unmarked, the next call only asks again.
   }
@@ -153,6 +155,22 @@ function branchReader(place: KeyPlace) {
       return read && branch !== null;
     },
   };
+}
+
+/**
+ * What the HEAD file of the folder's worktree says (`ref: refs/heads/x`), or
+ * null when it can't be read or doesn't name the branch (the reftable
+ * format). No git process of its own: it only tells whether HEAD moved.
+ */
+function headText(cwd: string): string | null {
+  const place = gitPlace(cwd);
+  if (!place) return null;
+  try {
+    const text = readRegular(join(resolve(cwd, place.own), "HEAD"));
+    return text.includes(".invalid") ? null : text.trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 type Declared = { name: string; declaration: KeyDeclaration };

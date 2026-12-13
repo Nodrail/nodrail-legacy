@@ -103,7 +103,10 @@ function readFromRoot(root: string | null, path: string): CurrentFile {
 function readFile(full: string): CurrentFile {
   let descriptor: number;
   try {
-    descriptor = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW);
+    descriptor = openSync(
+      full,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
   } catch {
     return unsafe("can't be opened without following a link");
   }

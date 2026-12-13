@@ -2,6 +2,8 @@ import { nonEmptyText } from "./actions.ts";
 import type { ConnectionCalls } from "./connections.ts";
 import type { HookRun } from "./hook-command.ts";
 import { readConnections } from "./hook-files.ts";
+import { declaredServers } from "./declared-servers.ts";
+import { hostSettings, type HostSettings } from "./host-settings.ts";
 import { parseEvent } from "./local-hook.ts";
 import type { Environment } from "./run-key.ts";
 import {
@@ -15,6 +17,7 @@ export type Guards = {
   setup: ReturnType<typeof setupGuard> | null;
   connections: ConnectionCalls | null;
   data: ReturnType<typeof dataGuard> | null;
+  hostSettings: HostSettings;
 };
 
 function unmatchedProblem(value: string | undefined) {
@@ -35,6 +38,7 @@ export function hookGuards(
     setup: values.connect ? connectedSetup(values.connect, home) : null,
     connections: null,
     data: null,
+    hostSettings: hostSettings(env, home),
   };
   let error = unmatchedProblem(values.unmatched);
   const report = (message: string, cause: unknown) => {
@@ -58,6 +62,11 @@ export function hookGuards(
   } catch (cause) {
     report("can't read the connections", cause);
   }
+  if (guards.setup)
+    guards.hostSettings.servers = declaredServers(
+      guards.setup.root,
+      guards.connections,
+    );
   try {
     if (guards.setup) {
       const cwd = nonEmptyText(parseEvent(stdin)?.cwd) ?? process.cwd();

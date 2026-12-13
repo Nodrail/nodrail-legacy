@@ -29,8 +29,7 @@ async function guarded<T>(work: () => Promise<T>, deadline?: number) {
       return 0;
     },
     () => {},
-    exit,
-    deadline,
+    { exit, deadline },
   );
   return { answer: answer!, took: performance.now() - began, exit };
 }

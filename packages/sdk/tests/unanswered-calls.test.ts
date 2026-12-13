@@ -91,13 +91,13 @@ test("a patch waits for the run only as long as the hook has time to answer", as
     left = hookTimeLeft();
     return 0;
   };
-  await guardHook(work, () => {}, exit, 3_000);
+  await guardHook(work, () => {}, { exit, deadline: 4_000 });
   const waited = performance.now() - started;
   expect(waited).toBeGreaterThanOrEqual(900);
   // Not the whole wait a hook with more time left has.
   expect(waited).toBeLessThan(LOCK_WAIT_MS);
-  // 2 seconds are kept for the answer, less what the last look took.
-  expect(left).toBeGreaterThanOrEqual(1_500);
+  // 3 seconds are kept for the answer, less what the last look took.
+  expect(left).toBeGreaterThanOrEqual(2_500);
   expect(exit).not.toHaveBeenCalled();
   expect(call.events()).toEqual([]);
   expect(call.tell).not.toHaveBeenCalled();

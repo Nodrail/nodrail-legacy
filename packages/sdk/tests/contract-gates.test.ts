@@ -505,12 +505,10 @@ describe("the hook never fails open", () => {
   async function pastDeadline(work: () => Promise<number>) {
     const codes: number[] = [];
     const told: string[] = [];
-    void guardHook(
-      work,
-      (text) => told.push(text),
-      (code) => codes.push(code),
-      10,
-    );
+    void guardHook(work, (text) => told.push(text), {
+      exit: (code) => codes.push(code),
+      deadline: 10,
+    });
     await new Promise((done) => setTimeout(done, 50));
     return { codes, told };
   }
@@ -534,7 +532,7 @@ describe("the hook never fails open", () => {
           }, 5);
         }),
       () => {},
-      (code) => codes.push(code),
+      { exit: (code) => codes.push(code) },
     );
     await work;
     expect(codes).toEqual([2]);

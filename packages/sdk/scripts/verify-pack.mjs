@@ -446,14 +446,20 @@ for (const [name, outcome] of Object.entries(expected)) {
   // when the hook came to ask git for its folders and HEAD once, and to keep
   // the root commit it finds: 97,882 bytes then. Raised from 98,000 when
   // replacing a file another hook has open came to be tried again on
-  // Windows: 98,448 bytes then. Raised from 98,500 when it came to be tried
-  // between the clock's ticks too: 98,636 bytes then. It holds the
-  // check that a control plane address is a plain host name as well: 98,865
-  // bytes then. Raised from 99,000 when a file it can't read came to be tried
-  // again, and never taken for an empty one: 99,047 bytes then.
+  // Windows: 98,448 bytes then. Raised from 98,500 when a call came to be
+  // counted in its policy's project, denies to read the start of a command
+  // judged whole, and the hook to open only regular files, with a thread that
+  // ends it when stuck. Raised from 105,000 when its reads came to go through
+  // readSmall, which stops at a limit: 105,972 bytes then. Raised from 106,500
+  // when a call came to be judged where it runs and in its project, and every
+  // command judged whole to show its starts: 115,214 bytes then. Raised from
+  // 119,000 when no call came to change what Nodrail counts on the machine,
+  // and denies to read the commands run inside another: 120,626 bytes then.
+  // Unread-command checks and bounded path reads brought the hook to 122,633 bytes.
+  // The merged release adds signed access answers and deadline-aware reads.
   const bundled = readFileSync(join(installed, "nodrail-hook.mjs"), "utf8");
   check(
-    Buffer.byteLength(bundled) <= 99_500,
+    Buffer.byteLength(bundled) <= 124_000,
     `the hook grew to ${Buffer.byteLength(bundled)} bytes`,
   );
   for (const marker of ["ZodError", "YAMLParseError"])

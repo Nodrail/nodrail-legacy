@@ -27,7 +27,7 @@ import {
   type QueryNeed,
   type Uncounted,
 } from "./query-requirement.ts";
-import { runPlacement, type Environment } from "./run-key.ts";
+import { callPlaces, type Environment } from "./run-key.ts";
 import type { RunEvent } from "./runs.ts";
 import type { QueryAnswer, StepQuery } from "./step-query.ts";
 import { BodyTimeout, timeLimit } from "./timed-body.ts";
@@ -173,7 +173,9 @@ function askedBy(
 ): Asked[] {
   const { document } = options;
   if (!isAccountable(document)) return [];
-  const place = runPlacement(parseEvent(stdin) ?? {}, env, { pin: false });
+  const { work: place } = callPlaces(parseEvent(stdin) ?? {}, env, {
+    pin: false,
+  });
   // In no run, a query requirement is unmet whatever was counted.
   if (!place.run) return [];
   const keys = currentKeys(place.cwd, place.run, env, keysOf(document));

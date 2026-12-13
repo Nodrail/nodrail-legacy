@@ -121,7 +121,7 @@ const shellSyntax = /[;&|`$<>(){}\n\r\\]/;
 /** Shells only split on space and tab, so anything else changes the words. */
 const unusualWhitespace = /[^\S \t]/;
 
-const assignment = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
+export const assignment = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
 
 /** A program name a shell would still have to work out. */
 const computedProgram = /^=|[*?[\]]/;
@@ -197,16 +197,26 @@ function fragmentReachesSecret(fragment: string) {
 const hidesItsProgram = (words: string[]) =>
   assignment.test(words[0] ?? "") || runsAnotherCommand(words);
 
+/** A program's name; case-insensitive disks run BASH as bash. */
+const programOf = (words: string[]) =>
+  (words[0]?.split("/").pop() ?? "").toLowerCase();
+
+/** A program whose start doesn't say what runs: computed, a wrapper, `git -C`. */
+function startHidesIt(words: string[]) {
+  const program = programOf(words);
+  return (
+    computedProgram.test(words[0] ?? "") ||
+    wrappers.has(program) ||
+    python.test(program) ||
+    // Options before a git subcommand hide which subcommand it is.
+    (program === "git" && words[1]?.startsWith("-") === true)
+  );
+}
+
 function runsAnotherCommand(words: string[]) {
-  if (namesASecret(words)) return true;
-  const first = words[0] ?? "";
-  if (computedProgram.test(first)) return true;
-  // Case-insensitive disks run BASH as bash.
-  const program = (first.split("/").pop() ?? "").toLowerCase();
-  if (wrappers.has(program) || python.test(program)) return true;
+  if (namesASecret(words) || startHidesIt(words)) return true;
+  const program = programOf(words);
   const args = words.slice(1);
-  // Options before a git subcommand hide which subcommand it is.
-  if (program === "git" && args[0]?.startsWith("-")) return true;
   if (riskySubcommands.get(program)?.test(args[0] ?? "")) return true;
   const specific = riskyByProgram.get(program);
   return args.some(
@@ -245,7 +255,7 @@ function splitWords(line: string, breaks = " \t") {
 }
 
 /** One spelling per command, so `g"i"t  push` is `git push` to every rule. */
-const render = (words: string[]) =>
+export const render = (words: string[]) =>
   words
     .map((word) => (/^[^\s"']+$/.test(word) ? word : JSON.stringify(word)))
     .join(" ");
@@ -367,6 +377,45 @@ function chainParts(text: string) {
     : null;
 }
 
+/** Words of the shell's own in front of a command: `if git push; then …`. */
+export const reserved = /^(?:!|\{|if|then|else|elif|do|while|until)$/;
+
+/** A program where a system keeps them, by its path. */
+const installed = /^\/(?:[^/]+\/)*s?bin\/([^/]+)$/;
+
+/**
+ * Whether a command rules read as simple starts with something other than its
+ * program's name: the program's path, or a word of the shell's own.
+ */
+export function startsOtherwise(command: string) {
+  const first = commandWords(command)?.[0] ?? "";
+  return reserved.test(first) || installed.test(first);
+}
+
+/**
+ * The command a list of words starts, for what only makes the answer
+ * stricter: known wrappers taken off, and its program by name. Null when its
+ * start doesn't say what runs: a wrapper not read here (`sudo`, `sh -c`), a
+ * computed program, `git -C`.
+ */
+export function startOf(words: string[]): string[] | null {
+  const inner = unwrap(words)?.words;
+  if (!inner?.length || startHidesIt(inner)) return null;
+  const [program = "", ...rest] = inner;
+  return [installed.exec(program)?.[1] ?? program, ...rest];
+}
+
+/**
+ * Whether what is said of `wanted` calls is said of `actual` ones too. How a
+ * command is spelled (a secret in it, `FOO=1` in front, `; true` after it)
+ * doesn't make it another kind of call, so a budget or a loop guard on
+ * commands counts every one.
+ */
+export const countsOperation = (wanted: string, actual: string) =>
+  wanted === actual ||
+  (wanted === "command.run" &&
+    (actual === "command.redacted" || actual === "command.compound"));
+
 const isShellSpace = (char: string | undefined) =>
   char === " " || char === "\t" || char === "\r" || char === "\n";
 
@@ -439,6 +488,28 @@ export function programWords(line: string): string[][] {
     if (!words.length) return [];
     return [unwrap(words)?.words ?? words];
   });
+}
+
+/**
+ * The command behind `command`, `env` and the like, and the assignments in
+ * front of it, by the same program. For finding what a line writes, not for
+ * judging it. `command -v cp` only says where it is, so it is none.
+ */
+export function plainCommand(words: string[]): string[] {
+  let at = 0;
+  for (;;) {
+    const word = words[at] ?? "";
+    const name = word.split("/").pop()!;
+    if (/^(?:command|env|exec|builtin)$/.test(name)) {
+      at += 1;
+      while (words[at]?.startsWith("-")) {
+        if (name === "command" && /^-\w*[vV]/.test(words[at]!)) return [];
+        // An option's value as a word of its own.
+        at += /^(?:-[uCPa]|--(?:unset|chdir))$/.test(words[at]!) ? 2 : 1;
+      }
+    } else if (assignment.test(word)) at += 1;
+    else return words.slice(at);
+  }
 }
 
 /** Short options run together, `-rs`, or long ones, as one list of letters or names. */

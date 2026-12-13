@@ -34,6 +34,7 @@ import { z } from "zod";
 import { withProcessLock } from "./local-lock.ts";
 import type { PolicyDocument } from "./policies.ts";
 import { identity, readIfThere, retryWhileOpen } from "./replace-file.ts";
+import { readRegular } from "./regular-file.ts";
 import { STOP_GRACE_MS, type AnswerAbout } from "./signed-answer.ts";
 import { keptAnswer, standingOf, thisMoment } from "./signed-reach.ts";
 import { canMark, lastMark, mark, tidy } from "./stop-markers.ts";
@@ -171,7 +172,7 @@ const clearedAt = ({ clear, signed }: Stored): [string, number][] => [
  * Taking it as empty fails closed, as no run is clear in an empty file.
  */
 function read(file: string, most?: number): Stored {
-  const text = readIfThere(file, most);
+  const text = readIfThere(file, most, readRegular);
   if (text === null) return EMPTY;
   try {
     return stored.parse(JSON.parse(text));

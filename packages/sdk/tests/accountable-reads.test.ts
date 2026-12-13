@@ -113,6 +113,7 @@ describe("Cloud's answers in the hook", { timeout: GIT_TESTS }, () => {
       write: (text) => out.push(text),
       writeError: (text) => out.push(text),
       readStdin: async () => pushEvent(repo),
+      cwd: repo,
       home: repo,
       env: {
         HOME: repo,

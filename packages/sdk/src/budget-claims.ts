@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ReadingFields } from "./outcome-readings.ts";
+import { readRegular } from "./regular-file.ts";
 
 export type SharedBudgetClaim = {
   key: string;
@@ -48,9 +49,7 @@ export function rememberClaims(
 
 export function readClaims(folder: string, key: string): StoredClaim[] {
   try {
-    return JSON.parse(
-      readFileSync(location(folder, key).file, "utf8"),
-    ) as StoredClaim[];
+    return JSON.parse(readRegular(location(folder, key).file)) as StoredClaim[];
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;

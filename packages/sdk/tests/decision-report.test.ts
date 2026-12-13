@@ -74,6 +74,7 @@ const post = (id: string, failed = false) =>
     session_id: "s-1",
     tool_use_id: id,
     tool_name: "Write",
+    cwd: "/work",
   });
 
 function project(url = "http://127.0.0.1:9") {

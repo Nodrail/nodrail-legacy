@@ -9,13 +9,7 @@
 // Without the file nothing changes, and Cloud keeps a `where` on a brief
 // closed. A contract that covers the call but can't be checked here blocks
 // it: an unchecked brief must not reach Cloud as if it were valid.
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type {
   CallContracts,
@@ -30,6 +24,7 @@ import { readFixedReceipt } from "./fixed-receipt.ts";
 import type { CheckedReceipt } from "../shapes/receipt.ts";
 import type { ActionDescriptor } from "./protocol.ts";
 import type { Environment } from "./connection.ts";
+import { readRegular, writeRegular } from "../regular-file.ts";
 
 /** Where `nodrail apply` writes the contracts, from the project folder. */
 export const CONTRACTS_FILE = ".nodrail/contracts.json";
@@ -82,7 +77,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 function readContracts(file: string): CallContracts | string {
   let raw: unknown;
   try {
-    const text = readFileSync(file, "utf8");
+    const text = readRegular(file);
     if (Buffer.byteLength(text) > MAX_BYTES) return "it is too large";
     raw = JSON.parse(text);
   } catch (error) {
@@ -180,7 +175,7 @@ const cacheFile = (where: Where, key: string, name: string) =>
 
 function cached(where: Where, key: string, name: string): unknown {
   try {
-    return JSON.parse(readFileSync(cacheFile(where, key, name), "utf8"));
+    return JSON.parse(readRegular(cacheFile(where, key, name)));
   } catch {
     return undefined;
   }
@@ -192,7 +187,7 @@ function keep(where: Where, key: string, name: string, contract: unknown) {
     const file = cacheFile(where, key, name);
     if (!contract) return rmSync(file, { force: true });
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify(contract));
+    writeRegular(file, JSON.stringify(contract));
   } catch {
     // Without the copy, the next finish asks Cloud again.
   }

@@ -4,11 +4,10 @@
 // still runs out on its own.
 import { callEnd, countsCallsHere, subagentEnd } from "./call-limits.ts";
 import { countedLocally, limitPer } from "./coordination-rules.ts";
-import { nonEmptyText } from "./text.ts";
 import { dispatchEnd, turnEnd } from "./host-dispatch.ts";
 import type { KeyLimitOf } from "./lease-carry.ts";
 import type { LeaseRelease } from "./lease-store.ts";
-import { countsOnMachine, leaseStores, releaseAcross } from "./lease-stores.ts";
+import { countsOnMachine, releaseAcross, releaseAt } from "./lease-stores.ts";
 import { runLimitsOf, type PolicyDocument } from "./policies.ts";
 import type { Environment } from "./run-key.ts";
 
@@ -51,7 +50,6 @@ export function giveBack(
   const turn = turnEnd(event);
   const subagent = turnEndsCalls(host) ? subagentEnd(event) : null;
   if (!ended && !turn && !subagent) return null;
-  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
   const release: LeaseRelease = ended
     ? { session: ended.session, call: ended.call }
     : turn
@@ -60,7 +58,9 @@ export function giveBack(
         : { session: turn, dispatches: true, keepCalls: !turnEndsCalls(host) }
       : subagent!;
   try {
-    releaseAcross(leaseStores(cwd, env, machine), release, keyLimits);
+    releaseAt(event, env, machine, (stores) =>
+      releaseAcross(stores, release, keyLimits),
+    );
     return null;
   } catch (error) {
     return `Nodrail: a run limit lease couldn't be given back (${(error as Error).message}); it stays counted until it runs out.\n`;

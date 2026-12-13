@@ -1,6 +1,7 @@
 import {
   classifyArguments,
   classifyCommand,
+  startsOtherwise,
   type CommandShape,
 } from "./commands.ts";
 import { fingerprint } from "./protocol.ts";
@@ -15,6 +16,8 @@ import {
   redactJson,
 } from "./redact.ts";
 import { globCouldReachSecret } from "./secrets.ts";
+import { tooLongCommand } from "./unread-line.ts";
+import { UNREAD, visibleCommands, withVisible } from "./visible-commands.ts";
 import {
   containsHome,
   fullPath,
@@ -40,14 +43,14 @@ const clip = (value: string, max: number) =>
 
 function commandAction(
   shape: CommandShape,
-  original: unknown,
+  original: string | string[],
   extra: Record<string, JsonValue>,
 ): ActionDescriptor {
   // Only a bounded prefix is read. Shortened and hidden are told apart, so a
   // reviewer isn't told a secret was removed when the command was just long.
-  const visible = bounded(shape.text);
-  const shown = redactCommand(visible);
-  const hidden = shown !== visible;
+  const read = bounded(shape.text);
+  const shown = redactCommand(read);
+  const hidden = shown !== read;
   const shortened = shape.text.length > MAX_COMMAND_ID;
   // Rules see less than what will run, so none written for the visible part may
   // cover it, and a rule made from this request can only match this exact call.
@@ -56,6 +59,27 @@ function commandAction(
   else if (shortened) operation = "command.compound";
   const commandSha = fingerprint(original);
   const id = clip(shown, MAX_COMMAND_ID);
+  // A part no rule may split off; the others are judged by it.
+  const unread = tooLongCommand(original);
+  const parts = hidden || unread ? null : shape.parts;
+  const params = {
+    // Reviewers read this; the fingerprint binds the exact original.
+    command: clip(shown, MAX_INLINE_INPUT),
+    command_sha256: commandSha,
+    // A hidden part can't be allowed by what is visible, so never split one.
+    ...(parts ? { parts } : {}),
+    // Reviewers see what ran it; rules judge the command itself.
+    ...(shape.via ? { via: shape.via } : {}),
+    ...extra,
+  };
+  // Judged whole, or not by its program's name, its starts still show: a
+  // deny on one of them holds.
+  const starts = parts ?? (operation === "command.run" ? [shape.text] : null);
+  const visible = unread
+    ? [UNREAD]
+    : starts && !starts.some(startsOtherwise)
+      ? null
+      : visibleCommands(original, shown);
   return {
     tool: "shell",
     operation,
@@ -63,16 +87,7 @@ function commandAction(
       kind: "command",
       id: hidden || shortened ? `${id} #${commandSha.slice(7, 19)}` : id,
     },
-    params: {
-      // Reviewers read this; the fingerprint binds the exact original.
-      command: clip(shown, MAX_INLINE_INPUT),
-      command_sha256: commandSha,
-      // A hidden part can't be judged by what is visible, so never split one.
-      ...(shape.parts && !hidden ? { parts: shape.parts } : {}),
-      // Reviewers see what ran it; rules judge the command itself.
-      ...(shape.via ? { via: shape.via } : {}),
-      ...extra,
-    },
+    params: visible ? withVisible(params, visible) : params,
   };
 }
 

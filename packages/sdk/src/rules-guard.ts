@@ -1,6 +1,6 @@
 // The hook never lets an agent change the rules it enforces. Rules in the
 // files can be wrong or missing; this holds whatever they say.
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { CHANGING_FILE_OPERATIONS } from "./changes.ts";
@@ -9,7 +9,9 @@ import {
   canonicalPath,
   fullPath,
   isWithin,
+  pathReader,
   pathWithinLimits,
+  type PathReader,
   relativePath,
 } from "./paths.ts";
 import { dataGlob, dataGlobReaches } from "./data-globs.ts";
@@ -17,7 +19,13 @@ import { COPILOT_PLACES, SETUP_PLACES } from "./project-team.ts";
 import type { ActionDescriptor } from "./protocol.ts";
 import { classifyCommand, plainWords, shellWords } from "./commands.ts";
 import { guardedState, homeWord, unplacedState } from "./home-state.ts";
-import { GLOB, segmentMatches, wildcardParts } from "./shell-globs.ts";
+import {
+  expandWildcard,
+  GLOB,
+  segmentMatches,
+  wildcardParts,
+} from "./shell-globs.ts";
+export { expandWildcard } from "./shell-globs.ts";
 import { gitConfigWrite } from "./git-config-write.ts";
 import { shellDirectories } from "./shell-directories.ts";
 import { shellPath } from "./shell-path.ts";
@@ -30,6 +38,7 @@ import {
   nodrailDirectory,
   type Environment,
 } from "./run-key.ts";
+import { readRegular } from "./regular-file.ts";
 
 export { GLOB, wildcardParts } from "./shell-globs.ts";
 
@@ -48,7 +57,7 @@ export function protectedPaths(paths: string[], cwd = process.cwd()) {
 export function listedPaths(list: string) {
   const file = resolve(list);
   const project = dirname(dirname(file));
-  return readFileSync(file, "utf8")
+  return readRegular(file)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith("#"))
@@ -63,6 +72,12 @@ function targets(action: ActionDescriptor) {
   return [action.resource.id];
 }
 
+/** The paths a file tool's call changes; none for a read, or another tool. */
+export const changedFiles = (action: ActionDescriptor) =>
+  action.tool === "files" && CHANGING_FILE_OPERATIONS.has(action.operation)
+    ? targets(action)
+    : [];
+
 /**
  * The rules file or folder a file change would touch, or null. Writes, edits,
  * deletes, patches and notebook edits are all changes.
@@ -71,12 +86,7 @@ export function touchedRules(
   action: ActionDescriptor,
   rules: readonly string[],
 ): string | null {
-  if (
-    action.tool !== "files" ||
-    !CHANGING_FILE_OPERATIONS.has(action.operation)
-  )
-    return null;
-  for (const target of targets(action))
+  for (const target of changedFiles(action))
     if (rules.some((rule) => isWithin(target, rule))) return target;
   return null;
 }
@@ -329,9 +339,9 @@ const words = (command: string) =>
  * Windows; another path from `/` there is in Git's mounts, read as before
  * from the current drive.
  */
-export function wordPath(word: string, cwd: string) {
+export function wordPath(word: string, cwd: string, real = canonicalPath) {
   const path = word.replace(/^~(?=$|\/)/, homedir());
-  return canonicalPath(shellPath(path, cwd) ?? resolve(cwd, path));
+  return real(shellPath(path, cwd) ?? resolve(cwd, path));
 }
 
 const NODRAIL_PROGRAMS = new Set([
@@ -349,40 +359,6 @@ function namedWords(command: string) {
   return [...new Set([...words(command), ...joined])].filter(Boolean);
 }
 
-/** At most this many paths a wildcard is expanded to; more could be anything. */
-const MAX_EXPANDED = 500;
-
-/**
- * The paths a wildcard names on disk now, as the shell would expand it,
- * links followed by the caller; null when there are too many to read.
- */
-export function expandWildcard(
-  folder: string,
-  rest: string[],
-): string[] | null {
-  let found = [folder];
-  for (const segment of rest) {
-    if (!GLOB.test(segment)) {
-      found = found.map((path) => join(path, segment));
-      continue;
-    }
-    const next: string[] = [];
-    for (const path of found) {
-      let names: string[] = [];
-      try {
-        names = readdirSync(path);
-      } catch {
-        continue;
-      }
-      for (const name of names)
-        if (segmentMatches(segment, name)) next.push(join(path, name));
-      if (next.length > MAX_EXPANDED) return null;
-    }
-    found = next;
-  }
-  return found;
-}
-
 /**
  * Whether a wildcard word could name a root, a folder holding one, or a
  * path inside one: `.gi?/nodrail/x`, `.c*`, `sub/alt*`. Its literal
@@ -393,10 +369,13 @@ export function expandWildcard(
 function wildcardReaches(
   word: string,
   cwd: string,
-  roots: string[],
-  named: (path: string) => boolean,
+  {
+    roots,
+    named,
+    real,
+  }: { roots: string[]; named: (path: string) => boolean; real: PathReader },
 ) {
-  const parts = wildcardParts(word, cwd);
+  const parts = wildcardParts(word, cwd, real);
   if (!parts) return false;
   const { folder, rest } = parts;
   if (rest.includes("..")) return true;
@@ -409,10 +388,8 @@ function wildcardReaches(
     return true;
   });
   if (byPattern) return true;
-  const expanded = expandWildcard(folder, rest);
-  return (
-    expanded === null || expanded.some((path) => named(canonicalPath(path)))
-  );
+  const expanded = expandWildcard(folder, rest, real.look);
+  return expanded === null || expanded.some((path) => named(real(path)));
 }
 
 /**
@@ -468,8 +445,9 @@ export function touchedSetup(
   if (program !== undefined) return program;
   const unplaced = unplacedState(command);
   if (unplaced !== undefined) return unplaced;
+  const real = pathReader();
   for (const folder of where.folders) {
-    const found = setupWordFrom(command, folder, guard, { words, roots });
+    const found = setupWordFrom(command, folder, guard, { words, roots, real });
     if (found !== null) return found;
   }
   return null;
@@ -480,7 +458,11 @@ function setupWordFrom(
   command: string,
   folder: string,
   guard: SetupGuard,
-  { words, roots }: { words: string[]; roots: string[] },
+  {
+    words,
+    roots,
+    real,
+  }: { words: string[]; roots: string[]; real: PathReader },
 ) {
   const onto = writesOntoRoot(command, folder, roots);
   if (onto !== null) return onto;
@@ -490,12 +472,14 @@ function setupWordFrom(
       // What it names on disk is judged as the literal paths would be:
       // `agents/lea*.md` is agents/lead.md, a listed Skill's folder by
       // `agents/skills/q*` is that folder.
-      wildcardReaches(word, folder, roots, (path) =>
-        namesSetupPath(path, guard),
-      )
+      wildcardReaches(word, folder, {
+        roots,
+        real,
+        named: (path) => namesSetupPath(path, guard),
+      })
     )
       return word;
-    if (namesSetupPath(wordPath(word, folder), guard)) return word;
+    if (namesSetupPath(wordPath(word, folder, real), guard)) return word;
   }
   return null;
 }

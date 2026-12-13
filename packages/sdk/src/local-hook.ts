@@ -1,4 +1,5 @@
 import type { UnansweredCalls } from "./unanswered-calls.ts";
+import { toDescriptor, type Identity } from "./action-descriptor.ts";
 import {
   allow,
   allowQuietly,
@@ -13,7 +14,6 @@ import { checkContracts } from "./contract-calls.ts";
 import type { Observed } from "./hook-telemetry.ts";
 import type { JobAttempt } from "./job-hook.ts";
 import type { BudgetAuthority } from "./budget-ledger.ts";
-import type { Descriptor } from "./evaluator.ts";
 import type { EvidenceReader } from "./run-evidence.ts";
 import type { HistoryReader, KeyProblem } from "./query-requirement.ts";
 import type { PolicyDocument } from "./policies.ts";
@@ -27,12 +27,14 @@ import { refused } from "./hook-answer.ts";
 import { asEnforced, type WatchedDenial } from "./run-watched.ts";
 import { resolveHookCaller, type CallerEvent } from "./hook-caller.ts";
 import { loneLiftedCommand } from "./lone-lift.ts";
+import type { HostSettings } from "./host-settings.ts";
+import { machineRefusal } from "./state-guard.ts";
+import { namedSetup } from "./named-setup.ts";
 import { movedRefusal } from "./unknown-folder.ts";
 import {
   namesLifted,
   touchedData,
   touchedRules,
-  touchedSetup,
   type DataGuard,
   type SetupGuard,
   type SetupLift,
@@ -41,21 +43,13 @@ import { shellReadAction } from "./shell-reads.ts";
 import { simulate, type SimulationResult } from "./simulator.ts";
 import { reportedKeys, type DispatchBrief } from "./hook-keys.ts";
 import type { KeyValues } from "./keys.ts";
+import {
+  longLineRefusal,
+  refuseUnreadPaths,
+  whyUnread,
+} from "./unread-line.ts";
 
-export type Identity = { agent?: string; installation?: string };
-
-export const toDescriptor = (
-  action: ActionDescriptor,
-  { agent, installation }: Identity = {},
-): Descriptor => ({
-  agentId: agent ?? "local-agent",
-  installationId: installation ?? "local-install",
-  toolKey: action.tool,
-  operationKey: action.operation,
-  resourceKind: action.resource.kind,
-  resourceId: action.resource.id,
-  params: action.params as Descriptor["params"],
-});
+export { toDescriptor, type Identity } from "./action-descriptor.ts";
 
 export type StepReport = {
   message: string | null;
@@ -140,6 +134,8 @@ export type LocalHookOptions = Identity & {
   protect?: readonly string[];
   /** A setup no shell command may name, whatever the rules say. */
   setup?: SetupGuard | null;
+  /** The person's own host settings, which no call may change. */
+  hostSettings?: HostSettings | null;
   /**
    * The setup files this job's verified session may change (`changes`):
    * neither guard refuses a call for naming one of them. The rules still
@@ -273,7 +269,7 @@ function guardRefusal(
   if (readView(action, input, event)) return null;
   const moved = movedRefusal(command, cwd, options.setup);
   if (moved) return moved;
-  const word = touchedSetup(command, cwd, options.setup, options.lift);
+  const word = namedSetup(command, cwd, options.setup, options.lift);
   if (!word) return null;
   const lone = loneLiftedCommand(
     command,
@@ -411,9 +407,12 @@ function integrityOf(
   options: LocalHookOptions,
 ) {
   const { action, input, event } = call;
-  return (
-    guardRefusal(action, input, event, options) ??
-    dataRefusal(action, input, event, options)
+  return refuseUnreadPaths(
+    () =>
+      longLineRefusal(action, input) ??
+      guardRefusal(action, input, event, options) ??
+      machineRefusal(call, options.hostSettings) ??
+      dataRefusal(action, input, event, options),
   );
 }
 
@@ -501,7 +500,7 @@ function judgeCall(stdin: string, options: LocalHookOptions): Judged {
           : allowQuietly,
       );
     case "deny":
-      return judged(deny(denied(decision, subject)));
+      return judged(deny(denied(decision, subject) + whyUnread(action)));
     default:
       // Allowed when set so, like an allow: the host's permissions decide.
       return judged(

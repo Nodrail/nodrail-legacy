@@ -1,16 +1,20 @@
 // Telemetry budgets in the hook: where they stand, asked of the control
 // plane before a session, a subagent or a call starts.
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { nonEmptyText } from "./actions.ts";
 import type { RemoteConfig } from "./evidence-remote.ts";
-import { runKey } from "./ledger.ts";
 import { parseEvent, type LocalHookOptions } from "./local-hook.ts";
 import { telemetryBudgetsOf } from "./policies.ts";
 import { runRef } from "./reporting-spans.ts";
-import type { Environment } from "./run-key.ts";
+import {
+  callFolder,
+  callRun,
+  mayBeInTwoRuns,
+  textAsSent,
+  type Environment,
+} from "./run-key.ts";
 import { sessionRef } from "./session-ref.ts";
 import { ask, Unanswered, type Reach } from "./hook-unreachable.ts";
 import { holdingBudgets } from "./unreachable-entries.ts";
@@ -22,6 +26,7 @@ import {
   unconnectedReason,
   type TelemetryStanding,
 } from "./telemetry-budget.ts";
+import { readRegular } from "./regular-file.ts";
 
 // Telemetry budgets (document version 5): the control plane counts them
 // from the agents' own usage telemetry, so the hook asks where they stand
@@ -73,7 +78,7 @@ function frontmatterModel(root: string, home: string, type: string) {
 
 function agentFile(path: string) {
   try {
-    return readFileSync(path, "utf8");
+    return readRegular(path);
   } catch {
     return null;
   }
@@ -108,10 +113,7 @@ export function declaredModel(
       : {};
   const type =
     nonEmptyText(input.subagent_type) ?? nonEmptyText(event.agent_type);
-  const root =
-    nonEmptyText(env.CLAUDE_PROJECT_DIR) ??
-    nonEmptyText(event.cwd) ??
-    process.cwd();
+  const root = nonEmptyText(env.CLAUDE_PROJECT_DIR) ?? callFolder(event);
   const home = nonEmptyText(env.HOME) ?? homedir();
   const model =
     nonEmptyText(input.model) ??
@@ -164,8 +166,7 @@ async function askStanding(
 /** The run and session the event belongs to, by their hashes. */
 function placeOf(event: Record<string, unknown>, env: Environment) {
   const session = nonEmptyText(event.session_id);
-  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
-  const run = session ? runKey(cwd, session, env, { pin: false }) : null;
+  const run = session ? callRun(event, env, { pin: false }) : null;
   return {
     run_ref: run ? runRef(run) : null,
     session: session ? sessionRef(session) : null,
@@ -196,15 +197,31 @@ type Where = {
   onUnanswered?: (ids: string[]) => void;
 };
 
+type Denial = { reason: string; budget: string | null } | null;
+
 /**
  * The same refusal, with the budget that made it when one did: null when
- * the control plane couldn't say where they stand.
+ * the control plane couldn't say where they stand. Asked of the run the event
+ * is counted in and, when it runs away from its project, of its run there.
  */
 export async function telemetryDenial(
   stdin: string,
   options: Pick<LocalHookOptions, "document">,
+  where: Where,
+): Promise<Denial> {
+  if (!telemetryBudgetsOf(options.document).length) return null;
+  const denial = await denialAt(stdin, options, where);
+  return denial ||
+    !mayBeInTwoRuns(parseEvent(stdin) ?? {}, where.env ?? process.env)
+    ? denial
+    : denialAt(textAsSent(stdin), options, where);
+}
+
+async function denialAt(
+  stdin: string,
+  options: Pick<LocalHookOptions, "document">,
   { target, env = process.env, reach = null, onUnanswered }: Where,
-): Promise<{ reason: string; budget: string | null } | null> {
+): Promise<Denial> {
   const budgets = telemetryBudgetsOf(options.document);
   if (!budgets.length) return null;
   const event = parseEvent(stdin) as Record<string, unknown> | null;

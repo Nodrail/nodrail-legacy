@@ -1,9 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { describeToolCall, runHook } from "../../src/client/hooks";
+import { describeToolCall } from "../../src/client/hooks";
+import { runHook } from "../support/cloud-hook.ts";
 import { fakeNodrail } from "./support/fake-nodrail";
 
 // Session pins go here, not in the home folder.
@@ -500,5 +501,152 @@ describe("runs and steps", () => {
         },
       ),
     ).resolves.toEqual({ stdout: "", stderr: "", exitCode: 0 });
+  });
+});
+
+describe("a call that runs away from its session's project", () => {
+  const gone = (project: string, cwd: string) => {
+    const { NODRAIL_LEDGER: _, ...rest } = env;
+    const server = fakeNodrail();
+    const asked = (event: object) =>
+      runHook(
+        JSON.stringify({
+          ...(JSON.parse(pre()) as object),
+          session_id: "s1",
+          cwd,
+          ...event,
+        }),
+        { ...rest, HOME: project, CLAUDE_PROJECT_DIR: project },
+        { fetch: server.fetch },
+      );
+    return { server, asked };
+  };
+  const folder = (branch: string) => {
+    const at = mkdtempSync(join(tmpdir(), "nodrail-away-"));
+    execFileSync("git", ["init", "--quiet", "-b", branch], { cwd: at });
+    return at;
+  };
+  const submitted = (server: ReturnType<typeof fakeNodrail>) =>
+    server.requests
+      .filter(({ path }) => path === "/actions")
+      .map(({ body }) => (body.run as { key: string }).key.split("/")[1]);
+
+  /** Cloud, answering about a run's stop the way `access` does. */
+  const withAccess = (access: () => Response) => {
+    const cloud = fakeNodrail();
+    const paths: string[] = [];
+    const send = (async (url: string, init: RequestInit) => {
+      const path = String(url).split("/api/v1/runtime")[1]!;
+      paths.push(path.replace(/[0-9a-f-]{36}/, "ID"));
+      return path.startsWith("/access?") ? access() : cloud.fetch(url, init);
+    }) as unknown as typeof fetch;
+    return { cloud, paths, send };
+  };
+  const away = (send: typeof fetch) => {
+    const project = folder("app");
+    const { NODRAIL_LEDGER: _, ...rest } = env;
+    return runHook(
+      pre({ session_id: "s1", cwd: folder("lib") }),
+      { ...rest, HOME: project, CLAUDE_PROJECT_DIR: project },
+      { fetch: send },
+    );
+  };
+
+  test("is decided where it runs, once its project's run isn't stopped", async () => {
+    const { cloud, paths, send } = withAccess(() =>
+      Response.json({ run_stopped: null }),
+    );
+    expect((await away(send)).stdout).toBe("");
+    expect(paths).toEqual([
+      expect.stringMatching(/^\/access\?run=.*%2Fapp$/),
+      "/capabilities",
+      "/actions",
+      "/actions/ID/permit",
+    ]);
+    expect(submitted(cloud)).toEqual(["lib"]);
+  });
+
+  test("a stop of its project's run refuses it before it is decided", async () => {
+    const { cloud, send } = withAccess(() =>
+      Response.json({ run_stopped: { at: "2026-12-12T00:00:00Z" } }),
+    );
+    const { permissionDecision, permissionDecisionReason } = denial(
+      (await away(send)).stdout,
+    );
+    expect(permissionDecision).toBe("deny");
+    expect(permissionDecisionReason).toContain("This run is stopped");
+    expect(submitted(cloud)).toEqual([]);
+  });
+
+  /** The same, from a server that counts a call without judging its gates. */
+  const counting = (answer: (run: string) => Response | null = () => null) => {
+    const cloud = fakeNodrail();
+    const send = (async (url: string, init: RequestInit) => {
+      const path = String(url).split("/api/v1/runtime")[1]!;
+      if (path.startsWith("/access?"))
+        return Response.json({ run_stopped: null });
+      if (path === "/capabilities")
+        return Response.json({ features: ["action.count_only"] });
+      const body = JSON.parse(String(init.body ?? "{}")) as {
+        run?: { key: string };
+      };
+      const said =
+        path === "/actions" && answer(body.run!.key.split("/").at(-1)!);
+      return said || cloud.fetch(url, init);
+    }) as unknown as typeof fetch;
+    return { cloud, send };
+  };
+
+  test("is counted in its project's run where the server can only count it", async () => {
+    const { cloud, send } = counting();
+    expect((await away(send)).stdout).toBe("");
+    const asked = cloud.requests.filter(
+      ({ path }) => path === "/actions" || path.endsWith("/permit"),
+    );
+    expect(submitted(cloud)).toEqual(["lib", "app"]);
+    expect(asked.map(({ body }) => body.count_only ?? false)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  test("refused there, it gives back what it reserved where it runs", async () => {
+    const { cloud, send } = counting((run) =>
+      run === "app" ? new Response("{}", { status: 500 }) : null,
+    );
+    expect(denial((await away(send)).stdout).permissionDecision).toBe("deny");
+    expect(cloud.reports.map(({ outcome }) => outcome)).toEqual(["failure"]);
+  });
+
+  test("refused where it runs, it isn't counted in the project", async () => {
+    const { cloud, send } = counting((run) =>
+      run === "lib" ? new Response("{}", { status: 500 }) : null,
+    );
+    expect(denial((await away(send)).stdout).permissionDecision).toBe("deny");
+    expect(submitted(cloud)).toEqual([]);
+  });
+
+  test("a stop that can't be read refuses it, unless the credential may not ask", async () => {
+    for (const [status, decided] of [
+      [500, []],
+      [401, []],
+      [429, []],
+      [403, ["lib"]],
+      [404, ["lib"]],
+    ] as const) {
+      const { cloud, send } = withAccess(() => new Response("{}", { status }));
+      const { stdout } = await away(send);
+      expect(submitted(cloud), String(status)).toEqual(decided);
+      expect(stdout === "", String(status)).toBe(decided.length > 0);
+    }
+  });
+
+  test("in its project, it is asked about once", async () => {
+    const project = folder("app");
+    const { server, asked } = gone(project, project);
+    await asked({});
+    expect(submitted(server)).toEqual(["app"]);
   });
 });

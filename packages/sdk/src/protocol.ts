@@ -12,7 +12,8 @@ export const CANONICALIZER_VERSION = 1;
  * `@nodrail/sdk` 0.12.0 reads, each named by the field it adds: a run's
  * shared `keys`, a declared receipt sent `checked`, and a job's attempt
  * starting and ending (`lifecycle`, at `POST /runtime/runs/lifecycle`),
- * and a published revision's webhook `notifications`. A server answers the
+ * a published revision's webhook `notifications`, and a call that is only
+ * counted in a run (`count_only`, at `POST /runtime/actions`). A server answers the
  * ones it reads at `GET /api/v1/runtime/capabilities` (and, for a person's
  * publish, as `features` of `GET /api/v1/rules/live`); one without that
  * route reads none of them. Senders leave out what the server doesn't read.
@@ -25,6 +26,7 @@ export const CONTROL_PLANE_FEATURES = [
   "notifications.webhook",
   "step.revision",
   "run.inputs",
+  "action.count_only",
 ] as const;
 export type ControlPlaneFeature = (typeof CONTROL_PLANE_FEATURES)[number];
 

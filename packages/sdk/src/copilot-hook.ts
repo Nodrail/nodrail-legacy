@@ -2,6 +2,7 @@
 // matches, so the same rules, guards and modules judge it.
 import { isAbsolute, join } from "node:path";
 import type { HookResult } from "./actions.ts";
+import { placementOf } from "./run-key.ts";
 
 /**
  * Copilot sends `{ sessionId, cwd, toolCallId, toolName, toolArgs }` and
@@ -165,6 +166,7 @@ export function copilotEvents(
     agent_id: event.agentId,
     agent_type: event.agentType ?? event.agentName,
     tool_use_id: event.toolCallId,
+    ...placementOf(event),
   };
   const as = (translated: Translated) =>
     JSON.stringify({ ...shared, ...translated });
@@ -280,6 +282,7 @@ export function copilotFromClaude(stdin: string) {
       agentType: event.agent_type,
       toolName: event.tool_name,
       toolArgs: event.tool_input,
+      ...placementOf(event),
     });
   } catch {
     return stdin;

@@ -11,6 +11,7 @@ import {
   copilotSettleEvent,
   copilotStepEvent,
 } from "./copilot-hook.ts";
+import { hookRefused } from "./hook-guard.ts";
 import type { HookIo } from "./hook-command.ts";
 import { hostName } from "./hook-reporting.ts";
 import type { Environment } from "./run-key.ts";
@@ -32,7 +33,14 @@ async function copilotHook(
   const prepared = await Promise.all(
     events.map((event) => prepare(event, events.length === 1)),
   );
-  return copilotAnswer(prepared.map((judge) => judge()));
+  return copilotAnswer(
+    prepared.map((judge) => {
+      const result = judge();
+      // The call is refused whatever the other parts say.
+      if (copilotAnswer([result]).stdout) hookRefused();
+      return result;
+    }),
+  );
 }
 
 function eventName(stdin: string) {

@@ -2,19 +2,20 @@
 // budgets or contracts. Rules without them never touch the ledger: see
 // hookCommand.
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
-import {
-  deny,
-  nonEmptyText,
-  type HookResult,
-  type ToolInput,
-} from "./actions.ts";
+import { deny, nonEmptyText, type HookResult } from "./actions.ts";
 import { earlierDelivery, settle } from "./budget-ledger.ts";
 import { HANDBACK_TOOL } from "./hook-runs.ts";
 import { codexTurn, handedTurn } from "./codex-turns.ts";
 import { finishStep, reported, startStep } from "./run-report.ts";
 import { readRun, record, runFile, withRunLock } from "./ledger.ts";
-import { runPlacement, type Environment, type Placement } from "./run-key.ts";
+import { callPlaces, type Environment, type Placement } from "./run-key.ts";
+import {
+  decideAndRecord,
+  judgeInRun,
+  refusedInProject,
+  stepOf,
+  unrecorded,
+} from "./judge-in-run.ts";
 import {
   judgeToolCall,
   parseEvent,
@@ -23,29 +24,15 @@ import {
 import { hasContracts } from "./policies.ts";
 import { isOutcome, isRunHookAction } from "./hook-host-event.ts";
 import { tokensOf } from "./outcome-readings.ts";
-import { resolveHookCaller } from "./hook-caller.ts";
-import {
-  callKey,
-  recordCall,
-  resultEntry,
-  type OutcomeOptions,
-} from "./run-calls.ts";
-import { stopInForce, stopRefusal } from "./run-stop.ts";
-import { stopDenial } from "./host-denial.ts";
+import { callKey, resultEntry, type OutcomeOptions } from "./run-calls.ts";
 import { limitedJob } from "./job-hook.ts";
 import { postponed } from "./unanswered-calls.ts";
 import { type RunEvent } from "./runs.ts";
-import { asEnforced, watchedPast, wentAhead } from "./run-watched.ts";
 import {
   releaseDispatchOutcome,
   rollbackDeniedDispatch,
 } from "./hook-run-limit.ts";
-import {
-  keyProblems,
-  keysBeforeCall,
-  keysOfDispatch,
-  reportedKeys,
-} from "./hook-keys.ts";
+import { reportedKeys } from "./hook-keys.ts";
 import {
   finishedBefore,
   finishedEvent,
@@ -58,9 +45,7 @@ const quiet: HookResult = { exitCode: 0, stdout: "", stderr: "" };
 type Where = Placement;
 type Event = Record<string, unknown>;
 
-export const stepOf = (event: Event, options?: LocalHookOptions): Step | null =>
-  resolveHookCaller(event, options?.agent ?? "unnamed", options?.caller).step ??
-  null;
+export { judgeInRun, stepOf };
 
 /**
  * The stop event's final message. Without contracts, as it always was read.
@@ -131,136 +116,6 @@ function recordStep(
   } catch (error) {
     return { ...quiet, stderr: `Nodrail: ${String(error)}\n` };
   }
-}
-
-type Decided = { result: HookResult; wentAhead: boolean };
-
-/** Where a call's shell command runs, and the command: what a key is read for. */
-function commandPlace(stdin: string, { cwd, env }: Pick<Where, "cwd" | "env">) {
-  const input = parseEvent(stdin)?.tool_input as ToolInput | null | undefined;
-  const command = nonEmptyText(input?.command) ?? null;
-  // Codex runs a command in the folder its call names.
-  const folder = command ? nonEmptyText(input?.workdir) : undefined;
-  return { command, env, cwd: folder ? resolve(cwd, folder) : cwd };
-}
-
-/** A call judged with a run's history, recording nothing. */
-export function judgeInRun(
-  stdin: string,
-  options: LocalHookOptions,
-  run: NonNullable<LocalHookOptions["run"]>,
-  place: Pick<Where, "cwd" | "env">,
-) {
-  return judgeToolCall(stdin, {
-    ...options,
-    run,
-    subject: subjectReader(options.document, place.cwd),
-    keyProblem: keyProblems(
-      commandPlace(stdin, place),
-      run.events,
-      options.document,
-    ),
-    budgets: options.budgets ?? "local",
-  });
-}
-
-/**
- * A call whose run couldn't be read, named or recorded: blocked, as it can't
- * be counted. Watched, it goes ahead, and is told to be missing from the
- * run's history, as `nodrail runs audit` won't list it.
- */
-function unrecorded(why: string, { watch }: LocalHookOptions): HookResult {
-  const result = deny(`${why} So this action is blocked.`);
-  return watch
-    ? {
-        ...result,
-        stderr: `${why} This call goes ahead in audit mode, unrecorded.\n`,
-      }
-    : result;
-}
-
-const blocked = (error: unknown, options: LocalHookOptions): Decided => ({
-  result: unrecorded(`Nodrail: ${String(error)}`, options),
-  wentAhead: false,
-});
-
-/**
- * A tool call, decided with the run's history, then recorded in it, while no
- * other hook works on the run: two calls at once can't both pass a budget's
- * last slot, nor be decided without seeing each other. The run's keys are
- * pinned first, so the decision carries them.
- */
-function decideAndRecord(
-  stdin: string,
-  event: Event,
-  options: LocalHookOptions,
-  place: Where & { run: string },
-): Decided {
-  const { directory, run } = place;
-  const step = stepOf(event, options);
-  const key = callKey(event, options);
-  const history = readRun(directory, run);
-  const stopped = stopInForce(history, options, { directory, run });
-  if (stopped)
-    return {
-      result: judgeToolCall(stdin, {
-        ...options,
-        accessRefusal: stopRefusal(run, stopped),
-        accessDenial: stopDenial(stopped),
-        pausedRun: run,
-      }).result,
-      wentAhead: false,
-    };
-  // A host that delivers the same call again gets the decision it got the
-  // first time, judged on the history then, and nothing is counted twice.
-  const earlier = key ? earlierDelivery(history, key) : -1;
-  if (earlier >= 0) {
-    const then = { run, step, events: history.slice(0, earlier) };
-    return {
-      result: judgeInRun(stdin, options, then, place).result,
-      wentAhead: false,
-    };
-  }
-  let pinned;
-  try {
-    pinned = keysBeforeCall(place, history, options);
-  } catch (error) {
-    return blocked(error, options);
-  }
-  const here = { run, step, events: pinned.events };
-  const judged = judgeInRun(stdin, options, here, place);
-  const { action, decision } = judged;
-  // Past a limit, a contract or a lock, as enforcement would have answered:
-  // a watched call goes ahead all the same, and holds no slot.
-  const { result } = asEnforced(judged, options);
-  if (!action || !decision) return { result, wentAhead: false };
-  const past = watchedPast(judged, options);
-  const allowed = !past && wentAhead(decision.outcome, options.unmatched);
-  // Watched, a call the policy denies goes ahead anyway: recorded as what
-  // happened, so later gates and budgets read the real history.
-  const watched = !!options.watch && !allowed;
-  const ahead = allowed || watched;
-  let notes = pinned.notes;
-  try {
-    // The brief of a dispatch that goes ahead can give keys their values.
-    const briefed = ahead
-      ? keysOfDispatch(place, pinned.events, judged.brief, options)
-      : pinned;
-    if (briefed !== pinned) notes += briefed.notes;
-    const keys = reportedKeys(briefed.events, options.document);
-    recordCall(event, options, place, {
-      call: { key, step, action, decision, ahead, watched, past },
-      tell: (entry) => reported(options, run, entry, { keys }),
-    });
-  } catch (error) {
-    // Unrecorded, the call would not count against a budget.
-    return blocked(error, options);
-  }
-  const warnings = decision.warnings.map((text) => `Nodrail: ${text}\n`);
-  return {
-    result: { ...result, stderr: result.stderr + warnings.join("") + notes },
-    wentAhead: ahead,
-  };
 }
 
 /** A hand-back's receipt is refused before delivery; the subagent then resends. */
@@ -441,13 +296,36 @@ export function runOutcome(
   const unreleased = releaseDispatchOutcome(event, { env });
   let result: HookResult;
   try {
-    result = settleCall(event, options, runPlacement(event, env));
+    const { work, project } = callPlaces(event, env);
+    result = settleCall(event, options, work);
+    if (project) {
+      const there = settleCall(event, { ...options, report: null }, project);
+      result = { ...result, stderr: result.stderr + there.stderr };
+    }
   } catch (error) {
     result = { ...quiet, stderr: `Nodrail: ${(error as Error).message}\n` };
   }
   return unreleased
     ? { ...result, stderr: `${result.stderr}${unreleased}` }
     : result;
+}
+
+/** A call's places, or why they can't be told: nothing it claimed is kept. */
+function placedCall(
+  event: Event,
+  env: Environment,
+  options: LocalHookOptions,
+  placed: Placement | undefined,
+) {
+  try {
+    return callPlaces(event, env, {
+      pin: !options.accessRefusal,
+      placed,
+    });
+  } catch (error) {
+    rollbackDeniedDispatch(event, env, options.dispatchClaims);
+    return `Nodrail: ${(error as Error).message}`;
+  }
 }
 
 /**
@@ -468,28 +346,35 @@ export function runHook(
   const step = name === "SubagentStart" || name === "SubagentStop";
   if (!event || !isRunHookAction(name, step))
     return judgeToolCall(stdin, options).result;
-  let place: Where;
-  try {
-    place = runPlacement(event, env, {
-      pin: !options.accessRefusal,
-      placed,
-    });
-  } catch (error) {
-    rollbackDeniedDispatch(
-      { cwd: nonEmptyText(event.cwd) ?? process.cwd(), env },
-      options.dispatchClaims,
-    );
-    const reason = `Nodrail: ${(error as Error).message}`;
+  const places = placedCall(event, env, options, placed);
+  if (typeof places === "string")
     return step
-      ? { ...quiet, stderr: `${reason} The step isn't recorded.\n` }
-      : unrecorded(reason, options);
-  }
+      ? { ...quiet, stderr: `${places} The step isn't recorded.\n` }
+      : unrecorded(places, options);
   if (step)
-    return options.accessRefusal ? quiet : recordStep(event, place, options);
+    return options.accessRefusal
+      ? quiet
+      : recordStep(event, places.work, options);
   limitedJob(options);
-  const result = options.accessRefusal
-    ? judgeToolCall(stdin, { ...options, pausedRun: place.run }).result
-    : decideInRun(stdin, event, options, place);
-  rollbackDeniedDispatch(place, options.dispatchClaims, result);
+  const result = decideInPlaces(stdin, event, options, places);
+  rollbackDeniedDispatch(event, env, options.dispatchClaims, result);
   return result;
+}
+
+/** A call refused already, or judged in its project and where it runs. */
+function decideInPlaces(
+  stdin: string,
+  event: Event,
+  options: LocalHookOptions,
+  places: ReturnType<typeof callPlaces>,
+) {
+  const { work, project } = places;
+  if (options.accessRefusal) {
+    const pausedRun = options.pausedRun ?? (project ?? work).run;
+    return judgeToolCall(stdin, { ...options, pausedRun }).result;
+  }
+  return (
+    refusedInProject(stdin, event, options, places) ??
+    decideInRun(stdin, event, options, work)
+  );
 }

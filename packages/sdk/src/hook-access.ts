@@ -16,6 +16,7 @@ import {
 } from "./coordination-rules.ts";
 import { callKey } from "./decision-report.ts";
 import { callerCandidate } from "./hook-caller.ts";
+import { hookTimeLeft } from "./hook-guard.ts";
 import { MAIN_AGENT as SESSION_AGENT } from "./runs.ts";
 import { dispatchEnd } from "./host-dispatch.ts";
 import { dispatchValues, fullOnMachine } from "./hook-run-limit.ts";
@@ -29,7 +30,13 @@ import type { LimitWait } from "./run-waited.ts";
 import type { RemoteConfig } from "./evidence-remote.ts";
 import type { HookConnection } from "./hook-connection.ts";
 import { parseEvent } from "./local-hook.ts";
-import { runKey, type Environment } from "./run-key.ts";
+import {
+  asSent,
+  callFolder,
+  callRun,
+  mayBeInTwoRuns,
+  type Environment,
+} from "./run-key.ts";
 import { currentKeys } from "./hook-keys.ts";
 import { sharedKeys, type KeyDeclarations } from "./keys.ts";
 import { sessionRef } from "./session-ref.ts";
@@ -108,9 +115,7 @@ export function accessChecks(
     } catch (error) {
       // The run couldn't be named (git timed out, say): asked without it,
       // the control plane couldn't say it is stopped, so the call is blocked.
-      return {
-        accessRefusal: `Nodrail: the run for this call couldn't be named (${(error as Error).message}), so whether it is stopped is unknown and this call is blocked.`,
-      };
+      return { accessRefusal: unnamed(error) };
     }
     // A run is counted by its session: without one it can't take a slot.
     if (runLimited && !place.session) return { accessRefusal: unplaced };
@@ -119,7 +124,7 @@ export function accessChecks(
     // only in a run let in within the last 30 seconds, which is counted.
     const counts = limits.some((limit) => limitCount(limit) !== "runs");
     const asking = { call, agent, place, reach, watch, calls, counts };
-    return settled(
+    const answer = settled(
       await askWaiting(
         (within = timeoutMs) =>
           checkAccess(config, settings, { ...asking, timeoutMs: within }),
@@ -128,6 +133,22 @@ export function accessChecks(
       ),
       event,
       { place, env, host, now },
+    );
+    if (answer.accessRefusal) return answer;
+    const there = runThere(event, { env, host, counted: place.run });
+    return stoppedThere(answer, there, async (run) =>
+      (
+        await checkAccess(config, settings, {
+          ...asking,
+          place: { run },
+          calls: { limits: [], answer: {} },
+          counts: false,
+          timeoutMs: Math.max(
+            1,
+            Math.min(timeoutMs, Math.floor(hookTimeLeft() - 1_000)),
+          ),
+        })
+      ).say(null),
     );
   };
 }
@@ -259,6 +280,44 @@ function askedCalls(
 }
 
 /**
+ * The answer, unless the call's other run, where it runs, is stopped. Asked
+ * without a session, so it takes no place there.
+ */
+async function stoppedThere<T extends { accessRefusal?: string }>(
+  answer: T,
+  there: string | { accessRefusal: string } | null,
+  ask: (run: string) => Promise<T>,
+) {
+  if (there === null) return answer;
+  const stopped = typeof there === "string" ? await ask(there) : there;
+  return stopped.accessRefusal
+    ? { ...answer, accessRefusal: stopped.accessRefusal }
+    : answer;
+}
+
+/** The run the call is in where it runs, when it is counted in another one. */
+function runThere(
+  event: Record<string, unknown>,
+  {
+    env,
+    host,
+    counted,
+  }: { env: Environment; host: string; counted: string | undefined },
+) {
+  try {
+    // Codex's sessions can also be in another run than the one their folder pins.
+    if (host !== "codex" && !mayBeInTwoRuns(event, env)) return null;
+    const run = callRun(asSent(event), env, { pin: false });
+    return run === (counted ?? null) ? null : run;
+  } catch (error) {
+    return { accessRefusal: unnamed(error) };
+  }
+}
+
+const unnamed = (error: unknown) =>
+  `Nodrail: the run for this call couldn't be named (${(error as Error).message}), so whether it is stopped is unknown and this call is blocked.`;
+
+/**
  * The call's run and session: the run's raw key, as the ledger names it
  * (never pinned from here), so the control plane can say whether the run is
  * stopped; with a session, its hash, so measured usage joins the run and the
@@ -272,11 +331,13 @@ function runOf(
   keys: Readonly<KeyDeclarations>,
 ): Place {
   const session = nonEmptyText(event.session_id);
-  const cwd = nonEmptyText(event.cwd) ?? process.cwd();
-  const run = runKey(cwd, session, env, { pin: false });
+  const run = callRun(event, env, { pin: false });
   if (!run) return {};
   // Only keys declared `share: cloud` leave the machine.
-  const shared = sharedKeys(currentKeys(cwd, run, env, keys), keys);
+  const shared = sharedKeys(
+    currentKeys(callFolder(event), run, env, keys),
+    keys,
+  );
   const named: Place = { run };
   for (const [name, value] of Object.entries(shared))
     named[`key.${name}`] = value;

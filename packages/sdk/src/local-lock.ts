@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { dirname, join } from "node:path";
+import { hookTurnWait } from "./hook-guard.ts";
 import {
   holderLives,
   fenced,
@@ -253,7 +254,7 @@ export function withProcessLock<T>(
   io: LockIO = native,
   { wait = 0, busy }: { wait?: number; busy?: string } = {},
 ): T {
-  const until = Date.now() + wait;
+  const until = Date.now() + hookTurnWait(wait);
   for (;;) {
     try {
       return guarded(folder, work, io, {

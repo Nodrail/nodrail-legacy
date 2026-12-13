@@ -1,7 +1,6 @@
 // Connection settings are trustworthy only when they match the locked
 // manifest. The generated JSON is a projection, never a credential authority.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -9,6 +8,7 @@ import { connectField, DEFAULT_CONTROL_PLANE_URL } from "./connect-schema.ts";
 import { canonicalOrigin } from "./control-plane-origin.ts";
 import { secretRef } from "./connections.ts";
 import { MAX_SIGNING_KEYS, signingKey } from "./signed-answer.ts";
+import { readRegular } from "./regular-file.ts";
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const locked = z.object({ sha256: digest });
@@ -95,8 +95,8 @@ export function readHookConnection(
 ): HookConnection {
   const folder = dirname(resolve(file));
   const lockPath = resolve(folder, "../nodrail.lock.yaml");
-  const lock = repoLock.parse(parse(readFileSync(lockPath, "utf8")));
-  const manifest = readFileSync(resolve(folder, "../nodrail.yaml"), "utf8");
+  const lock = repoLock.parse(parse(readRegular(lockPath)));
+  const manifest = readRegular(resolve(folder, "../nodrail.yaml"));
   if (
     createHash("sha256").update(manifest).digest("hex") !== lock.manifest.sha256
   )
@@ -104,7 +104,7 @@ export function readHookConnection(
   const declared = parse(manifest);
   const expected = connectField.parse(declared?.connect);
   const projectId = z.uuid().safeParse(declared?.id).data;
-  const config: unknown = JSON.parse(readFileSync(file, "utf8"));
+  const config: unknown = JSON.parse(readRegular(file));
   const settings =
     expected.decide === "cloud"
       ? cloudSettings(

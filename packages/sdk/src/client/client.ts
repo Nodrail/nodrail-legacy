@@ -14,6 +14,7 @@ import {
   transient,
   REPORT_RETRY_MS,
 } from "./errors.ts";
+import { featuresOf } from "../capabilities.ts";
 import { checkMeasured, type Measured } from "./subject.ts";
 import type { CheckedReceipt } from "../shapes/receipt.ts";
 
@@ -148,6 +149,16 @@ type RequestOptions = {
 const subjectOf = (subject: string | null | undefined) =>
   subject === undefined ? {} : { subject: subject ?? null };
 
+/** A permit that wasn't given, with the server's code and reason. */
+function notAllowed(body: unknown, reference: string) {
+  const { code, reason } = isRecord(body) ? body : {};
+  return new Blocked(
+    typeof code === "string" ? code : "INVALID_RESPONSE",
+    reference,
+    typeof reason === "string" ? reason : null,
+  );
+}
+
 export class NodrailClient {
   private readonly base: string;
   private readonly timeoutMs: number;
@@ -247,18 +258,22 @@ export class NodrailClient {
     descriptor: ActionDescriptor,
     idempotencyKey: string,
     run?: RunRef,
-    context?: string | null | { subject?: string | null; agent?: string },
+    context?:
+      | string
+      | null
+      | { subject?: string | null; agent?: string; countOnly?: boolean },
   ) {
-    const { subject, agent } =
+    const { subject, agent, countOnly } =
       typeof context === "object" && context !== null
         ? context
-        : { subject: context, agent: undefined };
+        : { subject: context, agent: undefined, countOnly: false };
     return asStatus(
       await this.request("/actions", {
         body: {
           ...descriptor,
           ...(agent ? { agent } : {}),
           ...(run ? { run: { ...run, ...subjectOf(subject) } } : {}),
+          ...(countOnly ? { count_only: true } : {}),
           adapter_version: this.options.adapterVersion,
         },
         headers: { "idempotency-key": idempotencyKey },
@@ -283,6 +298,25 @@ export class NodrailClient {
     return body.results as HostDecisionResult[];
   }
 
+  /** What the server reads beyond every one since 0.12.0: see `featuresOf`. */
+  async features(): Promise<ReadonlySet<string>> {
+    const response = await this.response("/capabilities");
+    const features = featuresOf(
+      response.status,
+      await response.json().catch(() => null),
+    );
+    if (!features)
+      throw new Blocked("UNAVAILABLE", null, null, response.status);
+    return new Set(features);
+  }
+
+  /** Whether a person, or a loop guard, stopped a run (`policy:read`). */
+  async runStopped(run: string) {
+    const body = await this.request(`/access?run=${encodeURIComponent(run)}`);
+    if (!isRecord(body)) throw new Blocked("INVALID_RESPONSE");
+    return !!body.run_stopped;
+  }
+
   /** A step of a run starting or finishing. Grants nothing by itself. */
   step(event: StepEvent) {
     return this.request("/steps", { body: event });
@@ -304,6 +338,7 @@ export class NodrailClient {
   async permit(
     action: ActionStatus,
     subject?: string | null,
+    { countOnly = false } = {},
   ): Promise<PermitAllow> {
     const nonce = randomBytes(24).toString("hex");
     const startedAt = Date.now();
@@ -312,16 +347,11 @@ export class NodrailClient {
         action_digest: action.action_digest,
         nonce,
         ...subjectOf(subject),
+        ...(countOnly ? { count_only: true } : {}),
       },
     });
     if (!isRecord(body) || body.code !== "ALLOW")
-      throw new Blocked(
-        isRecord(body) && typeof body.code === "string"
-          ? body.code
-          : "INVALID_RESPONSE",
-        action.reference,
-        isRecord(body) && typeof body.reason === "string" ? body.reason : null,
-      );
+      throw notAllowed(body, action.reference);
     if (
       !stringFields(body, ["permit_id", "issued_at", "expires_at"]) ||
       body.action_id !== action.action_id ||

@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { canonicalOrigin } from "../actions.ts";
+import { readRegular } from "../regular-file.ts";
 
 export const DEFAULT_URL = "https://app.nodrail.com";
 
@@ -21,13 +21,13 @@ function savedConnection(env: Environment): Connection {
   const home = env.NODRAIL_HOME ?? join(homedir(), ".nodrail");
   let credential: string;
   try {
-    credential = readFileSync(join(home, "credential"), "utf8").trim();
+    credential = readRegular(join(home, "credential")).trim();
   } catch {
     return { url: DEFAULT_URL, credential: null };
   }
   if (!credential) return { url: DEFAULT_URL, credential: null };
   try {
-    const url = canonicalOrigin(readFileSync(join(home, "url"), "utf8").trim());
+    const url = canonicalOrigin(readRegular(join(home, "url")).trim());
     return { url, credential };
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT"

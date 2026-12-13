@@ -51,9 +51,13 @@ export const replaceFile = (temporary: string, file: string) =>
  * a file that can't be read isn't empty, and rewriting it as if it were
  * would lose what it holds.
  */
-export function readIfThere(file: string, most = OPEN_MS): string | null {
+export function readIfThere(
+  file: string,
+  most = OPEN_MS,
+  read: (file: string) => string = (path) => readFileSync(path, "utf8"),
+): string | null {
   try {
-    return retryWhileOpen(() => readFileSync(file, "utf8"), most);
+    return retryWhileOpen(() => read(file), most);
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     if (code === "ENOENT" || code === "ENOTDIR") return null;

@@ -6,7 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { runHook } from "../../src/client/hooks";
+import { runHook } from "../support/cloud-hook.ts";
 import { fakeNodrail } from "./support/fake-nodrail";
 
 const env = {

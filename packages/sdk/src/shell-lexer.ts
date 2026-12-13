@@ -14,7 +14,30 @@ const COMMAND_END = /[\n;&|()]/;
 /** Starts a redirection. */
 const REDIRECT = /[<>]/;
 
-type Cursor = { line: string; at: number };
+/** `heredocs` holds the ends still to come, when their text is left out. */
+type Cursor = { line: string; at: number; heredocs?: string[] };
+
+/** Notes a here-document's end from its `<<`, when the cursor is on one. */
+function noteHeredoc({ line, at, heredocs }: Cursor) {
+  if (!heredocs || line[at - 1] === "<") return;
+  const found = /^<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/.exec(
+    line.slice(at, at + 200),
+  );
+  if (found) heredocs.push((found[1] ?? found[2] ?? found[3])!);
+}
+
+/** Past the here-documents that start after a newline just read. */
+function skipHeredocs(cursor: Cursor) {
+  for (const end of cursor.heredocs?.splice(0) ?? []) {
+    let text;
+    do {
+      if (cursor.at >= cursor.line.length) return;
+      const next = nextLine(cursor.line, cursor.at);
+      text = cursor.line.slice(cursor.at, next).replace(/^\t+/, "");
+      cursor.at = Math.min(next + 1, cursor.line.length);
+    } while (text !== end);
+  }
+}
 
 /** Reads past a closing `quote`, skipping escaped characters. */
 function readTo(cursor: Cursor, quote: string) {
@@ -37,8 +60,10 @@ function readGroup(cursor: Cursor, open: string, close: string) {
   let depth = 1;
   while (cursor.at < line.length && depth > 0) {
     const char = line[cursor.at]!;
+    if (char === "<") noteHeredoc(cursor);
     cursor.at += 1;
-    if (char === "\\") cursor.at += 1;
+    if (char === "\n") skipHeredocs(cursor);
+    else if (char === "\\") cursor.at += 1;
     else if (char === "'" || char === '"' || char === "`") readTo(cursor, char);
     else if (char === open) depth += 1;
     else if (char === close) depth -= 1;
@@ -78,6 +103,7 @@ function readWord(cursor: Cursor) {
 /** A redirection's operator at the cursor (`>`, `2>>`, `&>`, `<<<`, `<&`). */
 function readRedirect(cursor: Cursor) {
   const { line } = cursor;
+  noteHeredoc(cursor);
   while (/[<>&|-]/.test(line[cursor.at] ?? "")) {
     // `<(…)` and `>(…)` are a word: a command's output as a file.
     if (line[cursor.at + 1] === "(" && REDIRECT.test(line[cursor.at]!)) break;
@@ -93,8 +119,14 @@ function readRedirect(cursor: Cursor) {
   return readWord(cursor);
 }
 
-/** The simple commands of a line, in order. */
-export function shellCommands(line: string): ShellCommand[] {
+/**
+ * The simple commands of a line, in order. The text of its here-documents is
+ * read as commands too, unless `heredocs` is "skip".
+ */
+export function shellCommands(
+  line: string,
+  heredocs: "read" | "skip" = "read",
+): ShellCommand[] {
   const commands: ShellCommand[] = [];
   let current: ShellCommand = { words: [], redirects: [] };
   const end = () => {
@@ -102,7 +134,11 @@ export function shellCommands(line: string): ShellCommand[] {
       commands.push(current);
     current = { words: [], redirects: [] };
   };
-  const cursor = { line, at: 0 };
+  const cursor: Cursor = {
+    line,
+    at: 0,
+    ...(heredocs === "skip" ? { heredocs: [] } : {}),
+  };
   while (cursor.at < line.length) {
     const char = line[cursor.at]!;
     if (BLANK.test(char)) cursor.at += 1;
@@ -112,6 +148,7 @@ export function shellCommands(line: string): ShellCommand[] {
     else if (COMMAND_END.test(char)) {
       cursor.at += 1;
       end();
+      if (char === "\n") skipHeredocs(cursor);
     } else if (REDIRECT.test(char) && line[cursor.at + 1] !== "(")
       current.redirects.push(readRedirect(cursor));
     else addWord(current, cursor);
@@ -144,6 +181,34 @@ function addWord(command: ShellCommand, cursor: Cursor) {
   }
   if (word) command.words.push(word);
   else cursor.at += 1;
+}
+
+/** The lines a word as written runs: `$(…)`, backticks, `<(…)`, `>(…)`. */
+export function substitutions(word: string): string[] {
+  if (!/[`(]/.test(word)) return [];
+  const found: string[] = [];
+  const cursor: Cursor = { line: word, at: 0 };
+  let quoted = false;
+  while (cursor.at < word.length) {
+    const start = cursor.at;
+    const char = word[start]!;
+    cursor.at += 1;
+    if (char === "\\") cursor.at += 1;
+    else if (char === '"') quoted = !quoted;
+    else if (char === "'" && !quoted) readTo(cursor, "'");
+    else if (char === "`") {
+      readTo(cursor, "`");
+      found.push(word.slice(start + 1, cursor.at - 1).replace(/\\(.)/g, "$1"));
+    } else if (
+      word[cursor.at] === "(" &&
+      (char === "$" || (!quoted && REDIRECT.test(char)))
+    ) {
+      cursor.at += 1;
+      readGroup(cursor, "(", ")");
+      found.push(word.slice(start + 2, cursor.at - 1));
+    }
+  }
+  return found;
 }
 
 /**

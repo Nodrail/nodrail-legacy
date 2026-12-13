@@ -434,6 +434,7 @@ describe("GET /runtime/capabilities", () => {
         "notifications.webhook",
         "step.revision",
         "run.inputs",
+        "action.count_only",
         "gate.query",
         "step.keys",
         "limit.calls",

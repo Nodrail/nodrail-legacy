@@ -6,12 +6,12 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { readRegular } from "./regular-file.ts";
 
 const uuid = z.uuid();
 const legacyHex = /^[0-9a-f]{32}$/i;
@@ -28,7 +28,7 @@ function legacyUuid(hex: string) {
 export function enrollmentId(home: string): string | null {
   let id: string;
   try {
-    id = readFileSync(pathOf(home), "utf8").trim();
+    id = readRegular(pathOf(home)).trim();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;

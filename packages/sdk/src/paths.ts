@@ -16,19 +16,30 @@ import { nameForms } from "./secrets.ts";
  * casing, so .CLAUDE can't pass for something other than .claude.
  */
 export function canonicalPath(path: string, hops = 0): string {
-  const missing: string[] = [];
-  let existing = path;
+  return resolveCanonical(path, hops);
+}
+
+function resolveCanonical(
+  path: string,
+  hops: number,
+  look?: () => void,
+): string {
+  const [start, rest] = lookedUp(path);
+  const missing = rest ? [rest] : [];
+  let existing = start;
   for (;;) {
+    look?.();
     try {
       return join(realpathSync.native(existing), ...[...missing].reverse());
     } catch {
       // A link to a file not there yet: writing through it creates its
       // target, so the target is what is judged, not the link's own name.
-      const target = linkTarget(existing);
+      const target = linkTarget(existing, look);
       if (target !== null && hops < MAX_LINKS)
-        return canonicalPath(
+        return resolveCanonical(
           join(resolve(dirname(existing), target), ...[...missing].reverse()),
           hops + 1,
+          look,
         );
       const parent = dirname(existing);
       if (parent === existing) return path;
@@ -38,12 +49,81 @@ export function canonicalPath(path: string, hops = 0): string {
   }
 }
 
+/**
+ * `canonicalPath` for the many words of one line, each looked up once. A name
+ * that isn't there costs one look in its folder, whose own path is kept. For
+ * one call only: the disk changes between calls.
+ */
+export function pathReader() {
+  const known = new Map<string, string>();
+  let looked = 0;
+  const look = () => {
+    if ((looked += 1) > MAX_LOOKUPS) throw new TooManyPaths();
+  };
+  function read(path: string): string {
+    const kept = known.get(path);
+    if (kept !== undefined) return kept;
+    const [start, rest] = lookedUp(path);
+    const parent = dirname(path);
+    const found = rest
+      ? join(read(start), rest)
+      : parent !== path && isMissing(path, look)
+        ? join(read(parent), basename(path))
+        : resolveCanonical(path, 0, look);
+    known.set(path, found);
+    return found;
+  }
+  return Object.assign(read, { look });
+}
+export type PathReader = ReturnType<typeof pathReader>;
+
+/** The maximum filesystem probes charged to a single path reader. */
+const MAX_LOOKUPS = 20_000;
+
+/** A line names more than is looked up: what it writes can't be told. */
+export class TooManyPaths extends Error {}
+
+/** Not there, or it can't be looked up: its folder says where it would be. */
+function isMissing(path: string, look: () => void) {
+  look();
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * No system looks up a longer path, so only its first folders are tried: each
+ * try of a longer one fails after reading all of it, once per folder in it.
+ */
+const MAX_LOOKUP = native === win32 ? 32_767 : 4096;
+
+/** A path as far as it can be looked up, and what comes after. */
+function lookedUp(path: string): [string, string] {
+  if (path.length <= MAX_LOOKUP) return [path, ""];
+  const at = path.lastIndexOf(native.sep, MAX_LOOKUP);
+  const rest = path.slice(at + 1);
+  // `dirname` and `basename` leave a last separator out too.
+  const end = rest.endsWith(native.sep) ? join(rest, ".") : rest;
+  return at > 0 ? [path.slice(0, at), end] : [path, ""];
+}
+
 /** How many links in a row are followed; a longer chain is a loop. */
 const MAX_LINKS = 40;
 
-function linkTarget(path: string) {
+function linkTarget(path: string, look?: () => void) {
+  look?.();
+  let isLink: boolean;
   try {
-    return lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null;
+    isLink = lstatSync(path).isSymbolicLink();
+  } catch {
+    return null;
+  }
+  if (!isLink) return null;
+  look?.();
+  try {
+    return readlinkSync(path);
   } catch {
     return null;
   }

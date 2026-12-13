@@ -4,6 +4,7 @@
 // history comes from the run's ledger, passed in with every decision. Only
 // zod and types here, so the document schemas can read it without a cycle.
 import { z } from "zod";
+import { countsOperation } from "./commands.ts";
 import type { RunEvent } from "./runs.ts";
 
 /** The engine level loop guards need in a rules file. */
@@ -71,7 +72,8 @@ type Action = Extract<RunEvent, { type: "action" }>;
 
 const covers = (guard: LoopGuard, call: GuardCall) =>
   (guard.tool === null || guard.tool === call.tool) &&
-  (guard.operation === null || guard.operation === call.operation) &&
+  (guard.operation === null ||
+    countsOperation(guard.operation, call.operation)) &&
   (guard.agent === null || guard.agent === call.agent);
 
 const identical = (event: Action, call: GuardCall) =>

@@ -124,6 +124,8 @@ export type NewRequest = {
   evaluation: InitialEvaluation;
   place: Place | null;
   hold: RunHoldDto | null;
+  /** It runs in another run: no change to this one's work. */
+  countOnly?: boolean;
   /** A call the hook decided on its host: what Cloud can't work out itself. */
   host?: HostFacts;
 };
@@ -198,7 +200,9 @@ export async function insertRequest(
       place?.runId ?? null,
       place?.step?.id ?? null,
       request.hold ? JSON.stringify(request.hold) : null,
-      place ? request.accessEpoch > 0 && changeOf(descriptor) : null,
+      place
+        ? !request.countOnly && request.accessEpoch > 0 && changeOf(descriptor)
+        : null,
       ...hostColumns(request.host),
       request.pauseReplayDigest ?? null,
     ],

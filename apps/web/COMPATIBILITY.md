@@ -92,6 +92,14 @@ once.
 - `GET /api/v1/runs/{id}` gains `refused`: the latest refused report's `at`
   and `code`, or `null`.
 
+## Calls counted in their project's run
+
+The plugin sends `count_only` with a call that runs in another repository than
+its session's project only to a server that lists `action.count_only` in the
+`features` of `GET /api/v1/runtime/capabilities`. An older one is asked only
+whether the project's run is stopped, so the project's budgets don't count the
+call. There is no migration.
+
 ## Engine level 13 and the tables it builds on
 
 The `SharedLimitsAndSignedAnswers` migration adds `active_calls`,

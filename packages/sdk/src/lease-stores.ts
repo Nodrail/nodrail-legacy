@@ -16,8 +16,12 @@ import {
   type LeaseRelease,
 } from "./lease-store.ts";
 import {
+  asSent,
+  callFolder,
+  isAway,
   machineLeaseDirectory,
   nodrailDirectory,
+  realPath,
   type Environment,
 } from "./run-key.ts";
 
@@ -52,6 +56,40 @@ export function leaseStores(
       "this folder isn't in a Git repository, so a limit across this machine can't tell which repository it counts",
     );
   return [...stores, { directory, machine: true }];
+}
+
+/**
+ * The event as it is counted in its session's project and, when the call runs
+ * in another lease store, as it is counted there: a place taken in either
+ * holds, so neither the folder a call names nor where its session is gets it
+ * past a limit that is full in the other.
+ */
+export function countedAt(event: Record<string, unknown>, env: Environment) {
+  if (!isAway(event)) return [event];
+  const sent = asSent(event);
+  const store = (each: Record<string, unknown>) =>
+    realPath(nodrailDirectory(callFolder(each), env));
+  return store(event) === store(sent) ? [event] : [event, sent];
+}
+
+/** `countedAt`, where a place that can't be found is refused as it is counted. */
+export function placesOf(event: Record<string, unknown>, env: Environment) {
+  try {
+    return countedAt(event, env);
+  } catch {
+    return [event];
+  }
+}
+
+/** A release in each place the event is counted; across the machine, in its project only. */
+export function releaseAt(
+  event: Record<string, unknown>,
+  env: Environment,
+  machine: boolean | "existing",
+  release: (stores: LeaseStore[]) => void,
+) {
+  for (const [at, counted] of countedAt(event, env).entries())
+    release(leaseStores(callFolder(counted), env, at === 0 && machine));
 }
 
 /** Whether a document's local limits count across this machine. */

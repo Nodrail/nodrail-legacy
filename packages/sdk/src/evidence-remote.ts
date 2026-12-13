@@ -8,7 +8,7 @@
 // and neither one read by key, age or count: it can stop being true sooner.
 // Node only.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { controlPlaneUrl } from "./connect-schema.ts";
@@ -16,6 +16,7 @@ import { evidenceDirectory, evidenceName } from "./evidence.ts";
 import { EVIDENCE_KEYED_FEATURE } from "./evidence-feature.ts";
 import { replaceFile } from "./replace-file.ts";
 import type { RemoteStatus } from "./run-evidence.ts";
+import { readRegular } from "./regular-file.ts";
 
 /** Inside the hook's 15 s deadline, with room for the decision. */
 export const REMOTE_TIMEOUT_MS = 3000;
@@ -166,7 +167,7 @@ function readCache(ledger: string): Cache {
   try {
     const file = cacheFile(ledger);
     if (!existsSync(file)) return {};
-    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    const raw = JSON.parse(readRegular(file)) as unknown;
     return typeof raw === "object" && raw !== null ? (raw as Cache) : {};
   } catch {
     return {};
@@ -239,7 +240,7 @@ export function readRemoteConfig(
       url: controlPlaneUrl,
       workspace_revision: z.string().min(1).max(200),
     })
-    .safeParse(JSON.parse(readFileSync(file, "utf8")));
+    .safeParse(JSON.parse(readRegular(file)));
   const token = env.NODRAIL_TOKEN?.trim();
   if (!parsed.success || !token) return null;
   return {

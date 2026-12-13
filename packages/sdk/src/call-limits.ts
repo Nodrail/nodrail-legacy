@@ -14,7 +14,13 @@ import {
 import type { DispatchStart, Uncounted } from "./host-dispatch.ts";
 import { cannot, cannotDispatch, type RunLimitAnswer } from "./limit-values.ts";
 import { runLimitsOf, type PolicyDocument } from "./policies.ts";
-import { matches, type Descriptor, type EvaluatedRule } from "./evaluator.ts";
+import {
+  matches,
+  askedAbout,
+  shownCommands,
+  type Descriptor,
+  type EvaluatedRule,
+} from "./evaluator.ts";
 
 type Event = Record<string, unknown>;
 
@@ -87,6 +93,7 @@ function descriptorsOf(action: ReturnType<typeof describeToolCall>) {
       : [];
   return [
     whole,
+    ...shownCommands(whole),
     ...parts.map((part) => ({
       ...whole,
       operationKey: "command.run",
@@ -105,7 +112,9 @@ export function holdsSlot(
 ) {
   const rules = (limit.calls ?? []).map(asRule);
   return described(event, host).some((descriptor) =>
-    rules.some((rule) => matches(rule, descriptor, now)),
+    askedAbout(descriptor, rules).some((rule) =>
+      matches(rule, descriptor, now),
+    ),
   );
 }
 

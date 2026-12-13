@@ -13,7 +13,8 @@ import {
   findContractsFile,
   hookContractFields,
 } from "../../src/client/hook-contracts";
-import { describeToolCall, runHook } from "../../src/client/hooks";
+import { describeToolCall } from "../../src/client/hooks";
+import { runHook } from "../support/cloud-hook.ts";
 import { fakeNodrail } from "./support/fake-nodrail";
 
 const RULES = `- required_engine_version: 4

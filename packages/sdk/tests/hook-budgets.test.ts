@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -8,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { callKey, decisionSink, outcomeOf } from "../src/decision-report.ts";
 import { hookCommand, type HookRun } from "../src/hook-command.ts";
 import { policyDigestWarning } from "../src/hook-policy-digest.ts";
@@ -57,26 +59,28 @@ const call = {
   tool_use_id: "a1",
 };
 
-const response = (state: "ok" | "over", expires_at: string | null) =>
+const response = (
+  state: "ok" | "over",
+  expires_at: string | null,
+  ids = ["daily"],
+) =>
   Response.json({
     expires_at,
-    limits: [
-      {
-        id: "daily",
-        name: "Shared publishing",
-        label: "enforced-allowance",
-        unit: "calls",
-        limit: 1,
-        used: state === "ok" ? 0 : 1,
-        reserved: 0,
-        unknown: 0,
-        unread: 0,
-        amount: 1,
-        state,
-        effect: "deny",
-        resets: null,
-      },
-    ],
+    limits: ids.map((id) => ({
+      id,
+      name: "Shared publishing",
+      label: "enforced-allowance",
+      unit: "calls",
+      limit: 1,
+      used: state === "ok" ? 0 : 1,
+      reserved: 0,
+      unknown: 0,
+      unread: 0,
+      amount: 1,
+      state,
+      effect: "deny",
+      resets: null,
+    })),
   });
 
 const cleanup: (() => void)[] = [];
@@ -89,6 +93,7 @@ function setup(
   overrides: Partial<HookRun["values"]> = {},
   policy = RULES,
   enforce?: "on" | "watch",
+  placed: (root: string) => Record<string, string | undefined> = () => ({}),
 ) {
   const root = mkdtempSync(join(tmpdir(), "nodrail-shared-budget-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
@@ -106,6 +111,7 @@ function setup(
     NODRAIL_RUN: "shared",
     HOST_TOKEN: "test-token",
     NODRAIL_URL: destination.url,
+    ...placed(root),
   };
   const event = { ...call, cwd: root, hook_event_name: "PreToolUse" };
   const run = async (input: Record<string, unknown> = event) => {
@@ -429,6 +435,148 @@ test("outcome hooks leave settlement to the background sender", async () => {
     outcome: "unknown",
   });
   expect(send).not.toHaveBeenCalled();
+});
+
+describe("a call that runs in another run than its project's", () => {
+  type Reserve = {
+    call_fingerprint: string;
+    budget_ids: string[];
+    calls: { operation: string }[];
+    run: { key: string };
+  };
+  const PER_RUN = RULES.replace("per: day\n  timezone: UTC", "per: run");
+  const READS = `- rule: Read
+  tool: outbox
+  operation: read
+  resource: { kind: mcp_tool, match: any }
+  effect: allow
+- budget: Reads for each run
+  id: reads
+  count: { tool: outbox, operation: read }
+  limit: 1
+  per: run
+  across: environment
+`;
+
+  /** A project and a repository beside it, with a control plane counting by run. */
+  function places(policy: string, full: string[] = [], silent = "") {
+    const { run, root, event, file } = setup({}, policy, undefined, (base) => ({
+      NODRAIL_RUN: undefined,
+      NODRAIL_LEDGER: undefined,
+      CLAUDE_PROJECT_DIR: join(base, "app"),
+    }));
+    const at = (name: string) => {
+      const folder = join(root, name);
+      mkdirSync(folder);
+      execFileSync("git", ["init", "--quiet", "-b", "work", folder]);
+      return folder;
+    };
+    const [app, lib] = [at("app"), at("lib")];
+    const asked: Reserve[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Reserve & {
+        claim_id: string;
+      };
+      const soon = new Date(Date.now() + 60_000).toISOString();
+      if (url.endsWith("/start"))
+        return Response.json({
+          claim_id: body.claim_id,
+          expires_at: soon,
+          started_at: new Date().toISOString(),
+        });
+      asked.push(body);
+      if (silent === body.run.key) throw new TypeError("fetch failed");
+      return full.includes(body.run.key)
+        ? response("over", null, body.budget_ids)
+        : response("ok", soon, body.budget_ids);
+    });
+    const call = (cwd: string) => run({ ...event, cwd });
+    const given = () => {
+      try {
+        return queuedOutcomes(root, file);
+      } catch {
+        return [];
+      }
+    };
+    return { app, lib, asked, call, given, run, event };
+  }
+  const runs = (asked: Reserve[]) => asked.map(({ run }) => run.key);
+
+  test("takes from a budget for each run in both", async () => {
+    const { lib, app, asked, call } = places(PER_RUN);
+    expect((await call(lib)).stdout).toBe("");
+    expect(runs(asked)).toEqual(["app/work", "lib/work"]);
+    const [first, second] = asked.map((each) => each.call_fingerprint);
+    expect(second).toBe(`${first}#work`);
+    asked.length = 0;
+    await call(app);
+    expect(runs(asked)).toEqual(["app/work"]);
+  });
+
+  test.each([
+    ["app/work", 1],
+    ["lib/work", 2],
+  ])(
+    "is refused when %s has none left, and gives back the rest",
+    async (full, requests) => {
+      const { lib, asked, call, given } = places(PER_RUN, [full]);
+      expect((await call(lib)).stdout).toContain('"deny"');
+      expect(asked).toHaveLength(requests);
+      const back = asked.slice(0, -1).map(({ call_fingerprint: key }) => key);
+      expect(
+        given().flatMap(({ cancellation, settlements }) =>
+          cancellation
+            ? settlements.map(({ key }: { key: string }) => key)
+            : [],
+        ),
+      ).toEqual(back);
+    },
+  );
+
+  test("is refused when the second run's answer doesn't come, and gives back the first", async () => {
+    const { lib, asked, call, given } = places(PER_RUN, [], "lib/work");
+    expect((await call(lib)).stdout).toContain('"deny"');
+    expect(runs(asked)).toEqual(["app/work", "lib/work"]);
+    expect(given()).toMatchObject([
+      {
+        cancellation: true,
+        settlements: [{ key: asked[0]!.call_fingerprint }],
+      },
+    ]);
+  });
+
+  test("takes from a daily budget once", async () => {
+    const { lib, asked, call } = places(RULES);
+    await call(lib);
+    expect(runs(asked)).toEqual(["app/work"]);
+  });
+
+  test("settles both once the call has run", async () => {
+    const { lib, asked, call, given, run, event } = places(PER_RUN);
+    await call(lib);
+    await run({ ...event, cwd: lib, hook_event_name: "PostToolUse" });
+    expect(
+      given()[0].settlements.map(({ key }: { key: string }) => key),
+    ).toEqual(asked.map((each) => each.call_fingerprint));
+  });
+
+  test("a budget for each run and a daily one on the same operation", async () => {
+    const own = PER_RUN.slice(PER_RUN.indexOf("- budget:"))
+      .replace("id: daily", "id: own")
+      .replace("Shared publishing", "Publishing for each run");
+    const { lib, asked, call } = places(RULES + own);
+    await call(lib);
+    expect(asked.map((each) => each.budget_ids)).toEqual([
+      ["daily", "own"],
+      ["own"],
+    ]);
+  });
+
+  test("asks the second run only for the operations a budget for each run counts", async () => {
+    const { lib, asked, call } = places(RULES + READS);
+    await call(lib);
+    expect(runs(asked)).toEqual(["app/work"]);
+  });
 });
 
 test("a nested cache compares with the project lock above it", () => {
