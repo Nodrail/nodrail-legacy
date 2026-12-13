@@ -240,6 +240,106 @@ describe("the markers", () => {
     expect(reach.recentlyClear(OTHER)).toBe(false);
   });
 
+  /** `count` markers of runs that aren't RUN or OTHER, each a ms later. */
+  const fill = (file: string, count: number, from: number) => {
+    for (let n = 0; n < count; n += 1)
+      writeFileSync(
+        `${file.replace(/\.json$/, "")}.stop-${reachRef(`r${n}`, "main")}-${from + n}-0`,
+        "",
+      );
+  };
+
+  test("the one for every run has the newest time", () => {
+    const { clock, reach, file, markers } = reaching();
+    const from = clock.now;
+    reach.unanswered();
+    fill(file, MAX_MARKERS, (clock.now += 3_000));
+    clock.now += 1_500;
+    // Sent past the oldest marker's time and allowance, before the newest's.
+    reach.told(RUN, true, from + 4_050);
+    reach.told(OTHER, false);
+    expect(markers()).toHaveLength(1);
+    expect(reach.recentlyClear(RUN)).toBe(false);
+    expect(reach.stoppedAt(RUN)).toBe(clock.now + 1_000);
+  });
+
+  test("none is deleted until the one for every run is written", () => {
+    const { clock, reach, file, markers } = reaching();
+    reach.told(RUN, false);
+    fill(file, MAX_MARKERS, clock.now);
+    refuse("writeFileSync", (path) => path.includes(".stop-every-"));
+    reach.told(OTHER, false);
+    reset();
+    expect(markers()).toHaveLength(MAX_MARKERS + 2);
+    expect(reach.stoppedAt(RUN)).toBe(clock.now + 1_000);
+  });
+
+  test("a run's newer one outlasts a stop by a hook whose clock is behind", () => {
+    const { clock, reach, at } = reaching();
+    reach.told(RUN, false);
+    at(500).told(RUN, false);
+    expect(reach.stoppedAt(RUN)).toBe(clock.now + 1_000);
+  });
+
+  test.each([
+    ["stop", false],
+    ["clear answer", true],
+  ])(
+    "one stamped far ahead is stamped anew by the next %s, and still holds",
+    (_label, clear) => {
+      const { clock, reach, at, markers } = reaching();
+      at(-600_000).told(RUN, false);
+      reach.told(OTHER, clear);
+      expect(reach.stoppedAt(RUN)).toBe(clock.now + 1_000);
+      expect(markers()).toHaveLength(clear ? 1 : 2);
+      reach.told(RUN, true);
+      expect(reach.recentlyClear(RUN)).toBe(false);
+      // Resumed, it goes ahead again: not once the clock gets there.
+      clock.now += 2_000;
+      reach.told(RUN, true);
+      expect(reach.recentlyClear(RUN)).toBe(true);
+    },
+  );
+
+  test("one stamped far ahead doesn't hold every run through the single one", () => {
+    const { clock, reach, at, file } = reaching();
+    at(-600_000).told(RUN, false);
+    fill(file, MAX_MARKERS, clock.now);
+    refuse("renameSync", (path) => path === file);
+    reach.told(OTHER, false);
+    reset();
+    // The shared file couldn't be changed, so RUN's is left as it is.
+    expect(reach.stoppedAt(RUN)).toBe(clock.now + 601_000);
+    expect(reach.stoppedAt(reachRef("r0", "main"))).toBeLessThanOrEqual(
+      clock.now + MAX_MARKERS + 1_000,
+    );
+  });
+
+  test("a stop stamped ahead to beat a clear still in the file keeps its time", () => {
+    const { clock, reach, at, file } = reaching();
+    at(-60_000).told(RUN, true);
+    refuse("renameSync", (path) => path === file);
+    reach.told(RUN, false);
+    reach.told(OTHER, false);
+    reset();
+    clock.now += 60_001;
+    expect(reach.recentlyClear(RUN)).toBe(false);
+  });
+
+  test("a probe that can't be deleted still says one can be written", () => {
+    const { reach, clock, markers } = reaching();
+    reach.told(RUN, true);
+    refuse("rmSync", (path) => path.includes(".stop-probe-"));
+    expect(reach.recentlyClear(RUN)).toBe(true);
+    expect(reach.recentlyClear(RUN)).toBe(true);
+    reset();
+    expect(markers()).toHaveLength(2);
+    // Cleared up later, as any other marker.
+    clock.now += 61 * 60_000;
+    reach.told(RUN, true);
+    expect(markers()).toEqual([]);
+  });
+
   test("a probe for writing one leaves nothing", () => {
     const { reach, markers } = reaching();
     reach.told(RUN, true);

@@ -51,29 +51,58 @@ function add(file: string, ref: string, at: number) {
   return path;
 }
 
-/** Marks `ref` as stopped at `at`: whether it could. Then clears up, at `now`. */
-export function mark(file: string, ref: string, at: number, now: number) {
+/** Marks `ref` as stopped at `at`: whether it could. */
+export function mark(file: string, ref: string, at: number) {
   try {
     add(file, ref, at);
+    return true;
   } catch {
     return false;
   }
+}
+
+/** Whether `one` was said later than `other`; of two at once, one is. */
+const later = (one: Marker, other: Marker) =>
+  one.at > other.at || (one.at === other.at && one.path > other.path);
+
+/**
+ * Clears up at `now`: each run keeps its newest marker, and past MAX_MARKERS
+ * one stands for every run, as new as the newest. What takes a marker's
+ * place is written before it is deleted, so no stop is lost between.
+ *
+ * One more than `skew` ahead was stamped by a clock that was wrong, and would
+ * block until the clock gets there: it is stamped anew, at `now`. Not while
+ * the shared file can't be changed (`restamp` false): that file may hold a
+ * clear answer as far ahead, which such a stamp was made to beat.
+ */
+export function tidy(
+  file: string,
+  now: number,
+  { skew, restamp }: { skew: number; restamp: boolean },
+) {
   try {
     const found = list(file);
-    const old = found.filter(
-      (each) => now - each.at > KEPT_MS || (each.ref === ref && each.at < at),
+    const ahead = found.filter((each) => each.at > now + skew);
+    const past = found.filter((each) => !ahead.includes(each));
+    const left = past.filter(
+      (each) =>
+        now - each.at <= KEPT_MS &&
+        !past.some((other) => other.ref === each.ref && later(other, each)),
     );
-    const left = found.filter((each) => !old.includes(each));
+    const old = past.filter((each) => !left.includes(each));
+    if (restamp) {
+      for (const ref of new Set(ahead.map((each) => each.ref)))
+        add(file, ref, now);
+      old.push(...ahead);
+    }
     if (left.length > MAX_MARKERS) {
-      const last = Math.max(...left.map((each) => each.at));
-      add(file, EVERY, last);
+      add(file, EVERY, Math.max(...left.map((each) => each.at)));
       old.push(...left);
     }
     for (const { path } of old) rmSync(path, { force: true });
   } catch {
-    // Left for the next stop to clear up: a marker too many only blocks.
+    // Left for the next time: a marker too many only blocks.
   }
-  return true;
 }
 
 /** When `ref` was last marked as stopped. Throws when that can't be told. */
@@ -86,10 +115,16 @@ export function lastMark(file: string, ref: string): number | undefined {
 
 /** Whether a marker can be written here now: if not, a stop may lack one. */
 export function canMark(file: string, now: number) {
+  let probe: string;
   try {
-    rmSync(add(file, "probe", now), { force: true });
-    return true;
+    probe = add(file, "probe", now);
   } catch {
     return false;
   }
+  try {
+    rmSync(probe, { force: true });
+  } catch {
+    // It was written, which is what was asked; `tidy` deletes it later.
+  }
+  return true;
 }

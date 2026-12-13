@@ -42,6 +42,7 @@ import {
 import { policyRevision } from "./reporting-spans.ts";
 import { withKeys, type KeyValues } from "./keys.ts";
 import { enqueue, startSender, wakeSender } from "./telemetry.ts";
+import { unansweredItem, type UnansweredItem } from "./unanswered-report.ts";
 
 /** What the queue holds: a decision to record, or what became of one. */
 export type QueuedDecision = {
@@ -76,12 +77,18 @@ export type QueuedLifecycle = {
   type: "lifecycle";
   item: Record<string, unknown>;
 };
+/** A call that went ahead unanswered (unanswered-report.ts). */
+export type QueuedUnanswered = {
+  type: "unanswered";
+  item: UnansweredItem;
+};
 export type Queued =
   | QueuedDecision
   | QueuedOutcome
   | QueuedStep
   | QueuedInventory
-  | QueuedLifecycle;
+  | QueuedLifecycle
+  | QueuedUnanswered;
 
 const MAX_REASON = 1000;
 
@@ -371,6 +378,10 @@ export function decisionSink(input: SinkInput): DecisionSink | null {
       if (item) queue({ type: "decision", item });
     },
     step: (run, event, details, keys) => {
+      if (event.type === "run.unreachable") {
+        queue({ type: "unanswered", item: unansweredItem(run, event) });
+        return;
+      }
       const step = stepItem(run, event, { ...stepInput, keys }, details);
       if (step) queue({ type: "step", ...step });
     },

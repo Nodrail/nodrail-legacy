@@ -381,6 +381,21 @@ describe("what a sender keeps", () => {
     }
   });
 
+  test.each(CODES)(
+    "when a report was last refused outlasts a later read that fails once with %s",
+    async (code) => {
+      const root = folder();
+      const file = join(root, "status.json");
+      const rejectedAt = "2026-12-01T00:00:00.000Z";
+      writeFileSync(file, JSON.stringify({ ...status, rejectedAt }));
+      // The first read says what to add to; the second is made to write it.
+      const failed = refuse(file, code, { after: 1 });
+      await sendDecisionQueue(root, join(root, "none.json"), {});
+      expect(failed()).toBe(1);
+      expect(json(file)).toMatchObject({ rejected: 2, rejectedAt });
+    },
+  );
+
   function telemetry() {
     const root = folder();
     const config = join(root, "telemetry.json");

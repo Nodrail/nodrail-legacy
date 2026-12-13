@@ -212,7 +212,9 @@ export function carryOver(
     ...carryKeys(keys, keyLimits ?? []),
   ].flatMap((lease) => {
     const valid = entryShape.safeParse(lease);
-    // Already in the store: its file couldn't be deleted after.
+    // Already in the store: its file couldn't be deleted after. One given
+    // back since, while that file stayed, is carried in again: it then holds
+    // its place until it runs out, 10 minutes after its session was last seen.
     return valid.success && !own.some((kept) => sameLease(kept, valid.data))
       ? [valid.data]
       : [];

@@ -29,7 +29,7 @@ import { z } from "zod";
 import { withProcessLock } from "./local-lock.ts";
 import type { PolicyDocument } from "./policies.ts";
 import { identity, readIfThere, retryWhileOpen } from "./replace-file.ts";
-import { canMark, lastMark, mark } from "./stop-markers.ts";
+import { canMark, lastMark, mark, tidy } from "./stop-markers.ts";
 import { usesUnreachable } from "./unreachable-entries.ts";
 
 /** How long one request that couldn't connect keeps the breaker open. */
@@ -260,11 +260,14 @@ export function reachOf(
       if (!clear) return stop(file, ref, now, was);
       if (was !== undefined && was <= sent && sent - was < REWRITE_MS)
         return true;
-      return change(file, (known) => {
+      const saved = change(file, (known) => {
         const next = kept(known, now(), known.until);
         next.clear[ref] = Math.max(sent, next.clear[ref] ?? sent);
         return next;
       });
+      // So a resumed run whose stop was stamped ahead goes ahead again.
+      if (saved) tidy(file, now(), { skew: SKEW_MS, restamp: true });
+      return saved;
     },
     stoppedAt: (ref) => stoppedAt(file, ref),
     recentlyClear(ref) {
@@ -284,7 +287,7 @@ export function reachOf(
  * after the clock was put back. Where neither could be kept the file goes.
  */
 function stop(file: string, ref: string, now: () => number, was = 0) {
-  const marked = () => mark(file, ref, Math.max(now(), was), now());
+  const marked = () => mark(file, ref, Math.max(now(), was));
   const first = marked();
   const saved = change(file, (known) => {
     const at = now();
@@ -293,6 +296,8 @@ function stop(file: string, ref: string, now: () => number, was = 0) {
     next.stopped[ref] = at;
     return next;
   });
+  // A change that was made left no clear answer far ahead in the file.
+  tidy(file, now(), { skew: SKEW_MS, restamp: saved });
   // The change waited for the lock or the file: what was in the marker's way
   // may be gone.
   if (first || saved || marked()) return true;

@@ -13,6 +13,7 @@ import type { RunStopDto } from "./stops";
 import { outcomeLabels } from "./glossary";
 import type { JobOutcome, RunJobDto } from "./job-runs";
 import type { PrOutcomeDto } from "./outcomes";
+import type { RunUnansweredDto } from "./unanswered";
 import type { RunUsageDto } from "./usage";
 
 /** What held an action back: a gate still missing steps, or a used-up budget. */
@@ -164,7 +165,11 @@ export type RunEntryDto =
   | { kind: "started" | "finished"; at: string; step: RunStepDto }
   | { kind: "action"; at: string; action: RunActionDto };
 
-export type RunDetailDto = RunSummaryDto & { timeline: RunEntryDto[] };
+export type RunDetailDto = RunSummaryDto & {
+  timeline: RunEntryDto[];
+  /** Calls its machine says went ahead unanswered; null when none may. */
+  unanswered: RunUnansweredDto | null;
+};
 
 export type RunListDto = { runs: RunSummaryDto[]; nextCursor: string | null };
 

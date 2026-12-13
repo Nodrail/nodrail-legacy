@@ -10,6 +10,8 @@ import type {
 } from "@/contracts/v1/runs";
 import { parseRows, type WorkspaceContext } from "@/server/db/context";
 import { runExchanges } from "@/server/modules/contracts/read";
+import { runUnansweredCalls } from "@/server/modules/reporting/unanswered";
+import { allowsUnanswered } from "./policy";
 import { getRunSummary } from "./summary";
 
 /** A timeline longer than this shows its latest entries. */
@@ -204,5 +206,11 @@ export async function getRun(
       ? { ...entry, action: { ...entry.action, exchanges: found } }
       : { ...entry, step: { ...entry.step, exchanges: found } };
   });
-  return { ...summary, timeline };
+  const unanswered =
+    (await runUnansweredCalls(context, runId)) ??
+    // None told, though some may have gone ahead: the page says so.
+    ((await allowsUnanswered(context, environmentSlug))
+      ? { total: 0, calls: [] }
+      : null);
+  return { ...summary, timeline, unanswered };
 }
