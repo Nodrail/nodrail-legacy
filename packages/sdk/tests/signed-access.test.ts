@@ -198,6 +198,15 @@ describe("what the control plane's own answer must be", () => {
     expect(first.stdout).toContain("nodrail apply");
   });
 
+  test("a stop it says is kept, whoever signed it", async () => {
+    const { state, shell } = await pinned();
+    state.signs = keyPair();
+    state.stopped = true;
+    expect((await shell("c2", "ls")).denied).toBe(true);
+    state.down = true;
+    expect((await shell("c3", "ls")).stdout).toContain(UNCONFIRMED);
+  });
+
   test.each([
     ["another run", { run: "0".repeat(32) }],
     ["another host", { host: "0".repeat(32) }],
