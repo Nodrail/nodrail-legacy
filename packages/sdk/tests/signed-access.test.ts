@@ -172,6 +172,27 @@ describe("with the workspace's key pinned, in an outage", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  test("an answer stamped ahead of the clock is dropped, so never counts later", () => {
+    const home = mkdtempSync(join(tmpdir(), "nodrail-signed-"));
+    let now = 1_800_000_000_000;
+    const compiled = compilePolicies([{ name: "rules.yaml", text: ALLOWED }]);
+    if (!compiled.ok) throw new Error("policy");
+    const reach = reachOf(compiled.document, { home, url: "x" }, () => now, [
+      key.publicKey,
+    ])!;
+    const at = now + 20_000;
+    const token = signAnswer(
+      { ...ABOUT, answer: "clear", at: new Date(at) },
+      key,
+    );
+    reach.told("run", true, at, { token, session: "s", up: thisMoment().up });
+    // Any change of the file reads it first, and drops what is ahead.
+    reach.unanswered();
+    now = at + 1;
+    expect(reach.standing("run", ABOUT)).toBe("none");
+    rmSync(home, { recursive: true, force: true });
+  });
+
   test("a clock set back doesn't make the answer younger", async () => {
     const { state, shell } = await pinned();
     state.down = true;
