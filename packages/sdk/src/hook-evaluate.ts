@@ -7,6 +7,7 @@ import { jobContext } from "./job-hook.ts";
 import type { HookIo, HookRun } from "./hook-command.ts";
 import type { HookConnection } from "./hook-connection.ts";
 import type { HookPolicy } from "./hook-policy.ts";
+import { withinHook } from "./hook-requests.ts";
 import { answer, decideForHost, type HostEvent } from "./hook-host-event.ts";
 import { budgetExecution } from "./hook-budget-execution.ts";
 import { reportPatch } from "./hook-patch.ts";
@@ -143,7 +144,7 @@ export async function evaluateHook(
   const execution = budgetExecution(watch ? null : sink, {
     env,
     policyDigest: run.policyDigest ?? null,
-    fetch: io.fetch,
+    fetch: withinHook(io.fetch ?? fetch),
     reach,
   });
   const notices: Observed[] = [];

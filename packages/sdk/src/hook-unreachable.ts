@@ -7,9 +7,12 @@
 // plane, which the setup guard keeps agents' commands from writing. Every
 // change is made under a lock, so hooks running side by side lose none.
 // - the breaker: "unanswered until T", T at most BREAKER_MS ahead. Set by a
-//   request that couldn't connect, or an access check that timed out.
-//   While it holds, requests are still sent, with a shorter time limit:
-//   a control plane that answers always says whether a run is stopped.
+//   request that couldn't connect, or an access check that had its full
+//   time. While it holds, requests are still sent, with a shorter time
+//   limit: a control plane that answers always says whether a run is
+//   stopped. One cut off by that shorter limit says nothing of the control
+//   plane, which may only be slow, so it doesn't open the breaker again, and
+//   a call it has to count is never cut short.
 // - when the control plane last said a run and its agent were neither
 //   stopped nor paused, and when it last said they were. Stops and pauses
 //   can't be marked `allow`: without an answer, a call goes ahead only
@@ -39,9 +42,12 @@ export const STOP_GRACE_MS = 30_000;
 /** A clear answer this recent isn't written again: one write per second at most. */
 const REWRITE_MS = 1_000;
 
-/** A request the control plane didn't answer: it was unreachable or failed. */
+/**
+ * A request the control plane didn't answer: it was unreachable or failed.
+ * `busy` is an answer: it is up, and nothing goes ahead past it.
+ */
 export class Unanswered extends Error {
-  /** It ran out of time, or the server was busy with the same limit. */
+  /** It ran out of time, or the server was busy with another change. */
   readonly because?: "timeout" | "busy";
   constructor(why: string, because?: "timeout" | "busy") {
     super(`the control plane didn't answer (${why})`);
@@ -269,8 +275,9 @@ const CONNECTION_CODES = new Set([
  * Sends a request with `timeoutMs`, or OPEN_TIMEOUT_MS while the breaker
  * holds. Unanswered is thrown when it couldn't connect, ran out of time or
  * got a 5xx: the call goes ahead only past entries marked `allow`. Only a
- * failure to connect, or a time-out where `timeoutOpens`, opens the
- * breaker. Anything else, a redirect too, is an answer the caller blocks
+ * failure to connect, or a time-out where `timeoutOpens` and the request
+ * had all of `timeoutMs`, opens the breaker. A request with `counts` always
+ * has all of it. Anything else, a redirect too, is an answer the caller blocks
  * on. Without a reach (nothing marked `allow`) it only says which failures
  * were unanswered.
  */
@@ -280,18 +287,24 @@ export async function ask(
   {
     timeoutMs,
     timeoutOpens = false,
-  }: { timeoutMs: number; timeoutOpens?: boolean },
+    counts = false,
+  }: {
+    timeoutMs: number;
+    timeoutOpens?: boolean;
+    /** The control plane counts the call: cut short, it would go uncounted. */
+    counts?: boolean;
+  },
 ): Promise<Response> {
-  const limit = reach?.open()
-    ? Math.min(timeoutMs, OPEN_TIMEOUT_MS)
-    : timeoutMs;
+  const limit =
+    !counts && reach?.open() ? Math.min(timeoutMs, OPEN_TIMEOUT_MS) : timeoutMs;
   let response: Response;
   try {
     response = await send(AbortSignal.timeout(limit));
   } catch (error) {
     const why = unansweredBy(error);
     if (!why) throw error;
-    if (why === "connection" || timeoutOpens) reach?.unanswered();
+    if (why === "connection" || (timeoutOpens && limit === timeoutMs))
+      reach?.unanswered();
     throw why === "timeout"
       ? new Unanswered("it timed out", why)
       : new Unanswered("no connection");
@@ -310,6 +323,8 @@ export const unansweredReasons = {
   /** Its run's stop and pause can't be confirmed recently enough. */
   unconfirmed:
     "Nodrail: the control plane can't be reached, and whether this run is stopped or its agent paused wasn't confirmed in the last 30 seconds, so this connected call is blocked. Restore connectivity to the control plane.",
+  /** It is up, and another change was in this call's way. */
+  busy: "Nodrail: the control plane is busy with other calls, so this connected call wasn't decided and is blocked. Retry it.",
   /** A run limit that doesn't go ahead without the control plane. */
   runLimit: (id: string) =>
     `Nodrail: the control plane can't be reached, and run limit ${id} can't be counted without it (it doesn't say unreachable: allow), so this connected call is blocked. Restore connectivity to the control plane.`,

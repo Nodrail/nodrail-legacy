@@ -189,6 +189,8 @@ type State = {
   access?: () => Response;
   policy?: () => Response;
   reserve?: Down;
+  /** The reservation answers with this instead. */
+  reserveSays?: () => Response;
   start?: Down;
   standing?: Down;
   /** A started budget's lease runs out before the call is answered. */
@@ -271,6 +273,8 @@ function server(state: State, asked: string[], policy: string) {
       return Response.json({ budgets: [] });
     if (url.includes("/runtime/access")) return accessAnswer(state);
     const until = new Date(Date.now() + 5_000).toISOString();
+    if (url.endsWith("/reserve") && state.reserveSays)
+      return state.reserveSays();
     if (url.endsWith("/reserve"))
       return Response.json({
         expires_at: until,
@@ -883,6 +887,19 @@ describe("requests other than the access check", () => {
       ).toBe(down === false);
     },
   );
+
+  test("a reserve the control plane is too busy for is denied, though the budget is marked allow", async () => {
+    const state: State = { up: true };
+    vi.stubGlobal("fetch", server(state, [], ALLOWED));
+    const { run, events } = setup(ALLOWED);
+    await run();
+    state.reserveSays = () =>
+      Response.json({ error: { code: "BUSY" } }, { status: 503 });
+    const held = await run();
+    expect(held.denied).toBe(true);
+    expect(held.stdout).toContain("busy with other calls");
+    expect(events().some(({ type }) => type === "run.unreachable")).toBe(false);
+  });
 
   test("a reservation the control plane made, with a start it didn't answer, is blocked", async () => {
     const state: State = { up: true };

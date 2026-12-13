@@ -11,6 +11,7 @@ import {
   transaction,
   workspaceForPrefix,
 } from "./context";
+import type { RequestTime } from "./request-time";
 
 /**
  * The agent side: an installation credential (`ndr_…`) decides workspace,
@@ -41,6 +42,8 @@ export type RuntimeContext = {
   installationId: string;
   agentId: string;
   environmentId: string;
+  /** The request's one time limit, when its caller waits only so long. */
+  time?: RequestTime;
 };
 
 type CredentialRow = {
@@ -140,20 +143,33 @@ async function countCall(
  * request body or a turn, holds no connection and no lock while it waits.
  * What it returns runs once that transaction is over.
  */
-export async function withRuntime<T>(
+export function withRuntime<T>(
   token: string,
   scope: RuntimeScope | readonly RuntimeScope[],
   run: (context: RuntimeContext) => Promise<T>,
-  {
-    mode = "normal",
-    ends = false,
-    admitted,
-  }: {
-    mode?: "disconnect" | "normal";
-    /** It only says what ended, and starts nothing. */
-    ends?: boolean;
-    admitted?: () => Promise<(() => void) | void>;
-  } = {},
+  options: RuntimeOptions = {},
+): Promise<T> {
+  const work = runtimeWork(token, scope, run, options);
+  return options.time ? options.time.answer(work) : work;
+}
+
+type RuntimeOptions = {
+  mode?: "disconnect" | "normal";
+  /** It only says what ended, and starts nothing. */
+  ends?: boolean;
+  /** Its one time limit, every wait included. */
+  time?: RequestTime;
+  admitted?: (place: {
+    workspaceId: string;
+    environmentId: string;
+  }) => Promise<(() => void) | void>;
+};
+
+async function runtimeWork<T>(
+  token: string,
+  scope: RuntimeScope | readonly RuntimeScope[],
+  run: (context: RuntimeContext) => Promise<T>,
+  { mode = "normal", ends = false, time, admitted }: RuntimeOptions,
 ): Promise<T> {
   const [, prefix, secret] = credentialPattern.exec(token) ?? [];
   if (!prefix || !secret) throw new AppError("UNAUTHENTICATED");
@@ -167,19 +183,23 @@ export async function withRuntime<T>(
   const auth = { prefix, secret, scope, confirmDisconnect };
 
   // Its own transaction, so a call waiting on locks never holds up the counter.
-  await transaction({ workspaceId }, async (manager) => {
-    const found = await authenticated(manager, auth);
-    // A retry with a revoked credential cannot consume a re-enrolled machine's limit.
-    if (found.usable)
-      await countCall(
-        manager,
-        { workspaceId, installationId: found.installation_id },
-        ends ? RUNTIME_ENDS_PER_MINUTE : RUNTIME_CALLS_PER_MINUTE,
-      );
-  });
-  const over = await admitted?.();
+  const environmentId = await transaction(
+    { workspaceId, time },
+    async (manager) => {
+      const found = await authenticated(manager, auth);
+      // A retry with a revoked credential cannot consume a re-enrolled machine's limit.
+      if (found.usable)
+        await countCall(
+          manager,
+          { workspaceId, installationId: found.installation_id },
+          ends ? RUNTIME_ENDS_PER_MINUTE : RUNTIME_CALLS_PER_MINUTE,
+        );
+      return found.environment_id;
+    },
+  );
+  const over = await admitted?.({ workspaceId, environmentId });
   try {
-    return await decided(auth, workspaceId, run);
+    return await decided(auth, { workspaceId, time }, run);
   } finally {
     over?.();
   }
@@ -188,10 +208,10 @@ export async function withRuntime<T>(
 /** The call's own transaction: its credential again, what it holds, its answer. */
 async function decided<T>(
   auth: RuntimeAuth,
-  workspaceId: string,
+  { workspaceId, time }: { workspaceId: string; time?: RequestTime },
   run: (context: RuntimeContext) => Promise<T>,
 ): Promise<T> {
-  const result = await transaction({ workspaceId }, async (manager) => {
+  const result = await transaction({ workspaceId, time }, async (manager) => {
     const found = await authenticated(manager, auth);
 
     await manager.query(
@@ -208,18 +228,19 @@ async function decided<T>(
     const current = await authenticated(manager, auth);
 
     try {
-      return {
-        value: await run({
-          manager,
-          workspaceId,
-          credentialId: current.id,
-          pauseReplayKey: current.admission_key,
-          enrollmentProjectId: current.enrollment_project_id,
-          installationId: found.installation_id,
-          agentId: found.agent_id,
-          environmentId: found.environment_id,
-        }),
-      };
+      const value = await run({
+        manager,
+        workspaceId,
+        credentialId: current.id,
+        pauseReplayKey: current.admission_key,
+        enrollmentProjectId: current.enrollment_project_id,
+        installationId: found.installation_id,
+        agentId: found.agent_id,
+        environmentId: found.environment_id,
+        time,
+      });
+      time?.commit();
+      return { value };
     } catch (error) {
       if (error instanceof RecordedAccessDenial) return { error };
       throw error;

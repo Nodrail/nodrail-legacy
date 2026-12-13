@@ -11,7 +11,13 @@ import {
 import type { RemoteConfig } from "./evidence-remote.ts";
 import type { HookConnection } from "./hook-connection.ts";
 import { policyRefusal } from "./hook-policy-error.ts";
-import { ask, reachRef, Unanswered, type Reach } from "./hook-unreachable.ts";
+import {
+  ask,
+  reachRef,
+  Unanswered,
+  unansweredReasons,
+  type Reach,
+} from "./hook-unreachable.ts";
 import type { HostDenial } from "./host-denial.ts";
 import type { LimitWait } from "./run-waited.ts";
 import type { WatchedDenial } from "./run-watched.ts";
@@ -71,6 +77,8 @@ type Asking = {
   reach: Reach | null;
   watch: boolean;
   calls: Asked;
+  /** A limit counts the call there, so it is never cut short (`ask`). */
+  counts: boolean;
   timeoutMs: number;
 };
 
@@ -83,7 +91,7 @@ export async function checkAccess(
   settings: Extract<HookConnection, { decide: "cloud" }>,
   asking: Asking,
 ): Promise<Checked> {
-  const { call, agent, place, reach, calls, timeoutMs } = asking;
+  const { call, agent, place, reach, calls, counts, timeoutMs } = asking;
   const query = new URLSearchParams({
     call,
     policy_digest: settings.policy_digest,
@@ -114,14 +122,17 @@ export async function checkAccess(
         // Giving a place back, or a wait's last look, waits too little to
         // say it can't be reached.
         timeoutOpens: timeoutMs >= ACCESS_TIMEOUT_MS,
+        counts,
       },
     );
   } catch (error) {
     if (!(error instanceof Unanswered)) return refusing(unavailable, lost);
+    // Busy, it answered: nothing goes ahead as in an outage.
+    if (error.because === "busy")
+      return { undecided: "busy", ...refusing(unansweredReasons.busy) };
     const short = error.because === "timeout" && timeoutMs < ACCESS_TIMEOUT_MS;
     return {
       ...(short ? { undecided: "cut" as const } : {}),
-      ...(error.because === "busy" ? { undecided: "busy" as const } : {}),
       unanswered: true,
       say: () => ({
         ...unanswered(reach, { agent, run: place.run, calls }),

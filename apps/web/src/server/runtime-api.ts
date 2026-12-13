@@ -6,6 +6,7 @@ import {
   type RuntimeContext,
   type RuntimeScope,
 } from "@/server/db/context";
+import type { RequestTime } from "@/server/db/request-time";
 import { answer, bearerToken, readBody } from "@/server/http/api";
 
 /**
@@ -21,13 +22,19 @@ export function runtimeRoute<Params = object>(
   {
     mode,
     ends,
+    time,
     turn,
   }: {
     mode?: "disconnect";
     /** Whether a request only says what ended, and starts nothing. */
     ends?: (request: NextRequest) => boolean;
     /** What the call waits for before it takes a connection. */
-    turn?: (request: NextRequest) => Promise<(() => void) | void>;
+    turn?: (
+      request: NextRequest,
+      place: { workspaceId: string; environmentId: string; time?: RequestTime },
+    ) => Promise<(() => void) | void>;
+    /** How long the request may take from now, if its caller waits only so long. */
+    time?: (request: NextRequest) => RequestTime | undefined;
   } = {},
 ) {
   return (
@@ -35,6 +42,7 @@ export function runtimeRoute<Params = object>(
     segment: { params: Promise<Params> },
   ): Promise<NextResponse> =>
     answer("Host API", async () => {
+      const within = time?.(request);
       const token = bearerToken(request);
       const body = await readBody(request, MAX_RUNTIME_BODY_BYTES);
       const params = await segment.params;
@@ -45,7 +53,9 @@ export function runtimeRoute<Params = object>(
         {
           mode,
           ends: ends?.(request),
-          admitted: async () => turn?.(request),
+          time: within,
+          admitted: async (place) =>
+            turn?.(request, { ...place, time: within }),
         },
       );
     });
