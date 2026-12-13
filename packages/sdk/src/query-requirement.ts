@@ -5,6 +5,7 @@
 // this run's value of that key. Only a lower bound on a measure is a
 // requirement: a run the ledger lost can only make it unmet, never met.
 // Pure: the reader that answers the query is the caller's.
+import type { CoveredParts } from "./key-command.ts";
 import { z } from "zod";
 import { KEY_NAME } from "./keys.ts";
 import { QUERY_NAME } from "./query-entry.ts";
@@ -15,6 +16,8 @@ import {
   stepQuery,
   type QueryAnswer,
   type StepQuery,
+  uncountedSteps,
+  unrecordedSteps,
 } from "./step-query.ts";
 
 /** Measures a gate can read: those every step adds to, here and in Cloud. */
@@ -126,6 +129,7 @@ export function fetchedHistory(
 export const countedAnswer = (
   query: StepQuery,
   values: Record<string, number | null>,
+  { uncounted, unrecorded }: Pick<QueryAnswer, "uncounted" | "unrecorded"> = {},
 ): QueryAnswer => ({
   source: "cloud",
   since: query.since,
@@ -133,6 +137,8 @@ export const countedAnswer = (
   measures: query.measures,
   rows: [{ group: null, values }],
   truncated: false,
+  ...(uncounted ? { uncounted } : {}),
+  ...(unrecorded ? { unrecorded } : {}),
 });
 
 /**
@@ -191,31 +197,71 @@ const remedy = (need: QueryNeed) =>
     : "a step the query counts must finish";
 
 /**
+ * Why the run's value of a key can't be relied on for this call, or null.
+ * `covered`: the parts of a chain the gate covers, null for the whole call.
+ */
+export type KeyProblem = (
+  name: string,
+  covered?: CoveredParts | null,
+) => string | null;
+
+/** What a requirement on a query is judged with. */
+export type QueryReading = {
+  run: RunContext | null;
+  history: HistoryReader | null;
+  now: Date;
+  /** Why the run's value of a key can't be relied on now (key-mismatch.ts). */
+  keyProblem?: KeyProblem | null;
+};
+
+/**
  * Why a query requirement is unmet, or null when it is met. The reason
  * names the query, the key and its value, what was measured against the
- * minimum, and the command that shows the steps it counted.
+ * minimum, and the command that shows the steps it counted; or how the
+ * key and what its sources give now disagree.
  */
 export function queryShortfall(
   need: QueryNeed,
-  run: RunContext | null,
-  history: HistoryReader | null,
-  now: Date,
+  { run, history, now, keyProblem }: QueryReading,
 ): string | null {
   if (!run) return `there is no run, so ${need.query} can't be read for it`;
   if (!history) return `${need.query} can't be read here`;
   const bound = boundQuery(need, run);
   if (typeof bound === "string") return bound;
+  const problem = need.per === null ? null : keyProblem?.(need.per);
+  if (problem) return problem;
   let answer: QueryAnswer;
   try {
     answer = history.answer(bound.query, now);
   } catch (error) {
     return `${need.query} can't be read: ${(error as Error).message}`;
   }
-  const about = `${need.query}${need.per ? ` for ${need.per} ${bound.value}` : ""}`;
+  return belowMinimum(need, bound.value, answer);
+}
+
+/** Steps the answer left out, and why, as a deny says it. */
+function leftOut({ uncounted, unrecorded }: QueryAnswer, need: QueryNeed) {
+  const key = need.per ?? Object.keys(need.read.keys ?? {}).join(" and ");
+  return [
+    ...(uncounted ? [uncountedSteps(uncounted, key)] : []),
+    ...(unrecorded ? [unrecordedSteps(unrecorded, key)] : []),
+  ]
+    .map((words) => `; ${words}`)
+    .join("");
+}
+
+/** The first measure below its minimum, in words, or null. */
+function belowMinimum(
+  need: QueryNeed,
+  value: string | null,
+  answer: QueryAnswer,
+): string | null {
+  const about = `${need.query}${need.per ? ` for ${need.per} ${value}` : ""}`;
+  const lag = answer.source === "cloud" ? LAG : "";
   for (const [measure, least] of Object.entries(need.min)) {
     const got = measured(answer, measure);
     if (got !== null && got >= least) continue;
-    return `${about} has ${measure} ${got ?? "with no value"} in the last ${need.read.since}, below ${least}; ${remedy(need)}${answer.source === "cloud" ? LAG : ""} (${inspect(need, bound.value, answer.source)} shows them)`;
+    return `${about} has ${measure} ${got ?? "with no value"} in the last ${need.read.since}, below ${least}; ${remedy(need)}${lag}${leftOut(answer, need)} (${inspect(need, value, answer.source)} shows them)`;
   }
   return null;
 }

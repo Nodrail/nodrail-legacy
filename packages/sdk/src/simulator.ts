@@ -31,6 +31,7 @@ import {
   type Requirement,
 } from "./policies.ts";
 import {
+  coveredParts,
   evaluate,
   type ContractValues,
   type Descriptor,
@@ -38,11 +39,13 @@ import {
   type Evaluation,
 } from "./evaluator.ts";
 import { isPlainJson } from "./json.ts";
+import { keyReferenced } from "./keys.ts";
 import { pinnedKeys } from "./run-keys.ts";
 import {
   describeQueryNeed,
   queryShortfall,
   type HistoryReader,
+  type KeyProblem,
   type QueryNeed,
 } from "./query-requirement.ts";
 import {
@@ -89,6 +92,13 @@ export type SimulationInput = {
    * (engine level 10). Without it, every such requirement is unmet.
    */
   history?: HistoryReader | null;
+  /**
+   * Why the run's value of a key can't be relied on now, or null: read only
+   * for a requirement on the key of a gate that covers the call. Without
+   * it, the run's value stands. It is told which parts of a chain the gate
+   * covers.
+   */
+  keyProblem?: KeyProblem | null;
   /**
    * Who counts numeric budgets (version 4): `local` is this run's ledger.
    * Without one, a numeric budget that covers the call holds it.
@@ -209,29 +219,44 @@ type Checked = ReturnType<typeof checkInput> & {
   values: ContractValues | null;
   evidence: EvidenceReader | null;
   history: HistoryReader | null;
+  keyProblem: KeyProblem | null;
 };
 
 const queriesOf = (gate: PolicyGate): QueryNeed[] =>
   "queries" in gate && gate.queries ? gate.queries : [];
 
+/**
+ * Why a key can't be relied on for this call, as this gate covers it: the
+ * parts of a chain, or the whole. Null when nothing here can say.
+ */
+function problemsFor(gate: PolicyGate, checked: Checked): KeyProblem | null {
+  const { keyProblem, descriptor, now, values } = checked;
+  if (!keyProblem) return null;
+  const covered = coveredParts(descriptor, toEvaluated(gate), now, values);
+  return (name) => keyProblem(name, covered);
+}
+
 /** The requirements on saved queries of a gate that covers the action, unmet. */
 function unmetQueries(gate: PolicyGate, checked: Checked, applies: boolean) {
   // A gate that doesn't cover the action never costs a read of the ledger.
   if (!applies) return [];
+  const reading = { ...checked, keyProblem: problemsFor(gate, checked) };
   return queriesOf(gate).flatMap((need, index) => {
-    const reason = queryShortfall(
-      need,
-      checked.run,
-      checked.history,
-      checked.now,
-    );
+    const reason = queryShortfall(need, reading);
     return reason === null ? [] : [{ need, index, reason }];
   });
 }
 
-/** The evidence requirements of a gate the run hasn't met. */
+/**
+ * The evidence requirements of a gate the run hasn't met. One about a key
+ * asks first whether the run's value can be relied on for this call.
+ */
 function unmetEvidence(gate: PolicyGate, checked: Checked, applies: boolean) {
+  const keyProblem = applies ? problemsFor(gate, checked) : null;
   return evidenceOf(gate).flatMap((need, index) => {
+    const key = keyReferenced(need.subject);
+    const problem = key && keyProblem?.(key);
+    if (problem) return [{ need, index, reason: problem }];
     const reason = evidenceShortfall(
       need,
       { gate: gate.id, index },
@@ -367,6 +392,7 @@ export function simulate(input: SimulationInput): SimulationResult {
     values: input.values ?? null,
     evidence: input.evidence ?? null,
     history: input.history ?? null,
+    keyProblem: input.keyProblem ?? null,
   };
   const { document, descriptor, now, run, values } = checked;
   const gates = judgeGates(checked);

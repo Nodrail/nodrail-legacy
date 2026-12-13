@@ -327,10 +327,30 @@ export function runKey(
   return pinned(join(sessions, name.slice(0, 32)), compute, pin);
 }
 
-/** The branch each folder is on, read once per hook process. */
+/**
+ * What the HEAD file of the folder's worktree says (`ref: refs/heads/x`), or
+ * null when it can't be read or doesn't name the branch (the reftable
+ * format). No git process of its own: it only tells whether HEAD moved.
+ */
+export function headText(cwd: string): string | null {
+  const place = gitPlace(cwd);
+  if (!place) return null;
+  try {
+    const text = readFileSync(join(resolve(cwd, place.own), "HEAD"), "utf8");
+    return text.includes(".invalid") ? null : text.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The branch each folder is on, read once per hook process; `again` reads it
+ * now, for a process that outlives one call and for a gate that asks whether
+ * it changed.
+ */
 const branches = new Map<string, string>();
-export function currentBranch(cwd: string) {
-  let branch = branches.get(cwd);
+export function currentBranch(cwd: string, { again = false } = {}) {
+  let branch = again ? undefined : branches.get(cwd);
   if (branch === undefined) {
     branch = git(cwd, ["branch", "--show-current"]);
     branches.set(cwd, branch);

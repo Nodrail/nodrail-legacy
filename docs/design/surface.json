@@ -840,6 +840,13 @@
       "reason",
       "type"
     ],
+    "run.unkeyed": [
+      "at",
+      "names",
+      "names[]",
+      "step",
+      "type"
+    ],
     "run.unreachable": [
       "agent",
       "at",

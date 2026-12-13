@@ -5,6 +5,7 @@ import { keyReferenced } from "./keys.ts";
 import { agentName } from "./names.ts";
 import type { PolicyGate, Requirement } from "./policies.ts";
 import { pinnedKeys } from "./run-keys.ts";
+import { KeyReader } from "./step-keys.ts";
 import { accepts } from "./run-receipts.ts";
 import { jobStateAt, type RunEvent } from "./runs.ts";
 import {
@@ -19,6 +20,7 @@ import {
   sortRows,
   stepRecord,
   tidy,
+  uncountedSteps,
   type FirstPass,
   type GateFails,
   type ListedStep,
@@ -75,6 +77,8 @@ const heldByGate = (event: Action) =>
 class Reduction {
   readonly groups = new Map<string, Tally>();
   readonly listed: ListedStep[] = [];
+  /** Steps the query matches but for the key, in runs of the key's value. */
+  uncounted = 0;
   readonly measures: Measure[];
   readonly required: Map<string, Requirement[]>;
   private readonly after: number;
@@ -146,7 +150,13 @@ class Reduction {
       tally.firstPass.count += 1;
   }
 
-  steps({ run, events }: Run, keys: Record<string, string>) {
+  /** Whether what a step or call counts for is the query's. */
+  keyed = (keys: Record<string, string>) =>
+    Object.entries(this.query.keys ?? {}).every(
+      ([name, value]) => keys[name] === value,
+    );
+
+  steps({ run, events }: Run, counts: readonly Record<string, string>[]) {
     const records = new Map<string, StepRecord>();
     const seen = new Set<string>();
     for (const [index, event] of events.entries()) {
@@ -156,6 +166,11 @@ class Reduction {
       const first = !seen.has(event.agent);
       seen.add(event.agent);
       if (!this.kept(record)) continue;
+      const keys = counts[index]!;
+      if (!this.keyed(keys)) {
+        this.uncounted += 1;
+        continue;
+      }
       // The attempt it finished in, never another invocation's.
       const job = this.query.list ? jobStateAt(events, index) : null;
       if (this.query.list)
@@ -180,11 +195,11 @@ class Reduction {
    */
   actions(
     events: readonly RunEvent[],
-    keys: Record<string, string>,
+    counts: readonly Record<string, string>[],
     records: Map<string, StepRecord>,
   ) {
     const gates = this.context.gates ?? [];
-    for (const event of events) {
+    for (const [index, event] of events.entries()) {
       if (event.type !== "action" || !this.inWindow(event.at)) continue;
       const held = heldByGate(event);
       if (!held && !gateCovers(gates, event)) continue;
@@ -192,7 +207,8 @@ class Reduction {
         ...emptyRecord,
         agent: event.agent,
       };
-      if (!this.kept(record)) continue;
+      const keys = counts[index]!;
+      if (!this.kept(record) || !this.keyed(keys)) continue;
       const tally = this.tallyOf(record, keys);
       tally.gateFails.of += 1;
       if (held) tally.gateFails.held += 1;
@@ -217,7 +233,7 @@ function rowOf(tally: Tally, measures: Measure[]) {
 
 /**
  * The query over the local run ledger's runs. A step counts once, at its
- * finish in the window; first_pass reads each run's first step in the
+ * finish in the window, for the keys it was started under (step-keys.ts); first_pass reads each run's first step in the
  * window of an agent a gate names; gate_fail_rate reads the calls a gate is
  * about (by tool and operation) and those a gate denied; per_merged is null.
  */
@@ -231,15 +247,12 @@ export function queryRuns(
     (measure) => measure.kind === "gate_fail_rate",
   );
   for (const run of runs) {
-    const keys = pinnedKeys(run.events);
-    if (
-      Object.entries(query.keys ?? {}).some(
-        ([name, value]) => keys[name] !== value,
-      )
-    )
-      continue;
-    const records = reduction.steps(run, keys);
-    if (gateFails) reduction.actions(run.events, keys, records);
+    // A step counts for its run's value or for none, never for another.
+    if (!reduction.keyed(pinnedKeys(run.events))) continue;
+    const reader = new KeyReader();
+    const counts = run.events.map((event) => reader.next(event));
+    const records = reduction.steps(run, counts);
+    if (gateFails) reduction.actions(run.events, counts, records);
   }
   const rows = sortRows([...reduction.groups.values()]).map((tally) =>
     rowOf(tally, reduction.measures),
@@ -247,6 +260,17 @@ export function queryRuns(
   const perMerged = reduction.measures.some(
     (measure) => measure.kind === "per_merged",
   );
+  const notes = [
+    ...(perMerged ? [PER_MERGED_NEEDS_CLOUD] : []),
+    ...(reduction.uncounted
+      ? [
+          uncountedSteps(
+            reduction.uncounted,
+            Object.keys(query.keys ?? {}).join(" and "),
+          ),
+        ]
+      : []),
+  ];
   return {
     source: "local",
     since: query.since,
@@ -255,6 +279,7 @@ export function queryRuns(
     rows: rows.slice(0, MAX_QUERY_GROUPS),
     truncated: rows.length > MAX_QUERY_GROUPS,
     ...(query.list ? { steps: newestSteps(reduction.listed, query.list) } : {}),
-    ...(perMerged ? { notes: [PER_MERGED_NEEDS_CLOUD] } : {}),
+    ...(reduction.uncounted ? { uncounted: reduction.uncounted } : {}),
+    ...(notes.length ? { notes } : {}),
   };
 }

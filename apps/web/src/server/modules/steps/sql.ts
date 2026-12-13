@@ -56,7 +56,8 @@ const SAME_FINISH = "interval '5 minutes'";
  * that connected mode also sent counts once, as the connected step: the
  * same run, step and agent, from the project's enrolled installation, or,
  * when that installation has no enrollment to compare, finished within
- * SAME_FINISH of the report.
+ * SAME_FINISH of the report. A connected step counts for its own keys, or
+ * its run's when its hook sent none; one nobody can date is in no window.
  * $1 workspace, $2 environment, $3 window start, $4 sees the whole
  * workspace, $5 the person.
  */
@@ -64,12 +65,12 @@ export const STEPS = `
 connected AS (
   SELECT r.key_ref AS run_ref, 'connected:' || s.run_id::text AS run_id,
          r.key AS run_name, s.step_key AS step, s.agent, s.finished_at AS at,
-         r.keys, ${connectedRecord("s")} AS rec,
+         coalesce(s.keys, r.keys) AS keys, ${connectedRecord("s")} AS rec,
          s.receipt->'contract'->>'contract' AS digest
   FROM nodrail.run_steps s
   JOIN nodrail.runs r ON r.workspace_id = s.workspace_id AND r.id = s.run_id
   WHERE s.workspace_id = $1 AND r.environment_id = $2
-    AND s.finished_at >= $3),
+    AND s.finished_at >= $3 AND s.undated IS NOT TRUE),
 finishes AS (
   SELECT DISTINCT ON (e.user_id, e.project_id, e.machine, e.run, e.step)
          e.user_id, e.project_id, e.machine, e.run, e.step,

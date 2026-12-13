@@ -2,11 +2,17 @@
 // budgets or contracts. Rules without them never touch the ledger: see
 // hookCommand.
 import { existsSync } from "node:fs";
-import { deny, nonEmptyText, type HookResult } from "./actions.ts";
+import { resolve } from "node:path";
+import {
+  deny,
+  nonEmptyText,
+  type HookResult,
+  type ToolInput,
+} from "./actions.ts";
 import { earlierDelivery, settle } from "./budget-ledger.ts";
 import { HANDBACK_TOOL } from "./hook-runs.ts";
 import { codexTurn, handedTurn } from "./codex-turns.ts";
-import { reported, startStep } from "./run-report.ts";
+import { finishStep, reported, startStep } from "./run-report.ts";
 import { readRun, record, runFile, withRunLock } from "./ledger.ts";
 import { runPlacement, type Environment, type Placement } from "./run-key.ts";
 import {
@@ -34,7 +40,12 @@ import {
   releaseDispatchOutcome,
   rollbackDeniedDispatch,
 } from "./hook-run-limit.ts";
-import { keysBeforeCall, keysOfDispatch, reportedKeys } from "./hook-keys.ts";
+import {
+  keyProblems,
+  keysBeforeCall,
+  keysOfDispatch,
+  reportedKeys,
+} from "./hook-keys.ts";
 import {
   finishedBefore,
   finishedEvent,
@@ -62,21 +73,13 @@ function stopMessage(event: Event, options: LocalHookOptions) {
   return typeof said === "string" ? said : null;
 }
 
-/** The entry a start or stop records, or null when the step already finished. */
-function stepEntry(
+/** The entry a stop records, or null when the step already finished. */
+function stopEntry(
   event: Event,
   step: Step,
   place: Where & { run: string },
   options: LocalHookOptions,
 ) {
-  const at = options.now.toISOString();
-  if (event.hook_event_name === "SubagentStart")
-    return {
-      type: "step.started",
-      step: step.id,
-      agent: step.agent,
-      at,
-    } as const;
   // With contracts a step completes once, however many paths deliver it.
   // Without them, a stop that carries no message after the step handed
   // back (Claude Code `auto` mode) adds nothing: the hand-back finished it.
@@ -90,7 +93,7 @@ function stepEntry(
     step,
     message: stopMessage(event, options),
     via: "stop",
-    at,
+    at: options.now.toISOString(),
     cwd: place.cwd,
     revision: options.revision?.(step.agent) ?? null,
   });
@@ -117,13 +120,12 @@ function recordStep(
         if (!turn.finish) return;
         step = turn.step;
       }
-      const entry = stepEntry(event, step, { ...place, run }, options);
-      if (!entry) return;
-      record(place.directory, run, entry);
-      reported(options, run, entry, {
-        step: { message: stopMessage(event, options), via: "stop" },
-        keys: reportedKeys(readRun(place.directory, run), options.document),
-      });
+      const here = { ...place, run };
+      if (event.hook_event_name === "SubagentStart")
+        return startStep(step, options, here);
+      const entry = stopEntry(event, step, here, options);
+      const message = stopMessage(event, options);
+      if (entry) finishStep(entry, { message, via: "stop" }, options, here);
     });
     return quiet;
   } catch (error) {
@@ -133,17 +135,31 @@ function recordStep(
 
 type Decided = { result: HookResult; wentAhead: boolean };
 
+/** Where a call's shell command runs, and the command: what a key is read for. */
+function commandPlace(stdin: string, { cwd, env }: Pick<Where, "cwd" | "env">) {
+  const input = parseEvent(stdin)?.tool_input as ToolInput | null | undefined;
+  const command = nonEmptyText(input?.command) ?? null;
+  // Codex runs a command in the folder its call names.
+  const folder = command ? nonEmptyText(input?.workdir) : undefined;
+  return { command, env, cwd: folder ? resolve(cwd, folder) : cwd };
+}
+
 /** A call judged with a run's history, recording nothing. */
 export function judgeInRun(
   stdin: string,
   options: LocalHookOptions,
   run: NonNullable<LocalHookOptions["run"]>,
-  cwd: string,
+  place: Pick<Where, "cwd" | "env">,
 ) {
   return judgeToolCall(stdin, {
     ...options,
     run,
-    subject: subjectReader(options.document, cwd),
+    subject: subjectReader(options.document, place.cwd),
+    keyProblem: keyProblems(
+      commandPlace(stdin, place),
+      run.events,
+      options.document,
+    ),
     budgets: options.budgets ?? "local",
   });
 }
@@ -180,7 +196,7 @@ function decideAndRecord(
   options: LocalHookOptions,
   place: Where & { run: string },
 ): Decided {
-  const { directory, run, cwd } = place;
+  const { directory, run } = place;
   const step = stepOf(event, options);
   const key = callKey(event, options);
   const history = readRun(directory, run);
@@ -201,7 +217,7 @@ function decideAndRecord(
   if (earlier >= 0) {
     const then = { run, step, events: history.slice(0, earlier) };
     return {
-      result: judgeInRun(stdin, options, then, cwd).result,
+      result: judgeInRun(stdin, options, then, place).result,
       wentAhead: false,
     };
   }
@@ -211,12 +227,8 @@ function decideAndRecord(
   } catch (error) {
     return blocked(error, options);
   }
-  const judged = judgeInRun(
-    stdin,
-    options,
-    { run, step, events: pinned.events },
-    cwd,
-  );
+  const here = { run, step, events: pinned.events };
+  const judged = judgeInRun(stdin, options, here, place);
   const { action, decision } = judged;
   // Past a limit, a contract or a lock, as enforcement would have answered:
   // a watched call goes ahead all the same, and holds no slot.
@@ -292,14 +304,7 @@ function handback(
     const { held, release } = postponed(options.held);
     const decided = decideAndRecord(stdin, event, { ...options, held }, place);
     if (entry && decided.wentAhead) {
-      record(place.directory, place.run, entry);
-      reported(options, place.run, entry, {
-        step: { message, via: "handback" },
-        keys: reportedKeys(
-          readRun(place.directory, place.run),
-          options.document,
-        ),
-      });
+      finishStep(entry, { message, via: "handback" }, options, place);
     }
     // Its step is recorded too: nothing here refuses it any more.
     release();

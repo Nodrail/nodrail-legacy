@@ -37,6 +37,6 @@ export function ownLedgerGates(
   if (!gates.length || askedLevel(text) >= COUNTED_ENGINE_LEVEL) return [];
   return gates.map(({ name }) => ({
     gate: name,
-    message: `Gate ${name} requires a saved query, which the control plane counts. A hook from @nodrail/sdk 0.17.0 or earlier would decide it from its own machine's runs instead, and not say so. Put required_engine_version: ${COUNTED_ENGINE_LEVEL} in the file with the gate: such a hook then blocks the calls it covers until it is updated.`,
+    message: `Gate ${name} requires a saved query, which the control plane counts. A hook from @nodrail/sdk 0.17.0 or earlier would decide it from its own machine's runs instead, and not say so. Put required_engine_version: ${COUNTED_ENGINE_LEVEL} in the file with the gate: such a hook then blocks every call, not only the ones the gate covers, until it is updated.`,
   }));
 }

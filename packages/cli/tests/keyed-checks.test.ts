@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest";
-import { ledgerDirectory, readEvidence } from "@nodrail/sdk/ledger";
+import { ledgerDirectory, readEvidence, record } from "@nodrail/sdk/ledger";
 import { parse } from "yaml";
 import {
   checkSubjectProblems,
@@ -80,11 +80,12 @@ async function lockedOn(
   branch: string,
   manifest = MANIFEST(),
   policy = POLICY,
+  env?: Record<string, string>,
 ) {
-  const project = projectFolder({
-    "nodrail.yaml": manifest,
-    "policy.yaml": policy,
-  });
+  const project = projectFolder(
+    { "nodrail.yaml": manifest, "policy.yaml": policy },
+    env,
+  );
   onTestFinished(() => {
     rmSync(project.cwd, { recursive: true, force: true });
     rmSync(project.home, { recursive: true, force: true });
@@ -165,6 +166,31 @@ test("a subject: none check records its result for the run's issue, read from th
       "check approval (subject: none) is about the run's key, not the code",
     ),
   ]);
+});
+
+test("nothing is recorded while the run's issue and the branch disagree", async () => {
+  const env = { NODRAIL_RUN: "one-run" };
+  const { project } = await lockedOn("ENG-7", MANIFEST(), POLICY, env);
+  const ledger = ledgerDirectory(project.cwd, process.env);
+  record(ledger, "one-run", {
+    type: "run.key",
+    at: new Date().toISOString(),
+    name: "issue",
+    value: "ENG-7",
+    source: "branch:([A-Z][A-Z0-9]+-\\d+)",
+  });
+  const signoff = () =>
+    project.run("evidence", "run", "signoff", "--", process.execPath, "-e", "");
+  execFileSync("git", ["switch", "-qc", "ENG-8"], { cwd: project.cwd });
+  const refused = await signoff();
+  expect(refused.code).not.toBe(0);
+  expect(refused.err).toContain(
+    "signoff can't be recorded: this run's issue is ENG-7 (from the branch), and the branch gives ENG-8",
+  );
+  expect(readEvidence(ledger, "signoff")).toEqual([]);
+  execFileSync("git", ["switch", "-q", "ENG-7"], { cwd: project.cwd });
+  expect((await signoff()).err).toContain("for issue ENG-7");
+  expect(readEvidence(ledger, "signoff")).toHaveLength(1);
 });
 
 test("plan refuses a check whose subject doesn't match its evidence's", async () => {

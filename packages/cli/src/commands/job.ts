@@ -105,7 +105,7 @@ function pinJobKeys(here: Here, prepared: JobRun, keys: KeyDeclarations) {
     for (const [name, value] of Object.entries(prepared.keys)) {
       const entry = pinKey(
         events,
-        { name, declaration: keys[name]! },
+        name,
         { value, source: prepared.sources[name]! },
         new Date().toISOString(),
       );

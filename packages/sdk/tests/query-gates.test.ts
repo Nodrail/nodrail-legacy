@@ -288,7 +288,18 @@ describe("a gate on a query, with history", () => {
   });
 });
 
+/** The dispatch a step starts for: without one it counts for no key. */
+const dispatch = (at: string): RunEvent => ({
+  type: "action",
+  step: null,
+  agent: "main",
+  at,
+  tool: "claude-code",
+  operation: "agent",
+  outcome: "allow",
+});
 const finished = (agent: string, verdict: string, at: string): RunEvent[] => [
+  dispatch(at),
   { type: "step.started", step: `${agent}-1`, agent, at },
   {
     type: "step.finished",
@@ -450,6 +461,11 @@ describe("the real hook", () => {
     expect(before.permissionDecisionReason).toContain(
       "shipped for issue ENG-1",
     );
+    await send({
+      hook_event_name: "PreToolUse",
+      tool_name: "Agent",
+      tool_input: { subagent_type: "reviewer", prompt: "Review." },
+    });
     await send({
       hook_event_name: "SubagentStart",
       agent_id: "r1",

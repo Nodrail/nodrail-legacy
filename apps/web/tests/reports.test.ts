@@ -85,6 +85,9 @@ function step(
     agent,
     startedAt: start === null ? null : at(start),
     finishedAt: finish === null ? null : at(finish),
+    // Steps are recorded in the order they happened, whenever they arrive.
+    startedSeq: start,
+    finishedSeq: finish,
     verdict,
     usd: spend?.usd ?? null,
     tokens: spend?.tokens ?? null,
@@ -104,6 +107,7 @@ function action(
     runId,
     decidedBy: "server",
     at: at(minute),
+    seq: minute,
     agent: "main",
     descriptor: {
       agentId: "agent-1",
@@ -275,6 +279,19 @@ describe("reports", () => {
       ],
     });
     expect(report.agents.find((row) => row.agent === "dev")?.backSteps).toBe(1);
+  });
+
+  test("a run that arrived late is read in the order it was recorded", () => {
+    const steps = [
+      step("x", "dev", [1, 2], "done"),
+      step("x", "qa", [3, 6], "fail"),
+      step("x", "dev", [4, 7], "done"),
+    ];
+    // Started before qa finished, but a late start is dated by its finish.
+    steps[2]!.startedAt = steps[2]!.finishedAt;
+    const report = computeReport({ ...input, steps, actions: [] });
+    expect(report.agents.find((row) => row.agent === "dev")?.backSteps).toBe(0);
+    expect(report.runs.reworkLoops).toBe(0);
   });
 
   test("an action by a builder between a pass and a fail is work", () => {

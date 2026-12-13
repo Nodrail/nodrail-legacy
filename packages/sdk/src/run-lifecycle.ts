@@ -165,6 +165,7 @@ export type RunStateEvent = Extract<
       | "run.stopped"
       | "run.resumed"
       | "run.key"
+      | "run.unkeyed"
       | "run.started"
       | "run.finished"
       | "run.session"
@@ -176,6 +177,7 @@ const RUN_STATE_TYPES = new Set<RunEvent["type"]>([
   "run.stopped",
   "run.resumed",
   "run.key",
+  "run.unkeyed",
   "run.started",
   "run.finished",
   "run.session",

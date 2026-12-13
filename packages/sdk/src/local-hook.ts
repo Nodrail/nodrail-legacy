@@ -15,10 +15,11 @@ import type { JobAttempt } from "./job-hook.ts";
 import type { BudgetAuthority } from "./budget-ledger.ts";
 import type { Descriptor } from "./evaluator.ts";
 import type { EvidenceReader } from "./run-evidence.ts";
-import type { HistoryReader } from "./query-requirement.ts";
+import type { HistoryReader, KeyProblem } from "./query-requirement.ts";
 import type { PolicyDocument } from "./policies.ts";
 import type { PendingStop } from "./run-stop.ts";
-import { fingerprint, type ActionDescriptor } from "./protocol.ts";
+import type { ActionDescriptor } from "./protocol.ts";
+import { callDigest } from "./call-digest.ts";
 import type { RunContext, RunEvent, Subject } from "./runs.ts";
 import { HANDBACK_ACTION } from "./hook-runs.ts";
 import type { HostDenial } from "./host-denial.ts";
@@ -59,6 +60,8 @@ export const toDescriptor = (
 export type StepReport = {
   message: string | null;
   via: "stop" | "handback";
+  /** The shared key values the step counts for (step-keys.ts). */
+  counts: KeyValues;
 };
 
 export type LocalHookOptions = Identity & {
@@ -124,6 +127,8 @@ export type LocalHookOptions = Identity & {
   evidence?: EvidenceReader | null;
   /** Answers saved queries for requirements on them (engine level 10). */
   history?: HistoryReader | null;
+  /** Why the run's value of a key can't be relied on now (key-mismatch.ts). */
+  keyProblem?: KeyProblem | null;
   /** Who counts numeric budgets (version 4): `local` is the run ledger. */
   budgets?: BudgetAuthority;
   /**
@@ -457,6 +462,7 @@ function judgeCall(stdin: string, options: LocalHookOptions): Judged {
         subject: options.subject,
         evidence: options.evidence,
         history: options.history,
+        keyProblem: options.keyProblem,
         budgets: options.budgets,
         // A read a shell call also is has no declared input.
         values: view === action ? values : null,
@@ -529,35 +535,6 @@ export function describedCall(
     describeToolCall(name, input, nonEmptyText(event.cwd), options.host) ??
     "Nodrail: this call could not be described, so it is blocked."
   );
-}
-
-/**
- * The digest of the call as described: its tool, operation, resource and
- * the parameters that say what it does, never the host's wording around
- * them. Loop guards compare it, so a repeat is caught when the agent
- * rewords a Bash call's `description` or changes its `timeout`; null when
- * it can't be taken. Cloud compares the descriptor's digest the same way.
- */
-export function callDigest(action: ActionDescriptor) {
-  try {
-    const { tool, operation, resource, params } = action;
-    return fingerprint({ tool, operation, resource, params });
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The digest of a call's exact input, the same one a mediated connector
- * gives the call, which joins a budget reservation to it; null when it
- * can't be taken.
- */
-export function inputDigest(input: unknown) {
-  try {
-    return fingerprint(input ?? null);
-  } catch {
-    return null;
-  }
 }
 
 export function decideToolCall(

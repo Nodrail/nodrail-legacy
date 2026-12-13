@@ -49,6 +49,14 @@ export const GATE_QUERY_FEATURE = "gate.query";
  */
 export const MAX_STEP_AGE = 91 * 24 * 60 * 60;
 
+/**
+ * Takes a finished step's own key values (`step_keys`) and counts the step
+ * for them, not for its run's; a count for a key's value says how many of
+ * that value's runs' steps count for none (`uncounted`). Without it a hook
+ * holds a gate on a query per key.
+ */
+export const STEP_KEYS_FEATURE = "step.keys";
+
 /** Counts run limits that count calls (engine level 12). */
 export const LIMIT_CALLS_FEATURE = "limit.calls";
 

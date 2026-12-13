@@ -8,7 +8,7 @@
 // item goes in the form the server reads (`forServer`).
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ControlPlaneFeature } from "./protocol.ts";
+import { STEP_KEYS_FEATURE, type ControlPlaneFeature } from "./protocol.ts";
 
 /** How long a server's answer is kept. */
 export const CAPABILITIES_TTL_MS = 60 * 60 * 1000;
@@ -85,8 +85,10 @@ export function forgetFeatures(folder: string) {
   rmSync(join(folder, FILE), { force: true });
 }
 
-const reads = (features: Features, feature: ControlPlaneFeature) =>
-  features.has(feature);
+const reads = (
+  features: Features,
+  feature: ControlPlaneFeature | typeof STEP_KEYS_FEATURE,
+) => features.has(feature);
 
 /**
  * An item in the form the server reads: without its run's `keys` unless it
@@ -97,7 +99,8 @@ const reads = (features: Features, feature: ControlPlaneFeature) =>
  * `run.lifecycle`: what is left of it then isn't sent at all; a job
  * attempt's start without what its inputs read (`lifecycle.inputs`),
  * unless it reads `run.inputs`; a finished step without its agent's
- * `revision`, unless it reads `step.revision`; a published revision
+ * `revision`, unless it reads `step.revision`, and without the keys it
+ * counts for, unless it reads `step.keys`; a published revision
  * without its webhook `notifications`, unless it reads
  * `notifications.webhook`.
  */
@@ -131,7 +134,8 @@ export function forServer(
 }
 
 /** Fields an item carries for one feature, left out for a server without it. */
-const TOP_LEVEL: [ControlPlaneFeature, string][] = [
+const TOP_LEVEL: [ControlPlaneFeature | typeof STEP_KEYS_FEATURE, string][] = [
+  [STEP_KEYS_FEATURE, "step_keys"],
   ["run.lifecycle", "lifecycle"],
   ["notifications.webhook", "notifications"],
   ["decision.recorded", "recorded"],

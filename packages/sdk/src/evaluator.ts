@@ -225,6 +225,34 @@ function chainOf({ toolKey, operationKey, params }: Descriptor) {
     : null;
 }
 
+/** One part of a chain, as a call of its own. */
+const partOf = (descriptor: Descriptor, part: string): Descriptor => ({
+  ...descriptor,
+  operationKey: "command.run",
+  resourceId: part,
+  params: { ...descriptor.params, command: part },
+});
+
+/**
+ * Which parts of a chain a rule covers; null when the call is no chain, or
+ * the rule covers the whole line.
+ */
+export function coveredParts(
+  descriptor: Descriptor,
+  rule: EvaluatedRule,
+  now: Date,
+  values: ContractValues | null,
+): { parts: string[]; covered: number[] } | null {
+  const parts = chainOf(descriptor);
+  if (!parts || matches(rule, descriptor, now, values)) return null;
+  return {
+    parts,
+    covered: parts.flatMap((part, index) =>
+      matches(rule, partOf(descriptor, part), now, values) ? [index] : [],
+    ),
+  };
+}
+
 /**
  * A chain of simple commands is as safe as its worst part. A rule on the whole
  * line can vouch for parts nothing covers, but never overrule a part's deny.
@@ -239,17 +267,7 @@ export function evaluate(
   const parts = chainOf(descriptor);
   if (!parts || whole.outcome === "deny") return whole;
   const each = parts.map((part) =>
-    evaluateOne(
-      {
-        ...descriptor,
-        operationKey: "command.run",
-        resourceId: part,
-        params: { ...descriptor.params, command: part },
-      },
-      rules,
-      now,
-      values,
-    ),
+    evaluateOne(partOf(descriptor, part), rules, now, values),
   );
   const first = (outcome: Evaluation["outcome"]) =>
     each.find((item) => item.outcome === outcome);
