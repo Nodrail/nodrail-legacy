@@ -1,7 +1,7 @@
 // What the run hook records beside a decision: steps starting, and telling
 // reporting about each event once the ledger has it.
 import { readRun, record } from "./ledger.ts";
-import { reportedKeys } from "./hook-keys.ts";
+import { reportedKeys, unkeyedHere } from "./hook-keys.ts";
 import { sharedKeys, type KeyValues } from "./keys.ts";
 import { keysOf } from "./policies.ts";
 import { stepKeys } from "./step-keys.ts";
@@ -9,7 +9,14 @@ import type { LocalHookOptions, StepReport } from "./local-hook.ts";
 import type { Step } from "./run-steps.ts";
 import type { RunEvent } from "./runs.ts";
 
-type Placed = { directory: string; run: string };
+import type { Environment } from "./run-key.ts";
+
+type Placed = {
+  directory: string;
+  run: string;
+  cwd: string;
+  env: Environment;
+};
 
 /**
  * Reporting is told after the ledger has the event, with the run's keys
@@ -22,12 +29,28 @@ export function reported(
   entry: RunEvent,
   { step, keys }: { step?: StepReport; keys: KeyValues | null },
 ) {
-  if (entry.type === "run.key") return;
+  if (entry.type === "run.key" || entry.type === "run.unkeyed") return;
   try {
     options.report?.(run, entry, step, keys);
   } catch {
     // Telemetry never changes a decision.
   }
+}
+
+/**
+ * Before a step's start or finish: the keys it can't count for, as the folder
+ * it works in says now.
+ */
+function recordUnkeyed(step: string, options: LocalHookOptions, at: Placed) {
+  const events = readRun(at.directory, at.run);
+  const names = unkeyedHere(at, events, options.document);
+  if (names.length)
+    record(at.directory, at.run, {
+      type: "run.unkeyed",
+      step,
+      at: options.now.toISOString(),
+      names,
+    });
 }
 
 /** A step finishing, recorded and reported with the keys it counts for. */
@@ -37,6 +60,7 @@ export function finishStep(
   options: LocalHookOptions,
   at: Placed,
 ) {
+  recordUnkeyed(entry.step, options, at);
   record(at.directory, at.run, entry);
   const events = readRun(at.directory, at.run);
   const { document } = options;
@@ -62,6 +86,7 @@ export function startStep(
     agent: step.agent,
     at: options.now.toISOString(),
   } as const;
+  recordUnkeyed(step.id, options, at);
   record(at.directory, at.run, entry);
   reported(options, at.run, entry, {
     keys: reportedKeys(readRun(at.directory, at.run), options.document),

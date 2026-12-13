@@ -137,7 +137,8 @@ async function fetchAnswer(
       );
     // Without `step.keys` it counts a step for its run's value, whatever the
     // step was started under.
-    if (value !== null && answer.uncounted === undefined)
+    const keyed = value !== null || Object.keys(need.read.keys ?? {}).length;
+    if (keyed && answer.uncounted === undefined)
       return `this control plane doesn't count steps by their own key (it doesn't list ${STEP_KEYS_FEATURE}); upgrade it`;
     return countedAnswer(need.read, answer.values, answer.uncounted);
   } catch (error) {

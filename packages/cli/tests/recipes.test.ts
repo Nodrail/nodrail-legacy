@@ -125,6 +125,15 @@ function ledgerOf(recipe: Recipe) {
     source: "env:SAMPLE",
   }));
   const step = (agent: string, extra: object) => [
+    {
+      type: "action",
+      step: null,
+      agent: "main",
+      at,
+      tool: "claude-code",
+      operation: "agent",
+      outcome: "allow",
+    },
     { type: "step.started", step: `s${agent}`, agent, at },
     {
       type: "step.finished",
@@ -365,6 +374,11 @@ test.each(gated)(
           });
         } else {
           const child = { agent_id: `a-${++calls}`, agent_type: need.agent };
+          await event({
+            hook_event_name: "PreToolUse",
+            tool_name: "Agent",
+            tool_input: { subagent_type: need.agent, prompt: "Review." },
+          });
           await event({ hook_event_name: "SubagentStart", ...child });
           await event({
             hook_event_name: "SubagentStop",

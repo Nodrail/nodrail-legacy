@@ -51,6 +51,8 @@ const describers: Describers = {
     event.ignored
       ? `key ${event.name} ${event.value} from ${event.source} ignored: the run has another`
       : `key ${event.name} is ${event.value} (from ${event.source})`,
+  "run.unkeyed": (event) =>
+    `step ${event.step} counts for no ${event.names.join(" or ")}: its folder gave another value, or none but a brief gave the run's`,
   "run.started": (event) =>
     `job ${event.job} started (${event.trigger}, invocation ${event.invocation ?? "unnamed"}, attempt ${event.attempt})${(
       event.inputs ?? []

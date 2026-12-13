@@ -127,8 +127,9 @@ nullable columns to `run_steps` (`keys`, `arrived_at` and `undated`).
   sessions, spend, per-key run limits and steps all read that value. Values
   already stored stay as they are.
 - **A finished step carries its own values** (`step_keys` on
-  `POST /api/v1/runtime/steps`), written once. A gate's count reads only
-  those. `uncounted` in the answer says how many steps of that value's runs
+  `POST /api/v1/runtime/steps`), written once: when a finish replaces one
+  whose receipt couldn't be used, the step keeps only the values both name. A
+  gate's count reads only those. `uncounted` in the answer says how many steps of that value's runs
   match the query and count for no value.
 
 | Hook                  | Server              | Steps and gates per key                                                                                                                                     |
@@ -137,6 +138,12 @@ nullable columns to `run_steps` (`keys`, `arrived_at` and `undated`).
 | This revision         | Without `step.keys` | The steps go without their values. If that server counts queries for gates, the hook holds a gate on a query per key and says to upgrade the server.        |
 | `@nodrail/sdk` 0.17.0 | This revision       | The step is kept with no values: it counts for no gate per key. Reports and `runs query --source cloud` group it under its run's value, as they did before. |
 
+- **Runs open during the upgrade whose key had changed** have two values: the
+  machine reads the first, and this server keeps the last one it was sent.
+  The steps such a run finishes after the upgrade count for neither, and
+  neither do its earlier ones, so a gate on the key holds. Start a new
+  session. Per-key run limits, spend and the run's own entry keep the value
+  this server has until the run ends.
 - **Run the migration before you deploy this server.** It only adds nullable
   columns, then validates two checks while writes go on. The server before
   this one runs on the new schema. If the migration stops halfway, run it

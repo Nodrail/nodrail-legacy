@@ -15,7 +15,8 @@ import { applyProject } from "@/server/modules/policies/project-apply";
 import { applyRetention } from "@/server/maintenance/retention";
 import { previewPolicyFile } from "@/server/modules/policies/rule-files";
 import { submitAction } from "@/server/modules/runtime";
-import { recordStep } from "@/server/modules/runs/steps";
+import { enterRun, recordStep } from "@/server/modules/runs/steps";
+import { noteSessionRef } from "@/server/modules/usage/sessions";
 import {
   GATE_COUNT_BOUNDS,
   countSteps,
@@ -37,6 +38,7 @@ const RULES = `- required_engine_version: 10
 - contracts:
     keys:
       issue: { from: [env:NODRAIL_ISSUE], share: cloud }
+      team: { from: [env:TEAM], share: cloud }
 - queries:
     shipped: { agent: reviewer, where: { verdict: ship }, since: 7d }
     spent: { measures: ["sum(usage.usd)"], since: 7d }
@@ -53,6 +55,7 @@ const RULES = `- required_engine_version: 10
 `;
 const POLICY = createHash("sha256").update(RULES).digest("hex");
 const REVISION = "a".repeat(64);
+const REF = "b".repeat(32);
 
 /** A project applied to an environment, with one machine's credential. */
 async function enroll(
@@ -255,6 +258,101 @@ describe("what a project's count holds", () => {
     expect(await status(token)).toMatchObject({ values: { count: 1 } });
     expect(await status(token, { value: "ENG-2" })).toMatchObject({
       values: { count: 0 },
+    });
+  });
+
+  test("a resent receipt counts only for what both finishes named", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    const run = { key: "one-run", keys: { issue: "ENG-1" } };
+    const finish = (id: string, step_keys: object, text: string) =>
+      withRuntime(token, "decisions:write", (context) =>
+        recordStep(context, {
+          policy_digest: POLICY,
+          agent: "reviewer",
+          run,
+          step: { id, agent: "reviewer" },
+          event: "finished",
+          step_keys,
+          receipt: { text },
+        }),
+      );
+    // As a finish whose declared receipt couldn't be used is kept.
+    const unusable = (id: string) =>
+      admin.query(
+        `UPDATE nodrail.run_steps
+         SET receipt = receipt || '{"stale": true}', verdict = NULL
+         WHERE workspace_id = $1 AND step_key = $2`,
+        [w.id, id],
+      );
+    const good = "```nodrail-receipt\nverdict: ship\n```";
+    for (const [id, again] of [
+      ["same", { issue: "ENG-1" }],
+      ["other", { issue: "ENG-2" }],
+      ["none", {}],
+    ] as const) {
+      await finish(id, { issue: "ENG-1" }, "no receipt");
+      await unusable(id);
+      await finish(id, again, good);
+    }
+    const kept = await admin.query(
+      `SELECT step_key, keys FROM nodrail.run_steps
+       WHERE workspace_id = $1 ORDER BY step_key`,
+      [w.id],
+    );
+    expect(kept).toEqual([
+      { step_key: "none", keys: {} },
+      { step_key: "other", keys: {} },
+      { step_key: "same", keys: { issue: "ENG-1" } },
+    ]);
+  });
+
+  test("a run or a session named again keeps its first value, and takes new keys", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    const name = (issue: string, more: object = {}) =>
+      withRuntime(token, "decisions:write", async (context) => {
+        const { runId } = await enterRun(
+          context,
+          { key: "r", keys: { issue, ...more } },
+          false,
+        );
+        await noteSessionRef(
+          { ...context, userId: null, projectId: null, runId },
+          { runRef: REF, session: REF, keys: { issue, ...more } },
+        );
+      });
+    const kept = async (table: "runs" | "run_sessions") =>
+      (
+        await admin.query(
+          `SELECT keys FROM nodrail.${table} WHERE workspace_id = $1`,
+          [w.id],
+        )
+      )[0].keys;
+    await name("ENG-1");
+    await name("ENG-2", { team: "a" });
+    expect(await kept("runs")).toEqual({ issue: "ENG-1", team: "a" });
+    expect(await kept("run_sessions")).toEqual({ issue: "ENG-1", team: "a" });
+  });
+
+  test("a run an older hook moved counts each step for its own value only", async () => {
+    const w = await createWorkspace();
+    const { token } = await enroll(w);
+    const key = "moved";
+    await reviewed(token, "ENG-1", { key, counts: null });
+    // The server before this one kept the latest value.
+    await admin.query(
+      `UPDATE nodrail.runs SET keys = '{"issue": "ENG-2"}' WHERE workspace_id = $1`,
+      [w.id],
+    );
+    // Upgraded, the machine names the run's first value, and no step's.
+    await reviewed(token, "ENG-1", { key, counts: {} });
+    for (const value of ["ENG-1", "ENG-2"])
+      expect(await status(token, { value })).toMatchObject({
+        values: { count: 0 },
+      });
+    expect(await status(token, { value: "ENG-2" })).toMatchObject({
+      uncounted: 2,
     });
   });
 

@@ -2,7 +2,13 @@
 // budgets or contracts. Rules without them never touch the ledger: see
 // hookCommand.
 import { existsSync } from "node:fs";
-import { deny, nonEmptyText, type HookResult } from "./actions.ts";
+import { resolve } from "node:path";
+import {
+  deny,
+  nonEmptyText,
+  type HookResult,
+  type ToolInput,
+} from "./actions.ts";
 import { earlierDelivery, settle } from "./budget-ledger.ts";
 import { HANDBACK_TOOL } from "./hook-runs.ts";
 import { codexTurn, handedTurn } from "./codex-turns.ts";
@@ -128,6 +134,15 @@ function recordStep(
 
 type Decided = { result: HookResult; wentAhead: boolean };
 
+/** Where a call's shell command runs, and the command: what a key is read for. */
+function commandPlace(stdin: string, { cwd, env }: Pick<Where, "cwd" | "env">) {
+  const input = parseEvent(stdin)?.tool_input as ToolInput | null | undefined;
+  const command = nonEmptyText(input?.command) ?? null;
+  // Codex runs a command in the folder its call names.
+  const folder = command ? nonEmptyText(input?.workdir) : undefined;
+  return { command, env, cwd: folder ? resolve(cwd, folder) : cwd };
+}
+
 /** A call judged with a run's history, recording nothing. */
 export function judgeInRun(
   stdin: string,
@@ -139,7 +154,11 @@ export function judgeInRun(
     ...options,
     run,
     subject: subjectReader(options.document, place.cwd),
-    keyProblem: keyProblems(place, run.events, options.document),
+    keyProblem: keyProblems(
+      commandPlace(stdin, place),
+      run.events,
+      options.document,
+    ),
     budgets: options.budgets ?? "local",
   });
 }

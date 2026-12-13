@@ -21,8 +21,15 @@ import {
 import { readRun, record, runFile } from "./ledger.ts";
 import { hasContracts, keysOf, type PolicyDocument } from "./policies.ts";
 import { ignoredKey, pinKey, pinnedKey, pinnedKeys } from "./run-keys.ts";
-import { keyMismatch } from "./key-mismatch.ts";
-import { currentBranch, ledgerDirectory, type Environment } from "./run-key.ts";
+import { commandProblem } from "./key-command.ts";
+import { countsHere, keyMismatch } from "./key-mismatch.ts";
+import type { KeyProblem } from "./query-requirement.ts";
+import {
+  currentBranch,
+  headText,
+  ledgerDirectory,
+  type Environment,
+} from "./run-key.ts";
 import type { RunEvent } from "./runs.ts";
 
 export type KeyPlace = {
@@ -41,7 +48,8 @@ export type DispatchBrief = { agent: string; value: unknown };
 /**
  * Marks kept next to a run's file, so a hook doesn't ask again what an
  * earlier one found: that the branch, read with the key's expressions,
- * gives it no value (`no-branch-<key>`, holding their digest), and that an
+ * gives it no value (`no-branch-<key>`, holding their digest and that of
+ * the worktree's HEAD), and that an
  * environment variable was already said not to be a value for it
  * (`bad-env-<key>`). A mark outlives neither its run's file (a new run with
  * the same key starts clean) nor, for the branch, the expressions it was
@@ -81,13 +89,17 @@ const kindsOf = (declaration: KeyDeclaration) =>
     }),
   );
 
-/** What a `no-branch-<key>` mark holds: the key's branch sources and pattern. */
-const branchMark = (declaration: KeyDeclaration) =>
+/**
+ * What a `no-branch-<key>` mark holds: the key's branch sources and pattern,
+ * and the HEAD file they were read with, so another branch is read again.
+ */
+const branchMark = (declaration: KeyDeclaration, head: string) =>
   createHash("sha256")
     .update(
       JSON.stringify([
         declaration.from.filter((text) => text.startsWith("branch:")),
         declaration.pattern ?? null,
+        head,
       ]),
     )
     .digest("hex")
@@ -148,7 +160,8 @@ type Declared = { name: string; declaration: KeyDeclaration };
 /**
  * A key's value as a call of a run that has none yet finds it, from the
  * sources it can read now: the environment and the branch. A branch that
- * gave none isn't read again until its expressions change. `quiet` sets no
+ * gave none isn't read again until another is checked out or the key's
+ * expressions change. `quiet` sets no
  * mark.
  */
 function foundBeforeCall(
@@ -156,8 +169,11 @@ function foundBeforeCall(
   { name, declaration }: Declared,
   { quiet = false }: { quiet?: boolean } = {},
 ): ExtractedKey | null {
-  const mark = branchMark(declaration);
-  const skipBranch = marked(place, `no-branch-${name}`, mark);
+  const branched = kindsOf(declaration).has("branch");
+  // Unknown, the branch is asked of git at each call.
+  const head = branched ? headText(place.cwd) : null;
+  const mark = head && branchMark(declaration, head);
+  const skipBranch = !!mark && marked(place, `no-branch-${name}`, mark);
   const reader = branchReader(place);
   const only: KeySourceKind[] = skipBranch ? ["env"] : ["env", "branch"];
   const found = extractKey(
@@ -167,13 +183,7 @@ function foundBeforeCall(
   );
   // Only a branch read that gave none: no branch at all (a detached HEAD,
   // a rebase, git failing) may give one later.
-  if (
-    !found &&
-    !quiet &&
-    !skipBranch &&
-    reader.onBranch &&
-    kindsOf(declaration).has("branch")
-  )
+  if (!found && !quiet && !skipBranch && reader.onBranch && mark)
     setMark(place, `no-branch-${name}`, mark);
   return found;
 }
@@ -186,31 +196,67 @@ function foundBeforeCall(
 const changedSincePin = (place: KeyPlace, { declaration }: Declared) =>
   extractKey(declaration, { env: place.env }, { only: ["env"] });
 
+/** The sources a key reads live in a folder, the branch asked for once. */
+function liveSources({ cwd, env }: Pick<KeyPlace, "cwd" | "env">) {
+  let branch: string | null | undefined;
+  return {
+    env,
+    branch: () => (branch ??= currentBranch(cwd, { again: true })) || null,
+  };
+}
+
 /**
  * For one decision: why a requirement can't rely on the run's value of a
- * key now, or null (key-mismatch.ts). The environment and the branch are
- * read when first asked, and the branch once.
+ * key now, or null: what the sources give (key-mismatch.ts), or what the
+ * call's shell command does first (key-command.ts). The environment and the
+ * branch are read when first asked, and the branch once.
  */
 export function keyProblems(
-  place: Pick<KeyPlace, "cwd" | "env">,
+  place: Pick<KeyPlace, "cwd" | "env"> & { command?: string | null },
   events: readonly RunEvent[],
   document: PolicyDocument,
-): (name: string) => string | null {
-  let branch: string | null | undefined;
-  return (name) => {
+): KeyProblem {
+  const live = liveSources(place);
+  const { command, cwd } = place;
+  return (name, covered = null) => {
     const pinned = pinnedKey(events, name);
     const declaration = keysOf(document)[name];
     if (!pinned || !declaration) return null;
     try {
-      return keyMismatch({ name, declaration }, pinned, {
-        env: place.env,
-        branch: () =>
-          (branch ??= currentBranch(place.cwd, { again: true })) || null,
-      });
+      return (
+        keyMismatch({ name, declaration }, pinned, live) ??
+        (command
+          ? commandProblem(
+              { name, declaration, pinned },
+              { command, cwd, covered },
+            )
+          : null)
+      );
     } catch (error) {
       return `this run's ${name} can't be checked: ${(error as Error).message}`;
     }
   };
+}
+
+/**
+ * The keys a step in this folder can't count for now: the sources there give
+ * another value than the run's, or can't be read.
+ */
+export function unkeyedHere(
+  place: Pick<KeyPlace, "cwd" | "env">,
+  events: readonly RunEvent[],
+  document: PolicyDocument,
+): string[] {
+  const live = liveSources(place);
+  return Object.entries(keysOf(document)).flatMap(([name, declaration]) => {
+    const pinned = pinnedKey(events, name);
+    if (!pinned) return [];
+    try {
+      return countsHere(declaration, pinned, live) ? [] : [name];
+    } catch {
+      return [name];
+    }
+  });
 }
 
 function pinAll(

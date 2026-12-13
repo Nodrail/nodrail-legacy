@@ -185,7 +185,7 @@ test("nothing is recorded while the run's issue and the branch disagree", async 
   const refused = await signoff();
   expect(refused.code).not.toBe(0);
   expect(refused.err).toContain(
-    "signoff can't be recorded: this run's issue is ENG-7, and the branch gives ENG-8",
+    "signoff can't be recorded: this run's issue is ENG-7 (from the branch), and the branch gives ENG-8",
   );
   expect(readEvidence(ledger, "signoff")).toEqual([]);
   execFileSync("git", ["switch", "-q", "ENG-7"], { cwd: project.cwd });

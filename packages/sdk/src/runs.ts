@@ -11,6 +11,7 @@ import {
   type Requirement,
 } from "./policies.ts";
 import { runKeyEvent } from "./run-keys.ts";
+import { runUnkeyedEvent } from "./run-unkeyed.ts";
 import { runWaitedEvent } from "./run-waited.ts";
 import { runUnreachableEvent, runWatchedEvent } from "./run-watched.ts";
 import { issueList, mediatedCall } from "./run-mediated.ts";
@@ -190,6 +191,8 @@ export const runEvent = z.discriminatedUnion("type", [
   runWaitedEvent,
   /** A declared key's value for the run (`issue` = `ENG-123`): see run-keys.ts. */
   runKeyEvent,
+  /** Keys a step counts for no value of: see run-unkeyed.ts. */
+  runUnkeyedEvent,
   /** A job's attempt started, how it ended, a limit refused it: see run-lifecycle.ts. */
   ...lifecycleEvents,
   /**

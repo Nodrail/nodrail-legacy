@@ -249,7 +249,7 @@ export type QueryRow = {
 
 /** How many steps of the key's own runs an answer leaves out, and why. */
 export const uncountedSteps = (count: number, key: string) =>
-  `${count} ${count === 1 ? "step" : "steps"} of this ${key}'s runs ${count === 1 ? "isn't" : "aren't"} counted: a step counts for the ${key} its run had when it started, and for none if it had none yet or its brief named another`;
+  `${count} ${count === 1 ? "step" : "steps"} of this ${key}'s runs ${count === 1 ? "isn't" : "aren't"} counted: a step counts for the ${key} its run had when it started, and for none if it had none yet, its brief or its folder's branch or environment named another, only a brief gave the run's, or no dispatch started it`;
 
 export type QueryAnswer = {
   source: "local" | "cloud";

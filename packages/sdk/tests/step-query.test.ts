@@ -36,10 +36,22 @@ const finished = (
 });
 
 /** The same step with its start, which says the key it counts for. */
+/** The dispatch a step starts for: without one it counts for no key. */
+const dispatch = (at: string): RunEvent => ({
+  type: "action",
+  step: null,
+  agent: "main",
+  at,
+  tool: "claude-code",
+  operation: "agent",
+  outcome: "allow",
+});
+
 const whole = (...of: Parameters<typeof finished>): RunEvent[] => {
   const end = finished(...of);
   return end.type === "step.finished"
     ? [
+        dispatch(end.at),
         { type: "step.started", step: end.step, agent: end.agent, at: end.at },
         end,
       ]

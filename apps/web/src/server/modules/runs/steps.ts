@@ -335,8 +335,9 @@ const finishOf = (
  * wasn't usable (invalid or missing), so an agent whose hand-back was
  * refused can send it again. A usable finish is final. It finished `age`
  * seconds before now, by this database's clock; a start is stamped when it
- * arrives, so one that came as late is moved back with it. The keys it
- * counts for are the first ones sent. An UPDATE answers with its rows and
+ * arrives, so one that came as late is moved back with it. It counts for the
+ * keys first sent with it, and of those only what a finish replacing it says
+ * too. An UPDATE answers with its rows and
  * how many it changed.
  */
 async function writeFinish(
@@ -352,7 +353,11 @@ async function writeFinish(
          started_at = CASE WHEN started_at > finish.at THEN finish.at
                            ELSE started_at END,
          verdict = $4, receipt = $5::jsonb, revision = $6,
-         keys = coalesce(keys, $8::jsonb), undated = $9,
+         keys = CASE WHEN keys IS NULL THEN $8::jsonb ELSE (
+           SELECT coalesce(jsonb_object_agg(kept.key, kept.value), '{}')
+           FROM jsonb_each(keys) kept
+           WHERE $8::jsonb -> kept.key = kept.value) END,
+         undated = $9,
          arrived_at = clock_timestamp()
      FROM (SELECT clock_timestamp() - make_interval(secs => $7) AS at) finish
      WHERE workspace_id = $1 AND run_id = $2 AND step_key = $3

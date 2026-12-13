@@ -5,6 +5,7 @@
 // this run's value of that key. Only a lower bound on a measure is a
 // requirement: a run the ledger lost can only make it unmet, never met.
 // Pure: the reader that answers the query is the caller's.
+import type { CoveredParts } from "./key-command.ts";
 import { z } from "zod";
 import { KEY_NAME } from "./keys.ts";
 import { QUERY_NAME } from "./query-entry.ts";
@@ -193,13 +194,22 @@ const remedy = (need: QueryNeed) =>
     ? `${need.read.agent} must finish a step the query counts`
     : "a step the query counts must finish";
 
+/**
+ * Why the run's value of a key can't be relied on for this call, or null.
+ * `covered`: the parts of a chain the gate covers, null for the whole call.
+ */
+export type KeyProblem = (
+  name: string,
+  covered?: CoveredParts | null,
+) => string | null;
+
 /** What a requirement on a query is judged with. */
 export type QueryReading = {
   run: RunContext | null;
   history: HistoryReader | null;
   now: Date;
   /** Why the run's value of a key can't be relied on now (key-mismatch.ts). */
-  keyProblem?: ((name: string) => string | null) | null;
+  keyProblem?: KeyProblem | null;
 };
 
 /**

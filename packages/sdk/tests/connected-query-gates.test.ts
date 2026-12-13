@@ -381,6 +381,19 @@ describe("how the count is asked", () => {
 });
 
 describe("with no count the gate holds, and says why", () => {
+  test("a query on a fixed value of a key, where steps have none of their own", async () => {
+    const policy = RULES.replace(
+      "agent: reviewer, where",
+      "agent: reviewer, keys: { issue: ENG-1 }, where",
+    ).replace(", per: key.issue", "");
+    const older = setup(answered({ values: { count: 5 } }), { policy });
+    expect((await older.run("git push")).reason).toContain(
+      `it doesn't list ${STEP_KEYS_FEATURE}`,
+    );
+    const { run } = setup(counted(1), { policy });
+    expect((await run("git push")).denied).toBe(false);
+  });
+
   test.each([
     ["no connection", refused, "didn't answer (no connection)"],
     [

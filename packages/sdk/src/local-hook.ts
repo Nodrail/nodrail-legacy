@@ -14,7 +14,7 @@ import type { JobAttempt } from "./job-hook.ts";
 import type { BudgetAuthority } from "./budget-ledger.ts";
 import type { Descriptor } from "./evaluator.ts";
 import type { EvidenceReader } from "./run-evidence.ts";
-import type { HistoryReader } from "./query-requirement.ts";
+import type { HistoryReader, KeyProblem } from "./query-requirement.ts";
 import type { PolicyDocument } from "./policies.ts";
 import type { PendingStop } from "./run-stop.ts";
 import { fingerprint, type ActionDescriptor } from "./protocol.ts";
@@ -124,7 +124,7 @@ export type LocalHookOptions = Identity & {
   /** Answers saved queries for requirements on them (engine level 10). */
   history?: HistoryReader | null;
   /** Why the run's value of a key can't be relied on now (key-mismatch.ts). */
-  keyProblem?: ((name: string) => string | null) | null;
+  keyProblem?: KeyProblem | null;
   /** Who counts numeric budgets (version 4): `local` is the run ledger. */
   budgets?: BudgetAuthority;
   /**

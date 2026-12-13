@@ -1,8 +1,8 @@
 // Which value of each key a step counts for, read from the order of its
 // run's ledger: the value set when the step started. With none set yet, or
 // when the brief of its dispatch named another value, it counts for no
-// value of that key. Pure, and nothing is written for it, so a ledger of an
-// older hook reads the same way.
+// value of that key; nor when the hook found another value in the folder it
+// worked in (run-unkeyed.ts). Pure, over ledgers of older hooks too.
 import type { KeyValues } from "./keys.ts";
 import type { RunEvent } from "./runs.ts";
 
@@ -28,8 +28,15 @@ export class KeyReader {
   private readonly set: KeyValues = {};
   /** What each step counts for, by its latest start. */
   private readonly steps = new Map<string, KeyValues>();
-  /** The keys each child's dispatch named another value of, or may have. */
-  private readonly children = new Map<string, Set<string>>();
+  /**
+   * The keys each child's dispatch named another value of, or may have; null
+   * when no dispatch went ahead that it can be of.
+   */
+  private readonly children = new Map<string, Set<string> | null>();
+  /** The keys each child can't count for, by the folder it worked in. */
+  private readonly away = new Map<string, Set<string>>();
+  /** Keys an older hook gave the run a second value of. */
+  private readonly moved = new Set<string>();
   private named = new Set<string>();
   private waiting: Dispatch[] = [];
 
@@ -39,20 +46,49 @@ export class KeyReader {
     else if (event.type === "action") return this.action(event);
     else if (event.type === "action.result" && event.execution === "failed")
       this.waiting = this.waiting.filter(({ key }) => key !== event.key);
+    else if (event.type === "run.unkeyed") this.unkeyed(event);
     else if (event.type === "step.started") this.start(event);
     else if (event.type === "step.finished") return this.of(event.step);
     return {};
   }
 
   /** What the step counts for so far: nothing when its start wasn't seen. */
-  of = (step: string): KeyValues => this.steps.get(step) ?? {};
+  of = (step: string): KeyValues => {
+    const counts = this.steps.get(step) ?? {};
+    const away = this.away.get(childOf(step));
+    return away
+      ? Object.fromEntries(
+          Object.entries(counts).filter(([name]) => !away.has(name)),
+        )
+      : counts;
+  };
+
+  /** For good: what a child saw there stays with it, resumed or not. */
+  private unkeyed({ step, names }: Extract<RunEvent, { type: "run.unkeyed" }>) {
+    const child = childOf(step);
+    this.away.set(child, new Set([...(this.away.get(child) ?? []), ...names]));
+  }
 
   private key(event: Extract<RunEvent, { type: "run.key" }>) {
     const value = this.set[event.name];
     if (value === undefined && !event.ignored)
       this.set[event.name] = event.value;
+    else if (value !== event.value && !event.ignored) this.move(event.name);
     else if (value !== event.value && event.source.startsWith("brief:"))
       this.named.add(event.name);
+  }
+
+  /**
+   * A hook before 0.18.0 moved the run to this value. The run's is its first
+   * again, and a step still open, or started later, was made under either:
+   * it counts for none.
+   */
+  private move(name: string) {
+    this.moved.add(name);
+    for (const [step, counts] of this.steps) {
+      const { [name]: _moved, ...kept } = counts;
+      this.steps.set(step, kept);
+    }
   }
 
   private action(event: Extract<RunEvent, { type: "action" }>): KeyValues {
@@ -73,19 +109,27 @@ export class KeyReader {
   private start(event: Extract<RunEvent, { type: "step.started" }>) {
     const child = childOf(event.step);
     // A child resumed, or given more work, has no dispatch of its own.
-    const others =
-      this.children.get(child) ?? this.dispatched(Date.parse(event.at));
+    const others = this.children.has(child)
+      ? this.children.get(child)!
+      : this.dispatched(Date.parse(event.at));
     this.children.set(child, others);
     this.steps.set(
       event.step,
       Object.fromEntries(
-        Object.entries(this.set).filter(([name]) => !others.has(name)),
+        Object.entries(this.set).filter(
+          ([name]) =>
+            others !== null && !others.has(name) && !this.moved.has(name),
+        ),
       ),
     );
   }
 
-  /** One dispatch started: the keys it may have named another value of. */
-  private dispatched(now: number): Set<string> {
+  /**
+   * One dispatch started: the keys it may have named another value of, or
+   * null when none waits. A child nothing dispatched counts for no value.
+   */
+  private dispatched(now: number): Set<string> | null {
+    if (!this.waiting.length) return null;
     const last = this.waiting.at(-1);
     const recent = (at: number) => now - at <= STARTS_WITHIN_MS;
     this.waiting = this.waiting.filter(

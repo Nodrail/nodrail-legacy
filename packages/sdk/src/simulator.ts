@@ -31,6 +31,7 @@ import {
   type Requirement,
 } from "./policies.ts";
 import {
+  coveredParts,
   evaluate,
   type ContractValues,
   type Descriptor,
@@ -43,6 +44,7 @@ import {
   describeQueryNeed,
   queryShortfall,
   type HistoryReader,
+  type KeyProblem,
   type QueryNeed,
 } from "./query-requirement.ts";
 import {
@@ -92,9 +94,10 @@ export type SimulationInput = {
   /**
    * Why the run's value of a key can't be relied on now, or null: read only
    * for a requirement on the key of a gate that covers the call. Without
-   * it, the run's value stands.
+   * it, the run's value stands. It is told which parts of a chain the gate
+   * covers.
    */
-  keyProblem?: ((name: string) => string | null) | null;
+  keyProblem?: KeyProblem | null;
   /**
    * Who counts numeric budgets (version 4): `local` is this run's ledger.
    * Without one, a numeric budget that covers the call holds it.
@@ -215,18 +218,29 @@ type Checked = ReturnType<typeof checkInput> & {
   values: ContractValues | null;
   evidence: EvidenceReader | null;
   history: HistoryReader | null;
-  keyProblem: ((name: string) => string | null) | null;
+  keyProblem: KeyProblem | null;
 };
 
 const queriesOf = (gate: PolicyGate): QueryNeed[] =>
   "queries" in gate && gate.queries ? gate.queries : [];
 
+/** The parts of a chain this gate covers, or null when it covers the call whole. */
+const partsOf = (gate: PolicyGate, { descriptor, now, values }: Checked) =>
+  coveredParts(descriptor, toEvaluated(gate), now, values);
+
 /** The requirements on saved queries of a gate that covers the action, unmet. */
 function unmetQueries(gate: PolicyGate, checked: Checked, applies: boolean) {
   // A gate that doesn't cover the action never costs a read of the ledger.
   if (!applies) return [];
+  const { keyProblem } = checked;
+  const reading = {
+    ...checked,
+    keyProblem:
+      keyProblem &&
+      ((name: string) => keyProblem(name, partsOf(gate, checked))),
+  };
   return queriesOf(gate).flatMap((need, index) => {
-    const reason = queryShortfall(need, checked);
+    const reason = queryShortfall(need, reading);
     return reason === null ? [] : [{ need, index, reason }];
   });
 }

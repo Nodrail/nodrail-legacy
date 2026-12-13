@@ -3,11 +3,16 @@
 // branch or the environment gives another one. Through the installed hook's
 // command line, and over ledgers as they were written.
 import { spawnSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, onTestFinished, test } from "vitest";
 import { readRuns } from "../src/ledger";
+import { compilePolicies } from "../src/compile";
+import { keyProblems } from "../src/hook-keys";
+import { currentBranch } from "../src/run-key";
 import { pinKey, pinnedKey, pinnedKeys } from "../src/run-keys";
-import { keyMismatch } from "../src/key-mismatch";
+import { countsHere, keyMismatch } from "../src/key-mismatch";
 import type { RunEvent } from "../src/runs";
 import { queryRuns } from "../src/step-reducer";
 import { stepKeys } from "../src/step-keys";
@@ -80,12 +85,12 @@ function scratch(branch: string, from: string) {
       ? "allow"
       : answer.permissionDecisionReason;
   };
-  return {
+  const done = {
     repo,
     git,
     push,
     ls: () => call("Bash", { command: "ls" }),
-    dispatch: (issue: string, id = `d-${issue}`) =>
+    dispatch: (issue: string, id = `d-${issue}`, rest: object = {}) =>
       call(
         "Agent",
         {
@@ -93,15 +98,16 @@ function scratch(branch: string, from: string) {
           description: "review",
           prompt: `Review.\n\n\`\`\`nodrail-brief\nissue: ${issue}\n\`\`\`\n`,
         },
-        { tool_use_id: id },
+        { tool_use_id: id, ...rest },
       ),
-    start: (id = "r1") =>
+    start: (id = "r1", rest: object = {}) =>
       send({
         hook_event_name: "SubagentStart",
         agent_id: id,
         agent_type: "reviewer",
+        ...rest,
       }),
-    ship: (id = "r1") =>
+    ship: (id = "r1", rest: object = {}) =>
       send({
         hook_event_name: "SubagentStop",
         agent_id: id,
@@ -109,6 +115,7 @@ function scratch(branch: string, from: string) {
         last_assistant_message:
           "Done.\n\n```nodrail-receipt\nverdict: ship\n```\n",
         stop_hook_active: false,
+        ...rest,
       }),
     keys: () =>
       readRuns(join(repo, ".git", "nodrail", "runs"))
@@ -119,6 +126,18 @@ function scratch(branch: string, from: string) {
             : [],
         ),
   };
+  /** A reviewer dispatched with this issue in its brief, who ships. */
+  const review = async (
+    issue = "ENG-1",
+    id = "r1",
+    rest: object = {},
+    where: object = {},
+  ) => {
+    await done.dispatch(issue, `d-${id}`, rest);
+    await done.start(id, { ...rest, ...where });
+    await done.ship(id, { ...rest, ...where });
+  };
+  return { ...done, review };
 }
 
 describe("through the hook", { timeout: 120_000 }, () => {
@@ -128,11 +147,96 @@ describe("through the hook", { timeout: 120_000 }, () => {
     else process.env.NODRAIL_ISSUE = saved;
   });
 
+  test("a Codex command is judged on the branch of the folder it runs in", async () => {
+    const s = scratch("ENG-1", BRANCH_YAML);
+    await s.ls();
+    await s.review();
+    const folder = join(mkdtempSync(join(tmpdir(), "nodrail-tree-")), "w");
+    s.git("worktree", "add", "-q", "-b", "ENG-2", folder);
+    const push = (workdir: string) =>
+      s.push({ tool_input: { command: "git push", workdir } });
+    expect(await push(folder)).toContain("the branch gives ENG-2");
+    expect(await push(s.repo)).toBe("allow");
+  });
+
+  test("two issues in turn, each in its own session", async () => {
+    const s = scratch("ENG-1", BRANCH_YAML);
+    for (const [issue, session_id] of [
+      ["ENG-1", "s-1"],
+      ["ENG-2", "s-2"],
+    ] as const) {
+      if (issue === "ENG-2") s.git("switch", "-q", "-c", issue);
+      const mine = { session_id };
+      expect(await s.push(mine)).toContain(`for issue ${issue} has count 0`);
+      await s.review(issue, `r-${issue}`, mine);
+      expect(await s.push(mine)).toBe("allow");
+    }
+  });
+
+  test("a reviewer in a worktree of its own counts, unless its branch names another", async () => {
+    const s = scratch("ENG-1", BRANCH_YAML);
+    const tree = (branch: string) => {
+      const folder = join(mkdtempSync(join(tmpdir(), "nodrail-tree-")), "w");
+      s.git("worktree", "add", "-q", "-b", branch, folder);
+      return { cwd: folder };
+    };
+    await s.ls();
+    await s.review("ENG-1", "r1", {}, tree("ENG-2"));
+    expect(await s.push()).toContain("has count 0");
+    await s.review("ENG-1", "r2", {}, tree("worktree-agent-a1"));
+    expect(await s.push()).toBe("allow");
+    // The call's own folder is the one read, after an earlier cd too.
+    expect(await s.push(tree("ENG-3"))).toContain("the branch gives ENG-3");
+  });
+
+  test("a rebase holds the push only until it is over", async () => {
+    const s = scratch("ENG-1", BRANCH_YAML);
+    await s.ls();
+    await s.review();
+    s.git("checkout", "-q", "--detach");
+    expect(await s.push()).toContain("the branch gives none now");
+    s.git("switch", "-q", "ENG-1");
+    expect(await s.push()).toBe("allow");
+  });
+
+  test("one command can't switch and push, nor name another issue", async () => {
+    const s = scratch("ENG-1", BRANCH_YAML);
+    s.git("branch", "ENG-2");
+    await s.ls();
+    await s.review();
+    const run = (command: string) => s.push({ tool_input: { command } });
+    expect(await run("git switch ENG-2 && git push")).toContain(
+      "changes branch before the part the gate covers",
+    );
+    expect(await run("cd ../other && git push")).toContain("changes folder");
+    expect(await run("git push origin HEAD:ENG-2")).toContain(
+      "this command names ENG-2",
+    );
+    for (const fine of [
+      "git push origin ENG-1",
+      "git push && git switch ENG-2",
+      "git status; git push",
+      `cd ${s.repo} && git push`,
+    ])
+      expect(await run(fine), fine).toBe("allow");
+  });
+
+  test("a value only a brief gave holds the gate, and its steps don't count", async () => {
+    const s = scratch("main", `"brief:issue", ${BRANCH_YAML}`);
+    await s.ls();
+    await s.review("ENG-9");
+    expect(s.keys()).toEqual(["ENG-9"]);
+    expect(await s.push()).toContain("which groups and limits the run but");
+    s.git("switch", "-q", "-c", "ENG-9");
+    expect(await s.push()).toContain("shipped for issue ENG-9 has count 0");
+    await s.review("ENG-9", "r2");
+    expect(await s.push()).toBe("allow");
+  });
+
   test("a brief listed before the branch doesn't change the run's key", async () => {
     const s = scratch("ENG-1", `"brief:issue", ${BRANCH_YAML}`);
     await s.ls();
-    await s.start();
-    await s.ship();
+    await s.review();
     const said = await s.dispatch("ENG-2");
     expect(said.stderr).toContain("so ENG-2 from brief:issue is ignored");
     expect(s.keys()).toEqual(["ENG-1", "ENG-2 ignored"]);
@@ -159,8 +263,7 @@ describe("through the hook", { timeout: 120_000 }, () => {
     const s = scratch("main", `${BRANCH_YAML}, "env:NODRAIL_ISSUE"`);
     s.git("checkout", "-q", "--detach");
     await s.ls();
-    await s.start();
-    await s.ship();
+    await s.review();
     expect(await s.push()).toBe("allow");
     s.git("switch", "-q", "-c", "ENG-2");
     const held = await s.push();
@@ -173,8 +276,7 @@ describe("through the hook", { timeout: 120_000 }, () => {
     const s = scratch("main", BRANCH_YAML);
     s.git("checkout", "-q", "--detach");
     await s.ls();
-    await s.start();
-    await s.ship();
+    await s.review();
     s.git("switch", "-q", "-c", "ENG-2");
     await s.ls();
     const held = await s.push();
@@ -185,8 +287,7 @@ describe("through the hook", { timeout: 120_000 }, () => {
   test("after a switch, the gate holds until the branch is back", async () => {
     const s = scratch("ENG-1", BRANCH_YAML);
     await s.ls();
-    await s.start();
-    await s.ship();
+    await s.review();
     expect(await s.push()).toBe("allow");
     s.git("switch", "-q", "-c", "ENG-2");
     const held = await s.push();
@@ -202,6 +303,64 @@ describe("through the hook", { timeout: 120_000 }, () => {
     expect(await s.push()).toBe("allow");
   });
 
+  test("a step that runs on another issue's branch counts for neither", async () => {
+    const s = scratch("ENG-1", BRANCH_YAML);
+    await s.ls();
+    s.git("switch", "-q", "-c", "ENG-2");
+    await s.review();
+    s.git("switch", "-q", "ENG-1");
+    const held = await s.push();
+    expect(held).toContain("shipped for issue ENG-1 has count 0");
+    expect(held).toContain("1 step of this issue's runs isn't counted");
+    // Once more, on the branch: this one counts.
+    await s.review("ENG-1", "r2");
+    expect(await s.push()).toBe("allow");
+  });
+
+  test.each([
+    ["away while it runs", "ENG-1", "ENG-2"],
+    ["back while it runs", "ENG-2", "ENG-1"],
+  ])("a switch %s leaves the step uncounted", async (_, starts, ends) => {
+    const s = scratch("ENG-1", BRANCH_YAML);
+    s.git("branch", "ENG-2");
+    await s.ls();
+    s.git("switch", "-q", starts);
+    await s.dispatch("ENG-1");
+    await s.start();
+    s.git("switch", "-q", ends);
+    await s.ship();
+    s.git("switch", "-q", "ENG-1");
+    expect(await s.push()).toContain("shipped for issue ENG-1 has count 0");
+  });
+
+  test("a child that worked on another branch counts for none once resumed", async () => {
+    const s = scratch("ENG-1", BRANCH_YAML);
+    await s.ls();
+    s.git("switch", "-q", "-c", "ENG-2");
+    await s.dispatch("ENG-1");
+    await s.start();
+    s.git("switch", "-q", "ENG-1");
+    await s.start();
+    await s.ship();
+    expect(await s.push()).toContain("has count 0");
+  });
+
+  test("a session begun on a branch with no issue gets one from its next branch", async () => {
+    const s = scratch("main", BRANCH_YAML);
+    await s.ls();
+    await s.ls();
+    expect(s.keys()).toEqual([]);
+    s.git("switch", "-q", "-c", "ENG-1");
+    await s.ls();
+    expect(s.keys()).toEqual(["ENG-1"]);
+    await s.review();
+    expect(await s.push()).toBe("allow");
+    // Set, it stays: another branch only holds the gate.
+    s.git("switch", "-q", "-c", "ENG-2");
+    expect(await s.push()).toContain("this run's issue is ENG-1");
+    expect(s.keys()).toEqual(["ENG-1"]);
+  });
+
   test("NODRAIL_RUN doesn't bring another issue's run to this branch", async () => {
     const saved = process.env.NODRAIL_RUN;
     onTestFinished(() => {
@@ -211,13 +370,12 @@ describe("through the hook", { timeout: 120_000 }, () => {
     process.env.NODRAIL_RUN = "shipped-run";
     const s = scratch("ENG-1", BRANCH_YAML);
     await s.ls();
-    await s.start();
-    await s.ship();
+    await s.review();
     expect(await s.push()).toBe("allow");
     s.git("switch", "-q", "-c", "ENG-2");
     // A host started with that run, on this branch.
     expect(await s.push({ session_id: "s-2" })).toContain(
-      "this run's issue is ENG-1, and the branch gives ENG-2",
+      "this run's issue is ENG-1 (from the branch), and the branch gives ENG-2",
     );
     // Set in a command it is the command's own, not the hook's: no rule
     // allows that command, and the run stays this session's.
@@ -231,6 +389,25 @@ describe("through the hook", { timeout: 120_000 }, () => {
     expect(await s.push({ session_id: "s-3" })).toContain(
       "shipped for issue ENG-2 has count 0",
     );
+  });
+});
+
+describe("in a process that outlives the call", () => {
+  test("the branch is read again for the gate", () => {
+    const { repo } = scratchRepo(rules(BRANCH_YAML), "nodrail-again-", "ENG-1");
+    commitAll(repo);
+    const compiled = compilePolicies([{ name: "r", text: rules(BRANCH_YAML) }]);
+    if (!compiled.ok) throw new Error("the rules don't compile");
+    const problem = () =>
+      keyProblems(
+        { cwd: repo, env: {} },
+        [key("ENG-1")],
+        compiled.document,
+      )("issue");
+    expect(currentBranch(repo)).toBe("ENG-1");
+    expect(problem()).toBeNull();
+    spawnSync("git", ["switch", "-q", "-c", "ENG-2"], { cwd: repo });
+    expect(problem()).toContain("the branch gives ENG-2");
   });
 });
 
@@ -295,7 +472,7 @@ describe("a run's key", () => {
     const old = [key("ENG-1"), key("ENG-2", "brief:issue")];
     expect(pinnedKey(old, "issue")?.value).toBe("ENG-1");
     expect(pinnedKeys(old)).toEqual({ issue: "ENG-1" });
-    const steps = [start("a"), finish("a")];
+    const steps = [dispatch("d"), start("a"), finish("a")];
     expect(count([key("ENG-1"), ...steps, key("ENG-2")], "ENG-1")).toEqual([
       1, 0,
     ]);
@@ -307,15 +484,22 @@ describe("a run's key", () => {
 
 describe("the value a step counts for", () => {
   test("is the one set when it started", () => {
-    expect(count([key("ENG-1"), start("a"), finish("a")], "ENG-1")).toEqual([
-      1, 0,
-    ]);
-    expect(count([start("a"), key("ENG-1"), finish("a")], "ENG-1")).toEqual([
-      0, 1,
-    ]);
-    expect(count([start("a"), finish("a"), key("ENG-1")], "ENG-1")).toEqual([
-      0, 1,
-    ]);
+    const [pinned, sent] = [key("ENG-1"), dispatch("d")];
+    for (const [events, counted] of [
+      [
+        [pinned, sent, start("a"), finish("a")],
+        [1, 0],
+      ],
+      [
+        [sent, start("a"), pinned, finish("a")],
+        [0, 1],
+      ],
+      [
+        [sent, start("a"), finish("a"), pinned],
+        [0, 1],
+      ],
+    ] as const)
+      expect(count([...events], "ENG-1")).toEqual(counted);
   });
 
   test("is none when its start was never seen", () => {
@@ -370,24 +554,100 @@ describe("the value a step counts for", () => {
       key: "d1",
       execution: "failed",
     };
-    const steps = [start("a"), finish("a")];
+    const steps = [dispatch("d"), start("a"), finish("a")];
     expect(
-      count(
-        [key("ENG-1"), other, dispatch("d1"), failed, dispatch("d2"), ...steps],
-        "ENG-1",
-      ),
+      count([key("ENG-1"), other, dispatch("d1"), failed, ...steps], "ENG-1"),
     ).toEqual([1, 0]);
     const early = { ...dispatch("d1"), at: "2026-12-12T08:00:00.000Z" };
     expect(
-      count(
-        [key("ENG-1"), other, early as RunEvent, dispatch("d2"), ...steps],
-        "ENG-1",
-      ),
+      count([key("ENG-1"), other, early as RunEvent, ...steps], "ENG-1"),
     ).toEqual([1, 0]);
   });
 
+  test("is none for a child no dispatch can be told to have started", () => {
+    const other = key("ENG-2", "brief:issue", true);
+    expect(count([key("ENG-1"), start("a"), finish("a")], "ENG-1")).toEqual([
+      0, 1,
+    ]);
+    // A stray start takes the dispatch's place, and the child it started
+    // has none left.
+    const stray = [other, dispatch("d1"), start("stray"), start("a")];
+    expect(count([key("ENG-1"), ...stray, finish("a")], "ENG-1")).toEqual([
+      0, 1,
+    ]);
+    const failed: RunEvent = {
+      type: "action.result",
+      step: null,
+      agent: "main",
+      at: AT,
+      key: "d2",
+      execution: "failed",
+    };
+    const atOnce = [other, dispatch("d1"), dispatch("d2"), start("b"), failed];
+    expect(
+      count([key("ENG-1"), ...atOnce, start("a"), finish("a")], "ENG-1"),
+    ).toEqual([0, 1]);
+  });
+
+  test("stays none for a resumed child, and for a Codex child's later turns", () => {
+    const other = key("ENG-2", "brief:issue", true);
+    const first = [key("ENG-1"), other, dispatch("d1"), start("a")];
+    const later = [finish("a"), dispatch("d2")];
+    for (const again of ["a", "a#2"])
+      expect(
+        stepKeys([...first, ...later, start(again), finish(again)], again),
+      ).toEqual({});
+    // A turn of a child that counts needs no dispatch of its own.
+    const good = [key("ENG-1"), dispatch("d1"), start("a"), finish("a")];
+    expect(stepKeys([...good, start("a#2")], "a#2")).toEqual({
+      issue: "ENG-1",
+    });
+  });
+
+  test("stays none for the later of two dispatches sent at once", () => {
+    const other = key("ENG-2", "brief:issue", true);
+    const events = [key("ENG-1"), other, dispatch("d1"), dispatch("d2")];
+    expect(
+      stepKeys([...events, start("a"), finish("a"), start("b")], "b"),
+    ).toEqual({});
+  });
+
+  test("is none where its folder gave another", () => {
+    const away: RunEvent = {
+      type: "run.unkeyed",
+      step: "a",
+      at: AT,
+      names: ["issue"],
+    };
+    const steps = [key("ENG-1"), dispatch("d1")];
+    expect(stepKeys([...steps, away, start("a")], "a")).toEqual({});
+    expect(stepKeys([...steps, start("a"), away, finish("a")], "a")).toEqual(
+      {},
+    );
+    expect(
+      stepKeys([...steps, start("a"), away, finish("a"), start("a#2")], "a#2"),
+    ).toEqual({});
+    const another = [start("a"), away, dispatch("d2"), start("b")];
+    expect(stepKeys([...steps, ...another], "b")).toEqual({ issue: "ENG-1" });
+  });
+
+  test("is none from where an older hook moved the run to another value", () => {
+    const before = [dispatch("d1"), start("a"), finish("a"), dispatch("d2")];
+    const events = [key("ENG-1"), ...before, start("b")];
+    const moved = key("ENG-2", "env:NODRAIL_ISSUE");
+    const after = [finish("b"), dispatch("d3"), start("c"), finish("c")];
+    expect(count([...events, moved, ...after], "ENG-1")).toEqual([1, 2]);
+    expect(count([...events, moved, ...after], "ENG-2")).toEqual([0, 0]);
+  });
+
   test("is read for the step a sender reports", () => {
-    const events = [key("ENG-1"), start("a"), finish("a"), start("b")];
+    const events = [
+      key("ENG-1"),
+      dispatch("d"),
+      start("a"),
+      finish("a"),
+      start("b"),
+    ];
     expect(stepKeys(events, "a")).toEqual({ issue: "ENG-1" });
     expect(stepKeys([finish("a")], "a")).toEqual({});
   });
@@ -408,30 +668,48 @@ describe("a key and where it is read now", () => {
       },
     );
 
-  test("agree, or the source the key doesn't list isn't asked", () => {
+  const ENV = "env:NODRAIL_ISSUE";
+
+  test("agree when the sources together give the run's value", () => {
     expect(
       mismatch({ value: "ENG-1", source: BRANCH }, { branch: "ENG-1-x" }),
     ).toBeNull();
     expect(
       mismatch(
-        { value: "ENG-1", source: "env:NODRAIL_ISSUE" },
+        { value: "ENG-1", source: ENV },
         { env: "ENG-1", branch: "ENG-2" },
-        ["env:NODRAIL_ISSUE"],
+        [ENV],
       ),
     ).toBeNull();
-    // A value the branch never gave needs none from it.
+    // The source read first says, so a later one that differs holds nothing.
     expect(
-      mismatch({ value: "ENG-1", source: "brief:issue" }, { branch: "main" }),
+      mismatch(
+        { value: "ENG-1", source: ENV },
+        { env: "ENG-1", branch: "UTF-8" },
+      ),
+    ).toBeNull();
+    const two = ["branch:(ENG-\\d+)", "branch:(DOC-\\d+)"];
+    expect(
+      mismatch(
+        { value: "ENG-1", source: two[0]! },
+        { branch: "ENG-1-DOC-5" },
+        two,
+      ),
     ).toBeNull();
   });
 
-  test("disagree when any of them gives another, or the branch none now", () => {
-    expect(
-      mismatch(
-        { value: "ENG-1", source: "env:NODRAIL_ISSUE" },
-        { env: "ENG-1", branch: "ENG-2" },
-      ),
-    ).toContain("the branch gives ENG-2");
+  test("disagree when they give another, or the branch none now", () => {
+    const branchFirst = mismatch(
+      { value: "ENG-1", source: ENV },
+      { env: "ENG-1", branch: "ENG-2" },
+      [BRANCH, ENV],
+    );
+    expect(branchFirst).toContain(
+      "this run's issue is ENG-1 (from NODRAIL_ISSUE), and the branch gives ENG-2",
+    );
+    expect(branchFirst).toContain(
+      "change which source is read first in keys.issue.from, add a pattern, or rename the branch",
+    );
     expect(
       mismatch(
         { value: "ENG-1", source: BRANCH },
@@ -441,5 +719,31 @@ describe("a key and where it is read now", () => {
     expect(
       mismatch({ value: "ENG-1", source: BRANCH }, { branch: null }),
     ).toContain("the branch gives none now");
+  });
+
+  test("a value only a dispatch's brief gave meets no gate", () => {
+    const brief = { value: "ENG-1", source: "brief:issue" };
+    expect(mismatch(brief, { branch: "main" })).toContain(
+      "meets no gate: start a new session with NODRAIL_ISSUE set, or on a branch that names the issue",
+    );
+    expect(mismatch(brief, {}, ["brief:issue"])).toContain(
+      "add an env: or branch: source to keys.issue.from",
+    );
+    expect(mismatch(brief, { branch: "ENG-1" })).toBeNull();
+  });
+
+  test("a step counts where its folder gives the run's value, or none", () => {
+    const counts = (source: string, branch: string | null) =>
+      countsHere(
+        { from: [ENV, "brief:issue", BRANCH] },
+        { value: "ENG-1", source },
+        { env: {}, branch: () => branch },
+      );
+    expect(counts(BRANCH, "ENG-1")).toBe(true);
+    expect(counts(BRANCH, "worktree-agent-a1b2")).toBe(true);
+    expect(counts(BRANCH, null)).toBe(true);
+    expect(counts(BRANCH, "ENG-2")).toBe(false);
+    expect(counts("brief:issue", "main")).toBe(false);
+    expect(counts("brief:issue", "ENG-1")).toBe(true);
   });
 });
