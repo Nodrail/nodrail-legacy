@@ -155,6 +155,8 @@ What can still be replayed, always for the same run, session, agent and machine:
 - Up to 5 seconds more on a machine whose clock is behind the server's.
 - More than that only for code that may set the machine's clock, which takes an administrator: by holding it back and rewriting the local file, it can keep an old answer fresh.
 
+Signing doesn't protect the pins themselves. Code the hook doesn't see could also change `signing_keys` in `.nodrail/connect.json`, as it could remove the hook. Unlike a forged time, that stays: `nodrail plan` and `nodrail status` show the file as changed, and so does git where it is committed.
+
 A server that signs nothing (an older one, or a self-hosted one without `SIGNING_SECRETS_KEY`) leaves two cases. A project that pins no key works as before, and `plan` says that a local file decides. A project that already pins one keeps it, and every connected call waits for the server in an outage.
 
 **Changing the key.** A workspace admin does it over the API, with a token that has `workspace:settings`:

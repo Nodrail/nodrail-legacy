@@ -1,8 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { onlyShared } from "@/server/modules/keys";
 import { z } from "zod";
-import { KEY_NAME, LIMIT_PER } from "@nodrail/sdk";
-import { hostRef, signedRunRef } from "@nodrail/sdk/protocol";
+import { hostRef, KEY_NAME, LIMIT_PER, signedRunRef } from "@nodrail/sdk";
 import {
   idempotencyKey,
   policyDigest,

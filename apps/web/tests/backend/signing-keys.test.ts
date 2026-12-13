@@ -9,7 +9,7 @@ import {
   provenAnswer,
   STOP_GRACE_MS,
   type AnswerAbout,
-} from "@nodrail/sdk/protocol";
+} from "@nodrail/sdk";
 import { GET as accessRoute } from "@/app/api/v1/runtime/access/route";
 import { GET as listRoute } from "@/app/api/v1/signing-keys/route";
 import { withWorkspace } from "@/server/db/context";

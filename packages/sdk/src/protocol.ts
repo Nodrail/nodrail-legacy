@@ -3,16 +3,6 @@ import canonicalize from "canonicalize";
 import type { JsonValue } from "./json.ts";
 
 export { isPlainJson, type JsonValue } from "./json.ts";
-export {
-  hostRef,
-  provenAnswer,
-  signAnswer,
-  signedRunRef,
-  signingKeyId,
-  STOP_GRACE_MS,
-  type AnswerAbout,
-  type SignedAnswer,
-} from "./signed-answer.ts";
 
 export const SCHEMA_VERSION = 1;
 export const CANONICALIZER_VERSION = 1;

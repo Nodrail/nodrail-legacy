@@ -1,6 +1,6 @@
 // The plan with the keys the control plane signs with now, which plan and
 // apply ask it for, and what they say of a key that changed.
-import { signingKeyId } from "@nodrail/sdk/protocol";
+import { signingKeyId } from "@nodrail/sdk";
 import { ApiError } from "../api.ts";
 import type { SigningKey } from "../api-signing-keys.ts";
 import type { Command } from "../context.ts";

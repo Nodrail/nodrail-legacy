@@ -469,7 +469,6 @@ export class NodrailApi {
     });
   }
 
-  /** The keys this workspace's access answers are signed with. */
   signingKeys = () => this.call<SigningKeys>("GET", "/signing-keys");
 
   /** What is live in the environment, and the project and lock it came from. */

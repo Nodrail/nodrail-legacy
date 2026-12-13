@@ -6,7 +6,7 @@ import {
   signingKeyId,
   type AnswerAbout,
   type SignedAnswer,
-} from "@nodrail/sdk/protocol";
+} from "@nodrail/sdk";
 import type {
   SigningKeyDto,
   SigningKeyListDto,
@@ -252,7 +252,7 @@ export async function retireSigningKeys({
 }
 
 /** What an answer says; a part its request left out leaves it unsigned. */
-type Said = { [Part in keyof AnswerAbout]: AnswerAbout[Part] | undefined } & {
+type Said = { [Part in keyof AnswerAbout]: AnswerAbout[Part] | null | undefined } & {
   answer: SignedAnswer["answer"];
 };
 

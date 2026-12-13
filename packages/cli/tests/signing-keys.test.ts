@@ -5,7 +5,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { readHookConnection } from "@nodrail/sdk/command-line";
-import { signingKeyId } from "@nodrail/sdk/protocol";
+import { signingKeyId } from "@nodrail/sdk";
 import type { ProjectApply } from "../src/api.ts";
 import type { SigningKeys } from "../src/api-signing-keys.ts";
 import { locked, RESOURCES } from "./support/setup-project.ts";
