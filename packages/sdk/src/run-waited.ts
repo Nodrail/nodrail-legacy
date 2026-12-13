@@ -3,8 +3,11 @@
 import { z } from "zod";
 import { runName } from "./policies.ts";
 
-/** How a wait ended: the call got a slot, or was denied one. */
-export const waitOutcomes = ["admitted", "denied"] as const;
+/**
+ * How a wait ended: the call got a slot, was denied one, or the control
+ * plane that counts it stopped answering.
+ */
+export const waitOutcomes = ["admitted", "denied", "unanswered"] as const;
 
 /** A wait as the gate measured it (limit-wait.ts). */
 export type LimitWait = {

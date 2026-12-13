@@ -1,6 +1,7 @@
 // Compiling a run limit that counts calls (engine level 12): its matcher,
 // compiled by the rule compiler as a rule with the same fields would be.
 // The rest of a run limit is compiled in compile-coordination.ts.
+import { SHARED_ENGINE_LEVEL } from "./level-13/index.ts";
 import type { z } from "zod";
 import {
   CALLS_ENGINE_LEVEL,
@@ -117,8 +118,9 @@ export function machineProblem(
 }
 
 /**
- * `wait` (engine level 12): whole seconds from 1 to the cap, on a limit the
- * hook counts on this machine and that denies; a warning never holds a call.
+ * `wait`: whole seconds from 1 to the cap, on a limit that denies; a
+ * warning never holds a call. Engine level 12 on a limit a hook can count
+ * itself, 13 on one only a control plane counts.
  */
 export function waitProblem(
   entry: RunLimitEntry,
@@ -127,10 +129,15 @@ export function waitProblem(
   const { wait } = entry;
   if (wait === undefined) return null;
   const at = [["wait"]];
-  if ((levels?.get(entry.file) ?? 0) < CALLS_ENGINE_LEVEL)
+  const across = entry.across ?? "project";
+  const shared =
+    across === "environment" ||
+    (across === "project" && limitCount(entry) === "runs");
+  const level = shared ? SHARED_ENGINE_LEVEL : CALLS_ENGINE_LEVEL;
+  if ((levels?.get(entry.file) ?? 0) < level)
     return [
       at,
-      `wait needs required_engine_version: ${CALLS_ENGINE_LEVEL} in this file, so older engines refuse it.`,
+      `wait ${shared ? "on a limit only a control plane counts " : ""}needs required_engine_version: ${level} in this file, so older engines refuse it.`,
     ];
   if (!Number.isInteger(wait) || wait < 1 || wait > MAX_WAIT_SECONDS)
     return [
@@ -141,15 +148,6 @@ export function waitProblem(
     return [
       at,
       "a limit with mode: warn never holds a call, so it can't wait.",
-    ];
-  const across = entry.across ?? "project";
-  if (
-    across === "environment" ||
-    (across === "project" && limitCount(entry) === "runs")
-  )
-    return [
-      at,
-      "wait is for a limit the hook counts on this machine (sessions, dispatches or calls across the project, or anything across the machine); the control plane doesn't hold a call.",
     ];
   return null;
 }

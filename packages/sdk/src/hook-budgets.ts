@@ -6,6 +6,7 @@ import {
   type BudgetAuthority,
   type LimitState,
 } from "./budget-ledger.ts";
+import { ACCESS_TIMEOUT_MS } from "./access-check.ts";
 import { callKey } from "./decision-report.ts";
 import type { DecisionTarget } from "./decision-destination.ts";
 import {
@@ -153,7 +154,12 @@ function budgetRequest(
         redirect: "error",
         signal,
       }),
-    { timeoutMs: 500 },
+    {
+      // Past a time-out, budgets marked `unreachable: allow` go ahead
+      // uncounted, so with any the control plane has an access check's time.
+      timeoutMs: path === "reserve" && config.reach ? ACCESS_TIMEOUT_MS : 500,
+      counts: true,
+    },
   );
 }
 
@@ -205,7 +211,12 @@ async function authorityFor(
       send,
     );
   } catch (error) {
-    if (error instanceof Unanswered) return unanswered(config, ids);
+    if (error instanceof Unanswered && error.because !== "busy")
+      return unanswered(config, ids);
+    if (error instanceof Unanswered)
+      return unavailable(
+        "The control plane is busy with other calls. Retry it.",
+      );
     throw error;
   }
 }

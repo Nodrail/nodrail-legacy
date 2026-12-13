@@ -7,6 +7,7 @@ import { jobContext } from "./job-hook.ts";
 import type { HookIo, HookRun } from "./hook-command.ts";
 import type { HookConnection } from "./hook-connection.ts";
 import type { HookPolicy } from "./hook-policy.ts";
+import { withinHook } from "./hook-requests.ts";
 import { answer, decideForHost, type HostEvent } from "./hook-host-event.ts";
 import { budgetExecution } from "./hook-budget-execution.ts";
 import { reportPatch } from "./hook-patch.ts";
@@ -123,7 +124,8 @@ export async function evaluateHook(
   const runs = run.document.version !== 1 || digest !== undefined || watch;
   const reach = reachFor(run, io, input.settings, connected);
   const host = copilot ? "copilot" : base.host;
-  const access = hookAccess(run, { ...input, reach, watch }, evidence, host);
+  const asking = { ...input, reach, watch, fetch: io.fetch };
+  const access = hookAccess(run, asking, evidence, host);
   const standing = standingTarget(input.settings, evidence, watch);
   const target = touchTarget(input.settings, evidence);
   const started = await beforeCalls(run, input.event, base, {
@@ -142,7 +144,7 @@ export async function evaluateHook(
   const execution = budgetExecution(watch ? null : sink, {
     env,
     policyDigest: run.policyDigest ?? null,
-    fetch: io.fetch,
+    fetch: withinHook(io.fetch ?? fetch),
     reach,
   });
   const notices: Observed[] = [];
@@ -191,11 +193,15 @@ function hookAccess(
     guards: Guards;
     reach: Reach | null;
     watch: boolean;
+    fetch?: typeof fetch;
   },
   evidence: HookPolicy["evidence"] | undefined,
   host: string,
 ) {
-  return accessChecks(evidence, input.settings, run.values.agent, {
+  // Its checks keep to the hook's time themselves, and giving a place back
+  // may take what the other requests must leave (hook-requests.ts).
+  const target = evidence && { ...evidence, fetch: input.fetch ?? fetch };
+  return accessChecks(target, input.settings, run.values.agent, {
     host,
     env: input.env,
     runLimited: runLimitsOf(run.document).some(countedByServer),

@@ -2,7 +2,6 @@
 
 **What is built.** M0 to M4 are built and merged, except the parts listed here. Each is also marked "Not built yet" where it is described.
 
-- The control plane doesn't answer with `retry_after` (feature `limit.retry_after`), so no limit waits in a connected project (M4c).
 - The control plane doesn't sign its "not stopped, not paused" answers (M2).
 
 Two performance targets are missed: the hook's time while the control plane can't answer (M2, item 1) and the cost of a run limit (M4, item 4). The measured times are beside each.
@@ -329,7 +328,7 @@ Three PRs in order. Stop after the second if the numbers say so.
 
 #### M4c. Bounded wait (only if M4a and M4b show wasteful retries)
 
-**Surface.** `run_limit.wait: <seconds>`, 1 to the cap (10 s to start). When full, the hook polls the lease store outside the run lock until a slot frees or the time ends, then decides inside the lock. At the end it denies with the holder and `retry_after`. Connected: the server's answer carries `retry_after` (feature `limit.retry_after`); the client polls. **Not built yet:** only a limit this machine counts can wait.
+**Surface.** `run_limit.wait: <seconds>`, 1 to the cap (10 s to start). When full, the hook polls the lease store outside the run lock until a slot frees or the time ends, then decides inside the lock. At the end it denies with the holder and `retry_after`. Connected: the server's answer carries `retry_after` (feature `limit.retry_after`), when the first call's lease ends; the client repeats the access check every 1 to 2 s inside its own bound.
 **Per host.** `plan` refuses a `wait` larger than the host's installed hook limit minus 8 s, and `apply` sets an explicit timeout on the Claude Code and Codex hooks so the number is known rather than assumed.
 **Docs to amend.** `docs/design/roadmap-2026-11.md` and `objects/run-limits.md`: "Nothing waits for a person. A limit may hold a call for a declared number of seconds while another call holds its slot."
 **Size.** M.

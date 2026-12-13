@@ -1511,7 +1511,7 @@ describe("an enrolled project next to installations for the whole environment", 
    * project (its installation is `project`), with another installation
    * enrolled for the whole environment (`environment`).
    */
-  async function enrolled() {
+  async function enrolled(policy = PROJECT_POLICY) {
     const w = await createWorkspace();
     const host = await createAgent(w, "host", [w.owner]);
     const plain = await createAgent(w, "plain");
@@ -1522,14 +1522,14 @@ describe("an enrolled project next to installations for the whole environment", 
       [host.installationId, project, randomUUID()],
     );
     await withWorkspace(w.owner, w.id, async (context) => {
-      const pinned = await plan(context, w.environmentId, PROJECT_POLICY);
+      const pinned = await plan(context, w.environmentId, policy);
       expect(pinned.issues).toEqual([]);
       await publishPlanned(context, w.environmentId, pinned, {
-        source: PROJECT_POLICY,
+        source: policy,
         managed: {
           project_id: project,
           revision: REVISION,
-          policy_revision: sha(PROJECT_POLICY),
+          policy_revision: sha(policy),
         },
       });
       await publishIntendedRevision(context, ENV, {
@@ -1540,7 +1540,7 @@ describe("an enrolled project next to installations for the whole environment", 
       });
     });
     const pin = {
-      policy_digest: sha(PROJECT_POLICY),
+      policy_digest: sha(policy),
       workspace_revision: REVISION,
     };
     return {
@@ -1554,6 +1554,26 @@ describe("an enrolled project next to installations for the whole environment", 
         access(token, { ...place, event: "PreToolUse" }, pin),
     };
   }
+
+  test("a limit across the environment never names another project's run", async () => {
+    const { tokens, check } = await enrolled(POLICY(1));
+    const p1 = { run: "feat/p1", session: session() };
+    // Named by its page in the console, where its name isn't sent.
+    const e1 = { run: "session:e1", session: session() };
+    await dispatch(tokens.environment, "dev", { key: e1.run });
+    expect((await check(tokens.environment, e1)).json.run_limit).toBeNull();
+    const refused = await check(tokens.project, p1);
+    expect(refused.json.run_limit).toMatchObject({
+      id: "runs",
+      active: 1,
+      across: "environment",
+      holder: { run: null },
+    });
+    expect(JSON.stringify(refused.json)).not.toContain(ref(e1.run));
+    expect(refused.json.run_limit).not.toHaveProperty("holder.url");
+    // Its lease is renewed as it works: no latest end is claimed.
+    expect(refused.json.run_limit).not.toHaveProperty("retry_after");
+  });
 
   test("two hosts of a project, one pinned to counting a limit across it and one across the environment, never pass it together", async () => {
     const { w, project, tokens } = await enrolled();

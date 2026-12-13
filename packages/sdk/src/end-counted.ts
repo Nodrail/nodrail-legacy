@@ -25,7 +25,10 @@ export async function endDispatch(
   stdin: string,
   input: {
     document: PolicyDocument;
-    access: (stdin: string, timeoutMs?: number) => Promise<unknown>;
+    access: (
+      stdin: string,
+      options?: { timeoutMs: number },
+    ) => Promise<unknown>;
     host: string;
     now: Date;
     denied?: { held: boolean };
@@ -47,7 +50,9 @@ export async function endDispatch(
       sharedCalls(ended, input).sent.ended === "call");
   if (!over) return;
   try {
-    await input.access(JSON.stringify(ended), GIVE_BACK_TIMEOUT_MS);
+    await input.access(JSON.stringify(ended), {
+      timeoutMs: GIVE_BACK_TIMEOUT_MS,
+    });
   } catch {
     // Not given back now, its place ends with its turn or its lease.
   }
@@ -57,7 +62,7 @@ type Counting = {
   document: PolicyDocument;
   host: string;
   now: Date;
-  access: (stdin: string, timeoutMs?: number) => Promise<unknown>;
+  access: (stdin: string, options?: { timeoutMs: number }) => Promise<unknown>;
 };
 
 /**

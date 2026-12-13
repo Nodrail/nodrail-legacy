@@ -8,7 +8,7 @@ import pg from "pg";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { GET as accessRoute } from "@/app/api/v1/runtime/access/route";
 import { RUNTIME_CALLS_PER_MINUTE } from "@/contracts/v1/runtime";
-import { withWorkspace } from "@/server/db/context";
+import { transaction, withWorkspace } from "@/server/db/context";
 import { pauseAgent } from "@/server/modules/agents";
 import { sweepCoordination } from "@/server/maintenance/coordination";
 import { dispatch, publish } from "./runs-world";
@@ -54,6 +54,7 @@ type Full = {
   across: string;
   count?: string;
   holder?: { run: string | null; url?: string; expires_in_seconds: number };
+  retry_after?: { seconds: number; lease: true };
 };
 type Answer = {
   status: number;
@@ -116,6 +117,24 @@ const held = async (w: TestWorkspace) =>
     )
   )[0].n;
 
+/** Another admission holds the limit, as a stalled transaction would; what frees it. */
+async function stuck(w: TestWorkspace, id: string) {
+  const other = admin.createQueryRunner();
+  await other.startTransaction();
+  await other.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    `run-limit:${w.id}:${w.environmentId}:${id}::${sha(`${w.id}\n`)}`,
+  ]);
+  return async () => {
+    await other.rollbackTransaction();
+    await other.release();
+  };
+}
+async function timed(asked: Promise<Answer>) {
+  const began = performance.now();
+  const { status } = await asked;
+  return { status, ms: performance.now() - began };
+}
+
 describe("a run limit that counts calls", () => {
   test.each(["project", "environment"])(
     "across: %s, a second installation's call is refused until the first ends",
@@ -150,6 +169,51 @@ describe("a run limit that counts calls", () => {
       ).toEqual(["heavy"]);
     },
   );
+
+  test("a full one says when a place frees at the latest, never past a lease's end", async () => {
+    const { w, token, second } = await published(limit("heavy", "", 2));
+    const a = at("feat/a");
+    await starts(token, a, "claude-code:c1");
+    await starts(token, a, "claude-code:c2");
+    // The later of the two has the shorter lease left: it frees first.
+    await admin.query(
+      `UPDATE nodrail.active_calls
+       SET lease_expires_at = clock_timestamp() + interval '90 seconds'
+       WHERE workspace_id = $1 AND call_digest = $2`,
+      [w.id, sha(`claude-code:c2\n${a.session}`)],
+    );
+    const { run_limit } = (await starts(second, at("feat/b"), "claude-code:c3"))
+      .json;
+    expect(run_limit!.holder!.expires_in_seconds).toBeGreaterThan(500);
+    expect(run_limit!.retry_after).toEqual({
+      seconds: expect.any(Number),
+      lease: true,
+    });
+    expect(run_limit!.retry_after!.seconds).toBeLessThanOrEqual(90);
+    expect(run_limit!.retry_after!.seconds).toBeGreaterThan(80);
+  });
+
+  test("a call that asks again and again while it is full leaves nothing", async () => {
+    const { w, token, second } = await published(limit("heavy"));
+    const a = at("feat/a");
+    const b = at("feat/b");
+    await starts(token, a, "claude-code:c1");
+    for (let i = 0; i < 4; i++)
+      expect(
+        (await starts(second, b, "claude-code:c2")).json.run_limit,
+      ).toMatchObject({ id: "heavy", active: 1 });
+    expect(await held(w)).toBe(1);
+    const sessions = await admin.query(
+      `SELECT session_ref FROM nodrail.active_sessions WHERE workspace_id = $1`,
+      [w.id],
+    );
+    expect(sessions).toEqual([{ session_ref: a.session }]);
+    await ends(token, a, "call", { call: "claude-code:c1" });
+    expect(
+      (await starts(second, b, "claude-code:c2")).json.calls_counted,
+    ).toEqual(["heavy"]);
+    expect(await held(w)).toBe(1);
+  });
 
   test("many calls at the same moment never pass the limit", async () => {
     const { w, token, second } = await published(limit("heavy", "", 3));
@@ -286,6 +350,112 @@ describe("a run limit that counts calls", () => {
     expect(await held(w)).toBe(0);
   });
 
+  test("calls behind a stuck limit hold up no other request, and each is answered in time", async () => {
+    const { w, token, second } = await published(limit("heavy", "", 99));
+    const other = admin.createQueryRunner();
+    await other.startTransaction();
+    await other.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `run-limit:${w.id}:${w.environmentId}:heavy::${sha(`${w.id}\n`)}`,
+    ]);
+    try {
+      // More than the process has database connections.
+      const calls = Array.from({ length: 24 }, (_, i) =>
+        timed(starts(token, at(`feat/${i}`), `claude-code:c${i}`)),
+      );
+      await new Promise((done) => setTimeout(done, 400));
+      const unmatched = await timed(
+        starts(second, at("feat/ls"), "claude-code:ls", { calls: "" }),
+      );
+      expect(unmatched.status).toBe(200);
+      expect(unmatched.ms).toBeLessThan(600);
+      for (const { status, ms } of await Promise.all(calls)) {
+        expect(status).toBe(409);
+        // A hook gives its check 3 s.
+        expect(ms).toBeLessThan(2_900);
+      }
+    } finally {
+      await other.rollbackTransaction();
+      await other.release();
+    }
+  });
+
+  test("a new session's parallel calls behind a stuck limit are each answered in the time one has, and leave nothing", async () => {
+    const { w, token } = await published(limit("heavy", "", 99));
+    const free = await stuck(w, "heavy");
+    const a = at("feat/a");
+    try {
+      // Each waits for a turn, the session's notes and the lock.
+      const calls = await Promise.all(
+        Array.from({ length: 10 }, (_, i) =>
+          timed(starts(token, a, `claude-code:c${i}`)),
+        ),
+      );
+      for (const { status, ms } of calls) {
+        expect(status).toBe(409);
+        // The hook gives its check 3 s, the network's part included.
+        expect(ms).toBeLessThan(2_500);
+      }
+    } finally {
+      await free();
+    }
+    // Those still at work then keep nothing: their hooks were told no.
+    await new Promise((done) => setTimeout(done, 500));
+    expect(await held(w)).toBe(0);
+    expect(
+      (await starts(token, a, "claude-code:after")).json.calls_counted,
+    ).toEqual(["heavy"]);
+  });
+
+  test("is answered in its time though no connection is free, and takes no place later", async () => {
+    const { w, token } = await published(limit("heavy", "", 99));
+    const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    // Every connection this process has, for longer than a call has.
+    const taken = Array.from({ length: 10 }, () =>
+      transaction({}, () => pause(3_000)),
+    );
+    await pause(200);
+    const { status, ms } = await timed(
+      starts(token, at("feat/a"), "claude-code:c1"),
+    );
+    expect(status).toBe(409);
+    expect(ms).toBeLessThan(2_500);
+    await Promise.all(taken);
+    await pause(300);
+    expect(await held(w)).toBe(0);
+  });
+
+  test("one stuck limit leaves turns for another's calls", async () => {
+    const one = await published(limit("heavy", "", 99));
+    const other = await published(limit("heavy", "", 99));
+    const free = await stuck(one.w, "heavy");
+    try {
+      const calls = Array.from({ length: 12 }, (_, i) =>
+        starts(one.token, at(`feat/${i}`), `claude-code:c${i}`),
+      );
+      await new Promise((done) => setTimeout(done, 400));
+      // The same id in another workspace is another limit.
+      const there = await timed(
+        starts(other.token, at("feat/b"), "claude-code:b1"),
+      );
+      expect(there.status).toBe(200);
+      expect(there.ms).toBeLessThan(600);
+      await Promise.all(calls);
+    } finally {
+      await free();
+    }
+  });
+
+  test("a turn that ends passes to the next in line", async () => {
+    const { w, token } = await published(limit("heavy", "", 99));
+    const calls = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        starts(token, at(`feat/${i}`), `claude-code:c${i}`),
+      ),
+    );
+    expect(calls.map(({ status }) => status)).toEqual(Array(20).fill(200));
+    expect(await held(w)).toBe(20);
+  });
+
   test("waits out other calls that hold the limit for a moment", async () => {
     const { w, token } = await published(limit("heavy", "", 5));
     const other = admin.createQueryRunner();
@@ -385,6 +555,7 @@ describe("a run limit that counts calls", () => {
       id: "heavy",
       active: 1,
       holder: { run: ref(a.run) },
+      retry_after: { seconds: expect.any(Number), lease: true },
     });
     expect(refused.json.calls_counted).toBeUndefined();
     expect(await held(w)).toBe(1);

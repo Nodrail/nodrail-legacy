@@ -13,7 +13,7 @@ import {
   liveRevision,
   pinnedRevision,
 } from "@/server/modules/runtime/policy-revision";
-import { consoleRun } from "./console-run";
+import { namedTo } from "./console-run";
 import { heartbeat, type Beat } from "./heartbeat";
 import {
   callDigest,
@@ -23,8 +23,8 @@ import {
   placeCalls,
   type Open,
 } from "./calls";
-import { digest, holders, queueOn, type Holder } from "./holders";
-import { connectedRun, leaseEnd, runRefOf, shownRun } from "./refs";
+import { digest, holders, queueOn, retryAfter, type Holder } from "./holders";
+import { connectedRun, leaseEnd, runRefOf } from "./refs";
 
 // One admission for every run limit, by (limit, value): the value of its
 // `per` (a key's, or a dispatch brief field's digest), or none. What it
@@ -55,6 +55,8 @@ export type RunLimitRefusal = {
     idle_seconds: number;
     expires_in_seconds: number;
   };
+  /** When a place frees at the latest: a lease that nothing renews ends. */
+  retry_after?: { seconds: number; lease: true };
   /** With `missing: deny`: the call has no value for `per`. */
   missing_value?: true;
 };
@@ -142,8 +144,7 @@ async function fullBy(
     ...(oldest
       ? {
           holder: {
-            run: shownRun(oldest.run_key, oldest.run_ref),
-            ...(await consoleRun(context, oldest)),
+            ...(await namedTo(context, oldest)),
             idle_seconds: Math.max(0, Math.round(oldest.idle_seconds)),
             expires_in_seconds: Math.max(
               0,
@@ -152,6 +153,7 @@ async function fullBy(
           },
         }
       : {}),
+    ...retryAfter(limit, ahead),
   };
 }
 
@@ -286,13 +288,6 @@ export async function admitRun(
 }
 
 /**
- * How long a call waits for others under its limits that count calls, and
- * for its own session's. Each holds the lock for two trips to the database,
- * so a burst passes in well under this; the hook gives its whole check 3 s.
- */
-const PLACE_WAIT_MS = 1_200;
-
-/**
  * What an admitted call leaves: its dispatch's places, its session's sign of
  * life and, last, its places under the limits that count calls. Their locks
  * are held until the transaction ends and every other call waits for them,
@@ -304,7 +299,7 @@ async function settle(
   beat: Beat,
   asked: Awaited<ReturnType<typeof admitUnder>>,
 ): Promise<Admission> {
-  const { manager } = context;
+  const { manager, time } = context;
   const { open } = asked;
   const leave = async () => {
     await holdDispatches(context, beat, asked.dispatches);
@@ -317,21 +312,20 @@ async function settle(
   await forgetExpired(context, beat);
   const runId = await connectedRun(context, beat.run);
   await manager.query("SAVEPOINT settling");
-  // Over a statement, not each lock it waits for: a session's row is waited
-  // for in two steps, and each would have the whole time.
-  await manager.query(`SET LOCAL statement_timeout = '${PLACE_WAIT_MS}ms'`);
+  // Both wait for others, the session's row and then the limits, within the
+  // one time the check has.
+  await time?.bound(manager);
   await leave();
+  await time?.bound(manager);
   await queueOn(context, open);
   const full = await placeCalls(context, beat, { open, runId });
   const refusing = full.find(({ limit }) => limit.mode !== "warn");
-  const told = async ({ limit, value, active }: (typeof full)[number]) => ({
-    ...(await fullBy(
-      context,
-      { limit, value },
-      await holders(context, limit, value, beat),
-    )),
-    active,
-  });
+  const told = async ({ limit, value, active }: (typeof full)[number]) => {
+    const mine = unitOf(context, beat, limitCount(limit));
+    const asking = { limit, value, mine, beat };
+    const { ahead } = await placeOf(context, asking);
+    return { ...(await fullBy(context, asking, ahead)), active };
+  };
   if (!refusing) {
     const [first] = full;
     return {
