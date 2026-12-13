@@ -11,8 +11,11 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { releaseDispatchOutcome, runLimitGate } from "../src/hook-run-limit.ts";
+import { read, type FullLease } from "../src/lease-store.ts";
+import { admitWaiting } from "../src/limit-wait.ts";
+import { runLimitsOf } from "../src/policies.ts";
 import { compilePolicies } from "../src/yaml.ts";
 
 // A run limit's bounded wait (engine level 12): a call that finds the
@@ -110,6 +113,48 @@ ${fields}`);
 });
 
 describe("a call that waits for a slot", () => {
+  test("the final admission gets only the remaining wait and one second for the lock", () => {
+    const cwd = clone();
+    const document = policy("  wait: 2");
+    const where = place(cwd, document);
+    expect(runLimitGate(call(cwd, "a", "a1"), where).refusal).toBeUndefined();
+    const [holder] = read(join(cwd, ".git", "nodrail", "leases.json"));
+    const full: FullLease[] = [
+      {
+        limit: { id: "heavy", max: 1, count: "calls" },
+        active: 1,
+        holder: holder!,
+      },
+    ];
+    const began = where.now.getTime();
+    let time = began;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => time);
+    const pause = vi
+      .spyOn(Atomics, "wait")
+      .mockImplementation((_, __, ___, ms) => {
+        time += Number(ms);
+        return "timed-out";
+      });
+    onTestFinished(() => {
+      pause.mockRestore();
+      clock.mockRestore();
+    });
+    const admit = vi.fn((_now: Date, lockWait?: number) => {
+      time += lockWait ?? 0;
+      return { full };
+    });
+    const answer = admitWaiting(
+      { admit, peek: () => (time < began + 1750 ? full : []) },
+      runLimitsOf(document),
+      where.now,
+    );
+    expect(admit.mock.calls).toEqual([
+      [where.now],
+      [new Date(began + 1750), 1250],
+    ]);
+    expect(answer.wait).toMatchObject({ waited_ms: 3000, outcome: "denied" });
+  });
+
   test("is denied once its wait is up, naming the holder and when to retry", () => {
     const cwd = clone();
     const document = policy("  wait: 1");
@@ -348,29 +393,35 @@ console.log(JSON.stringify({ refusal: answer.refusal ?? null }));
     expect(took).toBeLessThan(8000);
   }, 30_000);
 
-  test("a store lock held by another process ends the wait within its budget", async () => {
+  test("a waiting call is refused while another process still holds the store lock", async () => {
     const cwd = clone();
     const document = policy("  wait: 2");
     runLimitGate(call(cwd, "a", "a1"), place(cwd, document));
     const store = join(cwd, ".git", "nodrail");
-    // Frees the slot, then holds the store's lock far past the wait.
+    const locked = join(cwd, "locked");
+    const released = join(cwd, "released");
+    // The marker records whether the lock was still held at refusal.
     const locker = child(
       cwd,
       "locker",
       `await sleep(400);
 releaseLeases(${JSON.stringify(store)}, { session: "a", call: "a1" });
 withProcessLock(${JSON.stringify(join(store, "leases.json.lock"))}, () => {
+  writeFileSync(${JSON.stringify(locked)}, "");
   const until = Date.now() + 12_000;
   while (Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  writeFileSync(${JSON.stringify(released)}, "");
 });`,
     );
-    await locker.started;
-    const began = Date.now();
-    const answer = runLimitGate(call(cwd, "b", "b1"), place(cwd, document));
-    const took = Date.now() - began;
-    locker.kill();
-    await locker.exited;
-    expect(answer.refusal).toContain("busy");
-    expect(took).toBeLessThan(2000 + 1000 + 1500);
+    try {
+      await locker.started;
+      const answer = runLimitGate(call(cwd, "b", "b1"), place(cwd, document));
+      expect(answer.refusal).toContain("busy");
+      expect(existsSync(locked)).toBe(true);
+      expect(existsSync(released)).toBe(false);
+    } finally {
+      locker.kill();
+      await locker.exited;
+    }
   }, 30_000);
 });
