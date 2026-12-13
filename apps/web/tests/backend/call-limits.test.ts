@@ -8,7 +8,7 @@ import pg from "pg";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { GET as accessRoute } from "@/app/api/v1/runtime/access/route";
 import { RUNTIME_CALLS_PER_MINUTE } from "@/contracts/v1/runtime";
-import { withWorkspace } from "@/server/db/context";
+import { transaction, withWorkspace } from "@/server/db/context";
 import { pauseAgent } from "@/server/modules/agents";
 import { sweepCoordination } from "@/server/maintenance/coordination";
 import { dispatch, publish } from "./runs-world";
@@ -404,6 +404,24 @@ describe("a run limit that counts calls", () => {
     expect(
       (await starts(token, a, "claude-code:after")).json.calls_counted,
     ).toEqual(["heavy"]);
+  });
+
+  test("is answered in its time though no connection is free, and takes no place later", async () => {
+    const { w, token } = await published(limit("heavy", "", 99));
+    const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    // Every connection this process has, for longer than a call has.
+    const taken = Array.from({ length: 10 }, () =>
+      transaction({}, () => pause(3_000)),
+    );
+    await pause(200);
+    const { status, ms } = await timed(
+      starts(token, at("feat/a"), "claude-code:c1"),
+    );
+    expect(status).toBe(409);
+    expect(ms).toBeLessThan(2_500);
+    await Promise.all(taken);
+    await pause(300);
+    expect(await held(w)).toBe(0);
   });
 
   test("one stuck limit leaves turns for another's calls", async () => {
