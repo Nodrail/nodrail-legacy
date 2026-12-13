@@ -678,7 +678,7 @@ describe("a run's page", () => {
     const summary = await withWorkspace(w.owner, w.id, (context) =>
       getRun(context, ENV, runId),
     );
-    const { timeline: _timeline, ...fields } = summary;
+    const { timeline: _timeline, unanswered: _unanswered, ...fields } = summary;
     expect(page).toMatchObject(fields);
     expect(page.usage?.costUsd).toBe("1.5");
     expect(page.stop).toMatchObject({

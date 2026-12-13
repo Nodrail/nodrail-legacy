@@ -6,15 +6,17 @@ import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { HANDBACK_ACTION } from "../src/hook-runs";
 import { hookCommand } from "../src/hook-command.ts";
 import {
   ask,
@@ -35,6 +37,30 @@ import {
   HOOK_DESTINATION,
   writeHookConnection,
 } from "./support/hook-connection.ts";
+
+/** The runs' locks taken, in order. */
+const locks = vi.hoisted(() => [] as string[]);
+vi.mock("../src/local-lock.ts", async (original) => {
+  const real = await original<typeof import("../src/local-lock.ts")>();
+  return {
+    ...real,
+    withProcessLock: ((path: string, ...rest: [never]) => {
+      if (path.endsWith(".jsonl.lock")) locks.push(path);
+      return real.withProcessLock(path, ...rest);
+    }) as typeof real.withProcessLock,
+  };
+});
+
+/** An event type the ledger can't take, as when the disk is full. */
+const ledger = vi.hoisted(() => ({ fails: null as string | null }));
+vi.mock("../src/ledger.ts", async (original) => {
+  const real = await original<typeof import("../src/ledger.ts")>();
+  const record: typeof real.record = (directory, run, event) => {
+    if (event.type === ledger.fails) throw new Error("no space left");
+    real.record(directory, run, event);
+  };
+  return { ...real, record };
+});
 
 const rule = `- rule: Publish
   tool: outbox
@@ -165,6 +191,8 @@ type State = {
   reserve?: Down;
   start?: Down;
   standing?: Down;
+  /** A started budget's lease runs out before the call is answered. */
+  expires?: boolean;
   /** The evidence status only; met when it answers. */
   evidence?: Down;
   /** It answers that nothing was sent for the key. */
@@ -267,7 +295,9 @@ function server(state: State, asked: string[], policy: string) {
     return Response.json({
       claim_id: JSON.parse(init.body as string).claim_id,
       expires_at: until,
-      started_at: new Date().toISOString(),
+      started_at: new Date(
+        state.expires ? Date.parse(until) - 1 : Date.now(),
+      ).toISOString(),
     });
   });
 }
@@ -292,21 +322,25 @@ function setup(policy: string, local = policy) {
     NODRAIL_URL: HOOK_DESTINATION.url,
   };
   let n = 0;
-  const run = async (input: Record<string, unknown> = call) => {
+  const run = async (
+    input: Record<string, unknown> = call,
+    host?: "copilot",
+  ) => {
     n += 1;
     let stdout = "";
     let stderr = "";
     const code = await hookCommand(
-      { values: { connect: file }, now: new Date(), paths: [rules] },
+      { values: { connect: file, host }, now: new Date(), paths: [rules] },
       {
         env,
         self: [join(root, "detached-sender.test.mjs")],
         readStdin: async () =>
           JSON.stringify({
             ...input,
-            tool_use_id: `t${n}`,
+            ...(host
+              ? { toolCallId: `t${n}`, sessionId: "s1" }
+              : { tool_use_id: `t${n}`, hook_event_name: "PreToolUse" }),
             cwd: root,
-            hook_event_name: "PreToolUse",
           }),
         write: (text) => {
           stdout += text;
@@ -321,7 +355,19 @@ function setup(policy: string, local = policy) {
   };
   const events = () => readRun(ledger, "shared");
   const breaker = reachFile(root, HOOK_DESTINATION.url);
-  return { run, events, breaker, root };
+  /** What waits to be sent, of one type. */
+  const queued = (type: string) =>
+    readdirSync(join(root, ".nodrail"), { recursive: true })
+      .map(String)
+      .filter((name) => name.endsWith("spool.jsonl"))
+      .flatMap((name) =>
+        readFileSync(join(root, ".nodrail", name), "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { type: string; item: unknown }),
+      )
+      .filter((entry) => entry.type === type);
+  return { run, events, queued, breaker, root };
 }
 
 describe("a connected call the control plane can't answer", () => {
@@ -357,12 +403,69 @@ describe("a connected call the control plane can't answer", () => {
           entries: ["two-runs", "daily"],
         }),
       ]);
-      // Recorded right before the call's own action.
+      // Recorded once the whole call is answered, after its own action.
       const all = events();
       const at = all.findIndex(({ type }) => type === "run.unreachable");
-      expect(all[at + 1]).toMatchObject({ type: "action", outcome: "allow" });
+      expect(all[at - 1]).toMatchObject({ type: "action", outcome: "allow" });
     },
   );
+
+  test("waits in the queue for the server, by its names and the entries' ids alone", async () => {
+    const state: State = { up: true };
+    vi.stubGlobal("fetch", server(state, [], ALLOWED));
+    const { run, queued: all } = setup(ALLOWED);
+    const queued = () => all("unanswered");
+    await run();
+    expect(queued()).toEqual([]);
+    state.up = false;
+    expect((await run()).denied).toBe(false);
+    expect((await run()).denied).toBe(false);
+    const sent = queued();
+    expect(sent).toEqual(
+      Array(2).fill({
+        type: "unanswered",
+        item: {
+          run_ref: createHash("sha256")
+            .update("shared")
+            .digest("hex")
+            .slice(0, 32),
+          call: {
+            digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+            tool: "outbox",
+            operation: "publish",
+            entries: ["two-runs", "daily"],
+            at: expect.any(String),
+          },
+        },
+      }),
+    );
+    expect(
+      new Set(sent.map((entry) => JSON.stringify(entry))).size,
+      "two calls alike are two",
+    ).toBe(2);
+  });
+
+  test("goes ahead, recorded, when its report can't be queued", async () => {
+    const state: State = { up: true };
+    vi.stubGlobal("fetch", server(state, [], ALLOWED));
+    const { run, events, root } = setup(ALLOWED);
+    await run();
+    // Every queue folder becomes a file: nothing can be added to it.
+    for (const name of readdirSync(join(root, ".nodrail"), {
+      recursive: true,
+    })
+      .map(String)
+      .filter((each) => each.endsWith("spool.jsonl"))) {
+      const folder = dirname(join(root, ".nodrail", name));
+      rmSync(folder, { recursive: true, force: true });
+      writeFileSync(folder, "");
+    }
+    state.up = false;
+    const result = await run();
+    expect(result.denied).toBe(false);
+    expect(result.stderr).toContain("decision reporting failed");
+    expect(events().some(({ type }) => type === "run.unreachable")).toBe(true);
+  });
 
   test("goes ahead when only the access check goes unanswered, and the budget is still counted", async () => {
     const state: State = { up: true };
@@ -382,6 +485,121 @@ describe("a connected call the control plane can't answer", () => {
     expect(events().filter(({ type }) => type === "run.unreachable")).toEqual([
       expect.objectContaining({ entries: ["two-runs"] }),
     ]);
+  });
+
+  /** Copilot's patch, one call to the host, judged file by file. */
+  const patch = (...changes: readonly ("Add" | "Delete")[]) => ({
+    toolName: "apply_patch",
+    toolArgs: `*** Begin Patch\n${changes.map((change, n) => `*** ${change} File: ${n}.ts\n${change === "Add" ? "+x\n" : ""}`).join("")}*** End Patch\n`,
+  });
+  /** A file may be added, and nothing else done to one. */
+  const ADDS = `- required_engine_version: 11
+- rule: Add files
+  tool: files
+  operation: file.write
+  resource: { kind: file, match: any }
+  effect: allow
+${limit("  unreachable: allow\n")}`;
+
+  test.each([
+    ["Claude Code", undefined, call, ALLOWED],
+    ["Copilot", "copilot", patch("Add"), ADDS],
+  ] as const)(
+    "is recorded right after its action, in the one lock a busy run is waited for, on %s",
+    async (_label, host, input, policy) => {
+      const state: State = { up: true };
+      vi.stubGlobal("fetch", server(state, [], policy));
+      const { run, events, queued } = setup(policy);
+      const taken = async () => {
+        locks.length = 0;
+        expect((await run(input, host)).denied).toBe(false);
+        return locks.length;
+      };
+      const answered = await taken();
+      state.up = false;
+      expect(await taken()).toBe(answered);
+      expect(events().map(({ type }) => type)).toEqual([
+        "action",
+        "action",
+        "run.unreachable",
+      ]);
+      expect(queued("unanswered")).toHaveLength(1);
+    },
+  );
+
+  test("a hand-back whose step can't be recorded is denied, and not said to have gone ahead", async () => {
+    const policy = `- required_engine_version: 11
+- rule: Hand-backs
+  tool: ${HANDBACK_ACTION.tool}
+  operation: ${HANDBACK_ACTION.operation}
+  resource: { kind: tool, match: any }
+  effect: allow
+${limit("  unreachable: allow\n")}`;
+    const state: State = { up: true };
+    vi.stubGlobal("fetch", server(state, [], policy));
+    const { run, events, queued } = setup(policy);
+    const handback = (agent_id: string) =>
+      run({
+        ...call,
+        tool_name: "SubagentHandback",
+        tool_input: { message: "Done." },
+        agent_id,
+        agent_type: "qa",
+      });
+    expect((await handback("a1")).denied).toBe(false);
+    state.up = false;
+    const unanswered = () =>
+      events().filter(({ type }) => type === "run.unreachable");
+    ledger.fails = "step.finished";
+    onTestFinished(() => void (ledger.fails = null));
+    const failed = await handback("a2");
+    expect(failed.stdout).toContain("no space left");
+    expect(failed.denied).toBe(true);
+    expect(unanswered()).toEqual([]);
+    expect(queued("unanswered")).toEqual([]);
+
+    ledger.fails = null;
+    expect((await handback("a3")).denied).toBe(false);
+    expect(unanswered()).toHaveLength(1);
+    expect(queued("unanswered")).toHaveLength(1);
+  });
+
+  test.each([
+    ["passes whole", ["Add", "Add"], false, 2],
+    ["is denied for its second file", ["Add", "Delete"], true, 0],
+    ["is denied for its first file", ["Delete", "Add"], true, 0],
+  ] as const)(
+    "a Copilot patch that %s is recorded and told as what the host did",
+    async (_label, files, denied, told) => {
+      const state: State = { up: true };
+      vi.stubGlobal("fetch", server(state, [], ADDS));
+      const { run, events, queued } = setup(ADDS);
+      expect((await run(patch("Add"), "copilot")).denied).toBe(false);
+      state.up = false;
+      expect((await run(patch(...files), "copilot")).denied).toBe(denied);
+      expect(
+        events().filter(({ type }) => type === "run.unreachable"),
+      ).toHaveLength(told);
+      expect(queued("unanswered")).toHaveLength(told);
+      // The decisions say the same: none of a refused patch's files passed.
+      const verdicts = queued("decision")
+        .slice(1)
+        .map(({ item }) => (item as { verdict: string }).verdict);
+      expect(verdicts).toEqual(files.map(() => (denied ? "deny" : "allow")));
+    },
+  );
+
+  test("one denied at the end, as its budget's lease ran out, didn't go ahead", async () => {
+    const state: State = { up: true };
+    vi.stubGlobal("fetch", server(state, [], ALLOWED));
+    const { run, events, queued } = setup(ALLOWED);
+    await run();
+    state.accessDown = true;
+    state.expires = true;
+    const result = await run();
+    expect(result.stdout).toContain("lease expired before execution");
+    expect(events().some(({ type }) => type === "run.unreachable")).toBe(false);
+    expect(queued("unanswered")).toEqual([]);
   });
 
   test("goes ahead when the server is black-holed, and the breaker shortens the next call's wait", async () => {

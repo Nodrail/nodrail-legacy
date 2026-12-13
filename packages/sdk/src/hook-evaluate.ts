@@ -9,6 +9,7 @@ import type { HookConnection } from "./hook-connection.ts";
 import type { HookPolicy } from "./hook-policy.ts";
 import { answer, decideForHost, type HostEvent } from "./hook-host-event.ts";
 import { budgetExecution } from "./hook-budget-execution.ts";
+import { reportPatch } from "./hook-patch.ts";
 import {
   startNotice,
   telemetryRefusal,
@@ -16,13 +17,12 @@ import {
 } from "./hook-budget-standing.ts";
 import { releaseSubagentCalls, runLimitPlace } from "./hook-run-limit.ts";
 import {
-  deniesCall,
   touchSettling,
   touchTarget,
   type TouchTarget,
 } from "./hook-touches.ts";
 import { reportingHooks, reportingSink } from "./hook-reporting.ts";
-import { told, type Observed } from "./hook-telemetry.ts";
+import { type Observed } from "./hook-telemetry.ts";
 import { reachOf, type Reach } from "./hook-unreachable.ts";
 import { homedir } from "node:os";
 import { countedByServer } from "./coordination-rules.ts";
@@ -159,7 +159,7 @@ export async function evaluateHook(
   });
   const prepare = prepareCalls({
     run,
-    base: { ...base, observe, ...stops.options },
+    base: { ...base, observe, held: execution.held, ...stops.options },
     env,
     connected,
     watch,
@@ -277,35 +277,4 @@ async function stepRecorded(
     }),
   );
   return notice ? { ...recorded, stdout: notice } : recorded;
-}
-
-function reportPatch(
-  result: HookResult,
-  notices: Observed[],
-  observe: LocalHookOptions["observe"],
-) {
-  for (const item of notices)
-    observe?.(
-      deniesCall(result) && told(item.judged) === "allow"
-        ? deniedPatch(item, result)
-        : item,
-    );
-  return result;
-}
-
-function deniedPatch(item: Observed, result: HookResult): Observed {
-  const { decision } = item.judged;
-  return {
-    ...item,
-    judged: {
-      ...item.judged,
-      result,
-      decision: decision && {
-        ...decision,
-        outcome: "deny",
-        matchedRuleId: null,
-        explanation: "Another change in the same Copilot patch was denied.",
-      },
-    },
-  };
 }

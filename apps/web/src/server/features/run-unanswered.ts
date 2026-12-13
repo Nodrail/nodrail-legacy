@@ -3,5 +3,5 @@ import type { PendingFeature } from "./pending-feature";
 
 export const runUnanswered: PendingFeature = {
   name: RUN_UNANSWERED_FEATURE,
-  served: false,
+  served: true,
 };
