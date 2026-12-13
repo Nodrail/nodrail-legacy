@@ -1,3 +1,4 @@
+import type { UnansweredCalls } from "./unanswered-calls.ts";
 import {
   allow,
   allowQuietly,
@@ -67,9 +68,11 @@ export type LocalHookOptions = Identity & {
   /**
    * The control plane didn't answer and the call goes ahead past these
    * entries marked `unreachable: allow` (none: only its stop and pause went
-   * unconfirmed, within the grace); recorded before its action.
+   * unconfirmed, within the grace); recorded by `held` once the host's
+   * whole call is answered.
    */
   unanswered?: string[];
+  held?: UnansweredCalls;
   accessRefusal?: string;
   /** What `accessRefusal` is, for the control plane: states and ids only. */
   accessDenial?: HostDenial;

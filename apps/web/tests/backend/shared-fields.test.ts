@@ -437,6 +437,7 @@ describe("GET /runtime/capabilities", () => {
         "gate.query",
         "limit.calls",
         "evidence.keyed",
+        "run.unanswered",
       ],
     });
   });
