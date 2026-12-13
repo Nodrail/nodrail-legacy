@@ -5,6 +5,7 @@ import { connectionsFile, telemetrySettings } from "./connections.ts";
 import { launcher } from "./launcher.ts";
 import { REVISIONS_FILE, revisionsText } from "@nodrail/sdk/command-line";
 import { sha256 } from "../project/lockfile.ts";
+import { connectionFiles } from "./host-run.ts";
 import { agentRevisions } from "../project/workspace.ts";
 import type { Env } from "../config.ts";
 import type { CompiledContracts } from "../contracts/engine.ts";
@@ -89,9 +90,7 @@ export function teamFiles(input: {
         protectList(
           {
             inputs: input.inputs,
-            connectionFiles: input.setup.connections.flatMap(
-              (each) => each.files,
-            ),
+            connectionFiles: connectionFiles(input.setup.connections),
             pluginFolders: input.setup.plugins.map((each) => each.folder),
             jobFiles: jobFiles(root, input.setup),
             checkFiles: keyCheckFiles(root),

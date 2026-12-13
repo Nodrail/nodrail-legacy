@@ -27,7 +27,7 @@ export const connectRead = (
 export function connectFile(
   connect: Connect | null,
   revision: Revision,
-  projectId?: string,
+  { projectId, workspaceId }: { projectId?: string; workspaceId?: string } = {},
 ): DesiredFile | null {
   if (!connect) return null;
   const { decide, enforce } = connect;
@@ -41,6 +41,8 @@ export function connectFile(
           environment: connect.environment,
           credential: connect.credential,
           project_id: projectId,
+          // Only for what a deny names: the hook never sends it.
+          workspace_id: workspaceId,
           workspace_revision: revision.workspace,
           policy_digest: revision.policy,
           lock: `../${LOCK_FILE}`,

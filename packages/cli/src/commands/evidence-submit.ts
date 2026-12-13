@@ -2,12 +2,14 @@
 // GitHub Actions job, externally verified evidence for Cloud. It asks
 // Actions for an OIDC token whose audience is this workspace
 // (`<url>/w/<workspace>`) and posts the value with it; Cloud checks the
-// token against a verifier, ties the commit to the subject and validates
+// token against a verifier, ties the commit, or the key value the evidence
+// is declared about, to the subject and validates
 // the value against the published contract. Nothing here is a Nodrail
 // token. Retries send the same body, which Cloud answers idempotently.
 // Exit codes: 0 stored, 3 refused, 4 Cloud not reached.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import type { PolicyDocument } from "@nodrail/sdk";
 import { checkValue, PAYLOAD_BYTES } from "@nodrail/sdk/contracts";
 import { visible } from "../api.ts";
 import { resolveUrl } from "../config.ts";
@@ -23,6 +25,8 @@ import {
 } from "./ci-submit.ts";
 import { contractOf, parseEvidenceArgs, short } from "./evidence-shared.ts";
 import { policyHere } from "./policy-here.ts";
+import { projectIdIn } from "./workspace.ts";
+import { subjectKey, submittedSubject } from "../contracts/key-subject.ts";
 
 export { SUBMIT_EXIT };
 
@@ -72,29 +76,65 @@ type Answer = Refusal & {
   replayed?: boolean;
 };
 
+/** What the evidence is declared about: a key's value, and whose; or nothing. */
+function aboutOf(
+  io: Io,
+  document: PolicyDocument,
+  { name, subject, given }: { name: string; subject: string; given?: string },
+) {
+  const key = subjectKey(subject);
+  if (key === null) {
+    if (given !== undefined)
+      throw new UsageError(
+        `${name} is about a revision, the commit this job runs on; --for goes with evidence about a key.`,
+      );
+    return undefined;
+  }
+  const about = submittedSubject(io, document, { evidence: name, key, given });
+  return { ...about, project: projectIdIn(io.cwd) };
+}
+
+/** What to change, for a refusal about what the evidence is about. */
+const REFUSED: Record<string, string> = {
+  "key-mismatch":
+    "The value must be one the published key allows, and for a key with a branch: source the one the branch the job runs on gives.",
+  "policy-unpublished":
+    "The control plane has no published policy for this project in that environment, so it can't check the key: run nodrail apply in a project connected with decide: cloud, then run this job again.",
+  "subject-mismatch":
+    "The published evidence is about something else: run nodrail apply with this policy, then run this job again.",
+  "project-required":
+    "Several projects in this environment read it: give nodrail.yaml its id, so this says whose it is.",
+};
+
 /** What Cloud stored: the subject, validation state and issues by path. */
-function storedText(name: string, answer: Answer | null) {
+function storedText(
+  name: string,
+  answer: Answer | null,
+  about: { key: string; value: string } | undefined,
+) {
   const issues = answer?.issues?.length
     ? ` (${answer.issues.map((i) => `${i.path ?? "(value)"}: ${i.code}`).join(", ")})`
     : "";
   const replayed = answer?.replayed ? ", already stored" : "";
-  return `Stored ${name} for ${short(answer?.subject)}: ${answer?.validation ?? "?"}${issues}${replayed}, event ${answer?.id ?? "?"}.`;
+  return `Stored ${name} for ${about ? `${about.key} ${about.value}` : short(answer?.subject)}: ${answer?.validation ?? "?"}${issues}${replayed}, event ${answer?.id ?? "?"}.`;
 }
 
 /** What Cloud said, to the person; the exit code. */
 async function answered(
   response: Response,
-  name: string,
+  { name, about }: { name: string; about: ReturnType<typeof aboutOf> },
   io: Io,
   json: boolean,
 ) {
   const answer = (await response.json().catch(() => null)) as Answer | null;
   if (!response.ok) {
-    io.err(visible(refusedText(name, response.status, answer)));
+    const help = REFUSED[answer?.error?.code ?? ""];
+    const said = refusedText(name, response.status, answer);
+    io.err(visible(help ? `${said} ${help}` : said));
     return SUBMIT_EXIT.rejected;
   }
   if (json) io.out(JSON.stringify(answer, null, 2));
-  else io.out(visible(storedText(name, answer)));
+  else io.out(visible(storedText(name, answer, about)));
   return SUBMIT_EXIT.stored;
 }
 
@@ -103,7 +143,7 @@ export function parseSubmitArgs(rest: string[]) {
   const [name, extra] = positionals;
   if (!name || extra !== undefined || !values.result)
     throw new UsageError(
-      "Usage: nodrail evidence submit <name> --result <file> --workspace <id> -e <environment>",
+      "Usage: nodrail evidence submit <name> [--for <value>] --result <file> --workspace <id> -e <environment>",
     );
   return { name, values, result: values.result };
 }
@@ -115,6 +155,11 @@ export async function submitEvidence(
   const { workspace, environment, key } = target(values, io);
   const document = policyHere({ cwd: io.cwd, home: io.home, ...values });
   const contract = contractOf(document, name, "externally-verified");
+  const about = aboutOf(io, document, {
+    name,
+    subject: contract.subject,
+    given: values.for,
+  });
   const value = readValue(io, result);
   // Cloud validates again against the published contract; this says early.
   const checked = checkValue(contract.shape, value, PAYLOAD_BYTES.evidence);
@@ -133,6 +178,7 @@ export async function submitEvidence(
     commit: commitOf(io),
     contract: contract.contract,
     value,
+    subject: about,
   });
   const response = await postWithRetries(io, {
     url: `${url}/api/v1/evidence`,
@@ -147,5 +193,5 @@ export async function submitEvidence(
     );
     return SUBMIT_EXIT.unreachable;
   }
-  return answered(response, name, io, Boolean(values.json));
+  return answered(response, { name, about }, io, Boolean(values.json));
 }

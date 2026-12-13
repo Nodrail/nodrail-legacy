@@ -3,5 +3,5 @@ import type { PendingFeature } from "./pending-feature";
 
 export const limitCalls: PendingFeature = {
   name: LIMIT_CALLS_FEATURE,
-  served: false,
+  served: true,
 };

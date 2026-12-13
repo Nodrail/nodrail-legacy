@@ -1,7 +1,6 @@
 // What a policy needs of the control plane it is published to: one feature
 // per file, and a server that doesn't list one isn't given the policy. The
-// level 13 ones aren't read from any policy yet, so each is said to be
-// needed here.
+// level 13 ones are said to be needed here, whatever a policy says.
 import { afterEach, expect, test, vi } from "vitest";
 import { CONTROL_PLANE_FEATURES } from "@nodrail/sdk/protocol";
 import { unservedFeature } from "../src/setup/connect-features.ts";
@@ -64,7 +63,7 @@ test("a server that lists some of what a policy needs is refused for the rest", 
   ).toContain("it doesn't list limit.retry_after");
 });
 
-test("each refusal names its feature, and no server reads one yet", () => {
+test("each refusal names its feature, which isn't one every server reads", () => {
   for (const { feature, refusal } of NEEDED_FEATURES) {
     expect(refusal).toContain(`it doesn't list ${feature}`);
     expect(CONTROL_PLANE_FEATURES as readonly string[]).not.toContain(feature);

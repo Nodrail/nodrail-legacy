@@ -1,3 +1,4 @@
+import { reviewableLine } from "@nodrail/sdk/ledger";
 import {
   publishPolicy,
   rememberCurrentEnrollment,
@@ -32,7 +33,7 @@ import {
   WATCH_DETAIL,
 } from "../setup/enforced.ts";
 import { changesUserSettings, userSettingsOf } from "../setup/user-usage.ts";
-import { mark, planText } from "../setup/plan-text.ts";
+import { checkText, planText } from "../setup/plan-text.ts";
 import { auditLine, auditNotes, noManifestHint } from "../setup/audit-mode.ts";
 import { spawnSync } from "../spawn.js";
 
@@ -87,19 +88,15 @@ export async function plan(command: Command, proposed?: ProposedProject) {
   const { root, runtime, again } = target(command, "plan");
   const hint = proposed ? null : noManifestHint(root, io.home, io.env);
   if (hint) throw new CliError(hint);
-  const { result, live, active, revisionPending } = await enforcement(
-    command,
-    {
-      root,
-      home: io.home,
-      env: io.env,
-      runtime,
-      proposed,
-      usageTelemetry: usageFlag(values),
-      strict: values.strict === true,
-    },
+  const { result, live, active, revisionPending } = await enforcement(command, {
+    root,
+    home: io.home,
+    env: io.env,
+    runtime,
     proposed,
-  );
+    usageTelemetry: usageFlag(values),
+    strict: values.strict === true,
+  });
   const { audit, notes } = auditNotes(result, root, io.env);
   result.notes.push(...notes);
   command.print(
@@ -187,7 +184,7 @@ export async function apply(command: Command) {
   const { root, runtime, again } = target(command, "apply");
   if (values.json && !values.yes)
     throw new UsageError("`nodrail apply --json` needs --yes: it can't ask.");
-  const { place, reviewed } = await planAnswered(command, {
+  const planned = await planAnswered(command, {
     root,
     home: io.home,
     env: io.env,
@@ -195,7 +192,8 @@ export async function apply(command: Command) {
     usageTelemetry: usageFlag(values),
     strict: values.strict === true,
   });
-  const policy = await checkSetup(command, root, reviewed);
+  const checked = await checkSetup(command, planned);
+  const { policy, input: place, plan: reviewed } = checked;
   if (!values.json)
     command.say(
       planText(reviewed, {
@@ -244,6 +242,7 @@ type ApplyPlace = Place & {
   strict?: boolean;
   usageTelemetry?: boolean;
   usageUnasked?: boolean;
+  workspaceId?: string;
 };
 
 /**
@@ -259,19 +258,19 @@ async function planAnswered(command: Command, start: ApplyPlace) {
   if (writeInProgress(place)) holdProject(place, () => undefined);
   let reviewed = planSetup(place);
   const asking = reviewed.userUsage?.step;
-  if (asking?.action !== "ask") return { place, reviewed };
+  if (asking?.action !== "ask") return { input: place, plan: reviewed };
   if (io.interactive && !values.yes && !values.json) {
     const said = await io.ask(usageQuestion(asking.origin!));
     place = { ...place, usageTelemetry: /^y(es)?$/i.test(said.trim()) };
   } else place = { ...place, usageUnasked: true };
   reviewed = planSetup(place);
-  return { place, reviewed };
+  return { input: place, plan: reviewed };
 }
 
 async function applyRemotePolicy(
   command: Command,
   place: Place,
-  policy: Awaited<ReturnType<typeof checkSetup>>,
+  policy: Awaited<ReturnType<typeof checkSetup>>["policy"],
 ) {
   if (!policy.publish) {
     if (policy.enrolled)
@@ -315,19 +314,19 @@ async function connectionsStart(
   if (reviewed.connections.length === 0) return;
   const checks = await startChecks({ root, setup: reviewed, env: io.env });
   if (!values.json)
-    io.out(
+    command.say(
       [
         "",
         "Connections, started once to list their tools",
-        ...checks.map(
-          (check) => `  ${mark(check)} ${check.name}: ${check.detail}`,
-        ),
+        ...checks.map((check) => `  ${checkText(check)}`),
       ].join("\n"),
     );
   const failed = checks.filter((check) => !check.ok);
   if (failed.length > 0)
     throw new CliError(
-      `Nothing was changed: ${failed.map((check) => `${check.name} ${check.detail}`).join("; ")}.`,
+      reviewableLine(
+        `Nothing was changed: ${failed.map((check) => `${check.name} ${check.detail}`).join("; ")}.`,
+      ),
     );
 }
 

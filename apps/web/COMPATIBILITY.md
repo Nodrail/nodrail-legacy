@@ -57,21 +57,21 @@ The `SharedLimitsAndSignedAnswers` migration adds `active_calls`,
 `unanswered_calls` and `workspace_signing_keys`, and columns for evidence
 about a key to `contract_events`, `evidence_bindings` and
 `evidence_requirements`. It only adds, so it runs while the server before it
-is still serving, and that server reads and writes as it did afterwards. This
-server makes no decision from any of it.
+is still serving, and that server reads and writes as it did afterwards. Of
+it, this server decides only [limits that count calls](#run-limits-that-count-calls),
+from `active_calls`, and evidence about a key, from the columns.
 
 - **Run the migration before deploying this server.** Its retention and its
   coordination sweep read the new tables, and fail without them.
 - **To roll back, redeploy the server before it and leave the schema.** It
-  works on the new schema as it did on its own.
+  works on the new schema as it did on its own, with one exception: a policy
+  that reads externally verified evidence by key, age or count (below).
 - **Reverting the migration needs a maintenance window.** It runs in one
   transaction, which locks `contract_events`, the evidence tables and, at
   the end, `installations` and `workspaces` until it commits. It removes
   evidence about a key and the pins that read it, and leaves the older check
   on `contract_events` `NOT VALID`: it holds for every new row, and running
   the migration again replaces it.
-- A requirement published with a key, an age or a count is answered as not
-  found, so its gate stays closed: this server doesn't read them yet.
 
 An engine below level 13 refuses a rule file or a lock that asks for it, and
 its hook then blocks every call: update the CLI and the hook on each machine
@@ -115,6 +115,45 @@ the gate, and the hook's own run ledger no longer does.
   each machine: the server never has it, so the gate could never be met.
 - **To roll back the server,** take such gates out of the policy first. The
   server before this one doesn't count them, so the hook holds them.
+
+### Verified evidence by key, age and count
+
+This server lists `evidence.keyed`: it takes evidence about a key from a
+verifier, and answers for a gate that requires `externally-verified` evidence
+with `subject: key.<name>`, `max_age` or `count`.
+
+- **Don't roll the server back past the `SharedLimitsAndSignedAnswers`
+  migration while such a policy is live.** The server before it
+  (`@nodrail/sdk` 0.17) doesn't read the columns that hold the key, the age
+  and the count, so anything that asks it about such a requirement as about
+  a revision would be told it is met by the latest evidence alone. Publish a
+  policy without those requirements first. The server in between, with the
+  migration and without the feature, answers none of them, so their gates
+  stay closed.
+- During a rolling deploy, a hook that reaches an older server finds the
+  requirement unmet, and the deny says the control plane doesn't read it.
+- `apply` refuses to publish such a policy to a server that doesn't list the
+  feature.
+- `GET /api/v1/evidence/status` and `GET /api/v1/runtime/evidence/status`
+  take `feature=evidence.keyed` and, for a requirement about a key,
+  `key_value` in place of `subject`. The answer then carries `feature`. Asked
+  without it, such a requirement is `NOT_FOUND`, so a hook that doesn't read
+  them is never told it is met. `reason_code` may be `too_few`, or
+  `key_mismatch` when the latest result is from a job that may not speak for
+  the value as the key is declared now. Questions and answers about any other
+  requirement are as they were.
+- `POST /api/v1/evidence` takes `subject: { key, value, project }` for
+  evidence declared about a key, and may refuse with `key-mismatch`,
+  `project-required` or `policy-unpublished`. The stored answer's `subject`
+  is then `key.<name>`. A CLI from before this revision sends none, and is
+  refused (`subject-mismatch`): update the CLI in CI too.
+- Where a gate needs `externally-verified` evidence, `apply` also writes the
+  workspace's id to `.nodrail/connect.json` (`workspace_id`), for the command
+  a deny names. The hooks of 0.16.1 and 0.17.0 ignore it. A file without it
+  still works, and gains it on the next `apply`.
+- The control plane now runs a key's `branch:` expression, over the branch in
+  a CI token's `ref`, and its `pattern`, over a value a job states. Both are
+  the ones checked against the grammar when the policy was published.
 
 ## Evidence pinned to a local producer
 
@@ -191,9 +230,9 @@ drops `keys`, its check and its index; nothing of the issue key comes back.
 
 The control plane keeps only the key names the environment's live policy
 declares `share: cloud`, and checks each value's length and characters. It
-never runs a `branch:` expression or a `pattern`: it checks them against
-the grammar when a policy is published, and the hook and the CLI run
-them.
+checks a `branch:` expression and a `pattern` against the grammar when a
+policy is published, and the hook and the CLI run them. The control plane
+runs them only for [evidence about a key](#verified-evidence-by-key-age-and-count).
 
 ## One run limit
 
@@ -259,6 +298,54 @@ sessions | dispatches` says what it counts, implied by `per` when left
   are carried into it once, then deleted. A hook from before this revision
   can't see the new store: update every hook of a clone together. `nodrail dispatch` is now
   `nodrail leases list | release <ref> --confirm-ended`.
+
+## Run limits that count calls
+
+This server lists the feature `limit.calls`: it counts `count: calls` across
+a project or an environment, and takes a policy with a limit
+`across: machine`, which the hook counts. It needs no migration beyond
+`SharedLimitsAndSignedAnswers`. It still refuses `wait`.
+
+- The access check reads three more parameters. `calls` is the ids of the
+  limits a call matches, comma-separated and empty for none; `subagent` is
+  `sha256(<the host's id>)[0:32]`; `ended` is what an event ends of its
+  session's calls: `call`, `turn`, `subagent` or `session`. Nothing names
+  what the call runs.
+- It answers `calls_counted`, the limits named that it decided, unless one
+  is full (`run_limit`).
+- Each place is a row of `active_calls`, unique by installation, call and
+  limit, taken under the same lock as every limit's. It is held until its
+  hook says it ended, its session ends, or 10 minutes have passed.
+- **An older hook with this server** blocks every call under such a policy.
+  Below engine level 12 it refuses the policy, and one that knows the level
+  but not this change can't compile `count: calls` with `across: environment`.
+  With `across: project` this server refuses each of its tool calls
+  (`RULE_CHANGED`, told to update), as its silence could hide a call the
+  limit matches. Update the hooks before publishing such a limit.
+- **An older hook doesn't count `across: machine` in a connected project,**
+  if it knows the level but not this change. It leaves the limit to the
+  control plane, which leaves it to the hook, so nothing counts it and no
+  call is refused. No released version does this, only builds from source.
+  Update those before publishing a limit `across: machine`.
+- A call's place is counted and taken in one statement, the last before the
+  commit, under the limit's lock. A call that waits more than 1.2 s for it
+  gets 409 `LIMIT_BUSY`. While it waits it keeps one of its process's
+  database connections. Session and dispatch limits still answer 503,
+  which a hook takes for an outage and, with `unreachable: allow`, goes past. An older hook blocks the call on any 409,
+  with a message about access status instead of this one's.
+- `run_limit.holder.url` is the holding run's page in the console, when
+  `run` is only a digest. An older hook ignores it and shows the digest.
+- A request that only says what ended is refused (429) past 1,200 requests a
+  minute from its installation, not past 600 as others are.
+- Hosts on different versions of a policy never pass a limit together when
+  one counts it across their project and the other across the environment.
+  All server processes must have this change for that.
+- **This hook with an older server:** `apply` and `rules push` refuse to
+  publish the limit to a server that doesn't list `limit.calls`. If the
+  server is rolled back under a published one, it ignores `calls` and
+  answers no `calls_counted`, so the hook denies each call the limit matches.
+- **To roll back the server,** publish a policy without such limits first.
+  The rows left run out within 10 minutes.
 
 ## The step query
 

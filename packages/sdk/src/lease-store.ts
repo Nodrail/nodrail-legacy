@@ -19,7 +19,7 @@ import { keepDurations } from "./lease-durations.ts";
 import { LOCK_WAIT_MS } from "./ledger.ts";
 import { LockTakenOver } from "./lock-holder.ts";
 import { withProcessLock } from "./local-lock.ts";
-import { retryWhileOpen } from "./replace-file.ts";
+import { OPEN_MS, openElsewhere, retryWhileOpen } from "./replace-file.ts";
 import { sessionRef } from "./session-ref.ts";
 import { writeWhole } from "./write-whole.ts";
 import {
@@ -80,12 +80,17 @@ const identity = (file: string) => {
  * lock and the store is the one it read, so a writer that stalled past the
  * lock's cap never replaces what the one that took over wrote.
  */
-function write(file: string, leases: Lease[], fence: () => void) {
+function write(
+  file: string,
+  leases: Lease[],
+  fence: () => void,
+  openMs?: number,
+) {
   const replace = (step: () => void) =>
     retryWhileOpen(() => {
       fence();
       step();
-    });
+    }, openMs);
   if (!leases.length) return replace(() => rmSync(file, { force: true }));
   writeWhole(file, JSON.stringify({ leases }), replace);
 }
@@ -103,7 +108,10 @@ function changing<T>(
     ended?: Lease[];
   },
   keyLimits?: readonly KeyLimitOf[],
-  lockWait = LOCK_WAIT_MS,
+  {
+    lockWait = LOCK_WAIT_MS,
+    openMs,
+  }: { lockWait?: number; openMs?: number } = {},
 ) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = fileOf(directory);
@@ -126,8 +134,8 @@ function changing<T>(
         : [];
       const stored = [...read(file), ...carried];
       const { leases, result, ended } = change(stored);
-      if (leases) write(file, leases, fence);
-      else if (carried.length) write(file, stored, fence);
+      if (leases) write(file, leases, fence, openMs);
+      else if (carried.length) write(file, stored, fence, openMs);
       if (ended?.length) keepDurations(directory, ended, new Date());
       return result;
     },
@@ -369,7 +377,7 @@ export function admitLeases(directory: string, input: Admitting) {
       return { leases, result: { full, created } };
     },
     input.keyLimits,
-    input.lockWait,
+    { lockWait: input.lockWait },
   );
 }
 
@@ -422,7 +430,11 @@ export function renewLeases(
   );
 }
 
-/** Busy on every try: a hook that holds the lock this long is stuck. */
+/**
+ * Busy on every try: a hook that holds the lock this long is stuck. Open in
+ * another program on every try: something other than a hook reads the store,
+ * or it can't be written at all. The tries share the time one write has.
+ */
 const RELEASE_TRIES = 3;
 
 /**
@@ -464,8 +476,8 @@ function matcher(release: LeaseRelease) {
 
 /**
  * Gives leases back now, rather than when they run out; how many. A release
- * that finds the store busy tries again, as a missed one keeps its place
- * counted until it expires.
+ * that finds the store busy, or open elsewhere, tries again with the lock
+ * given up between, as a missed one keeps its place counted until it expires.
  */
 export function releaseLeases(
   directory: string,
@@ -493,12 +505,14 @@ export function releaseLeases(
           };
         },
         keyLimits,
+        { openMs: OPEN_MS / RELEASE_TRIES },
       );
     } catch (error) {
       if (
         attempt >= RELEASE_TRIES ||
         !(
           error instanceof LockTakenOver ||
+          openElsewhere(error) ||
           (error as Error).message.startsWith(BUSY)
         )
       )

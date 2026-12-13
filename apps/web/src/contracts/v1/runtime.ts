@@ -16,6 +16,12 @@ const MAX_DETAILS_BYTES = 8 * 1024;
 /** Per installation, across every server. A waiting hook polls 30 times. */
 export const RUNTIME_CALLS_PER_MINUTE = 600;
 
+/**
+ * For one that only says what ended, the same count goes on to this: each
+ * call that was let in can still give its place back.
+ */
+export const RUNTIME_ENDS_PER_MINUTE = 2 * RUNTIME_CALLS_PER_MINUTE;
+
 /** How long a permit can be used. Its only job is to be collected and spent. */
 export const PERMIT_TTL_SECONDS = 5;
 
