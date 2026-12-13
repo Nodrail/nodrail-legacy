@@ -12,6 +12,7 @@ import {
   type FileContract,
 } from "../../src/files/index";
 import { type CompiledContracts } from "../../src/shapes/compile";
+import { expectGrowth } from "../support/growth";
 import { contract, fixture, fixtures } from "./support";
 
 /** Where each artifact's fixtures sit in a project, and the issue each rejected one must give. */
@@ -470,23 +471,24 @@ describe("links", () => {
 });
 
 test("long ATX heading whitespace and link suffixes stay bounded", () => {
-  const title = `Decision${"\t".repeat(45_000)}detail#`;
-  const suffix = "#".repeat(80_000);
-  const started = performance.now();
-  const structure = readStructure(`## ${title}\n## Outcome ###`);
-  const link = unsafeLink(`../outside.md?${suffix}`, "README.md");
-  expect(performance.now() - started).toBeLessThan(100);
-  expect(structure.headings.map(({ text }) => text)).toEqual([
-    title,
-    "Outcome",
-  ]);
-  expect(link).toBe("points outside the project");
+  const title = (tabs: number, turn = 0) =>
+    `Decision${turn}${"\t".repeat(tabs)}detail#`;
+  const headed = (tabs: number, turn = 0) =>
+    `## ${title(tabs, turn)}\n## Outcome ###`;
+  const link = (size: number, turn = 0) =>
+    `../outside${turn}.md?${"#".repeat(size)}`;
+  const judge = (target: string) => unsafeLink(target, "README.md");
+  expect(
+    readStructure(headed(45_000)).headings.map(({ text }) => text),
+  ).toEqual([title(45_000), "Outcome"]);
+  expect(judge(link(80_000))).toBe("points outside the project");
+  expectGrowth({ size: 45_000, input: headed, run: readStructure });
+  expectGrowth({ size: 80_000, input: link, run: judge });
 });
 
 test("normalizes a contract root with a long internal or trailing run of separators", () => {
-  const slashes = "/".repeat(80_000);
-  const root = `docs${slashes}adr`;
-  const compiled: CompiledContracts = {
+  const root = (size: number, turn = 0) => `docs${"/".repeat(size)}adr${turn}`;
+  const compiled = (size: number, turn = 0): CompiledContracts => ({
     dialect: 1,
     digest: "",
     shapes: {},
@@ -496,16 +498,17 @@ test("normalizes a contract root with a long internal or trailing run of separat
         surface: "S07",
         digest: "",
         shape: null,
-        options: { root: `./${root}${slashes}`, max_bytes: null },
+        options: {
+          root: `./${root(size, turn)}${"/".repeat(size)}`,
+          max_bytes: null,
+        },
       },
     ],
     agents: {},
     consumers: [],
     surfaces: [],
     consumerIds: [],
-  };
-  const started = performance.now();
-  const actual = fileContracts(compiled)[0]?.root;
-  expect(performance.now() - started).toBeLessThan(100);
-  expect(actual).toBe(root);
+  });
+  expect(fileContracts(compiled(80_000))[0]?.root).toBe(root(80_000));
+  expectGrowth({ size: 80_000, input: compiled, run: fileContracts });
 });
