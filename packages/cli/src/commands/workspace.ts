@@ -50,20 +50,24 @@ const projectName = (root: string) => basename(realpathSync(root));
 
 const idOf = z.object({ id: z.uuid().optional() });
 
+/** The project's `id` in nodrail.yaml, when it has one. */
+export function projectIdIn(root: string): string | undefined {
+  try {
+    return idOf.parse(
+      parse(readFileSync(join(root, MANIFEST_FILE), "utf8")) ?? {},
+    ).id;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The project as the team view knows it: by the stable `id` in nodrail.yaml,
  * its name only for display. Without an id, two unrelated projects with the
  * same folder name would share one intended revision, so there is none.
  */
 function projectOf(root: string) {
-  let id: string | undefined;
-  try {
-    id = idOf.parse(
-      parse(readFileSync(join(root, MANIFEST_FILE), "utf8")) ?? {},
-    ).id;
-  } catch {
-    id = undefined;
-  }
+  const id = projectIdIn(root);
   if (!id)
     throw new CliError(
       `${MANIFEST_FILE} has no id, so the team view can't tell this project from another of the same name. Add \`id: ${randomUUID()}\` to it, lock and commit, then run this again.`,

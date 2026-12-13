@@ -30,6 +30,7 @@ import { ledgerDirectory, nodrailDirectory } from "@nodrail/sdk/hook-runs";
 import {
   CHECK_PRODUCER,
   EVIDENCE_RUN_PRODUCER,
+  localOnly,
   pinnedProducer,
 } from "@nodrail/sdk/ledger";
 import { compilePolicies } from "@nodrail/sdk/yaml";
@@ -82,15 +83,14 @@ export function evidenceNeeds(document: PolicyDocument | null) {
   );
 }
 
-/** Whether only Cloud can meet the requirement, or Cloud can help meet it. */
-const asksCloud = (producers: { class: string; verifier: string | null }[]) =>
-  producers.some((p) => p.class === "externally-verified");
+type Producers = { class: string; verifier: string | null }[];
+
+/** Whether Cloud can meet the requirement: never one only this machine judges. */
+const asksCloud = (need: EvidenceNeed, producers: Producers) =>
+  !localOnly(need) && producers.some((p) => p.class === "externally-verified");
 
 /** Whether local runtime-observed evidence can meet the requirement here. */
-const readsLocal = (
-  need: EvidenceNeed,
-  producers: { class: string; verifier: string | null }[],
-) =>
+const readsLocal = (need: EvidenceNeed, producers: Producers) =>
   need.authority !== "externally-verified" &&
   producers.some((p) => p.class === "runtime-observed");
 
@@ -106,7 +106,7 @@ function evidenceConfig(
 ): DesiredFile | null {
   if (
     !evidenceNeeds(effectiveDocument(effective)).some((n) =>
-      asksCloud(n.producers),
+      asksCloud(n.need, n.producers),
     )
   )
     return null;
@@ -377,7 +377,7 @@ export function accountablePlan(input: {
   const evidence: EvidenceLine[] = evidenceNeeds(document).map(
     ({ gate, index, need, producers }) => {
       const local = readsLocal(need, producers);
-      const cloud = asksCloud(producers);
+      const cloud = asksCloud(need, producers);
       const read = [
         ...(local ? [localProducer(need.evidence, producers)] : []),
         ...(cloud

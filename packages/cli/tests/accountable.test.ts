@@ -72,6 +72,32 @@ const VERIFIED = EVIDENCE(
   "[{ class: externally-verified, verifier: github-actions }]",
 );
 
+/** Evidence about an issue, which CI sends and the control plane holds. */
+const BY_KEY = (from: string) => `- required_engine_version: 13
+- contracts:
+    keys:
+      issue: { from: ${from}, share: cloud }
+    shapes:
+      approval:
+        properties:
+          status: { values: [approved, refused], report: true }
+    evidence:
+      approval:
+        shape: approval
+        producers: [{ class: externally-verified, verifier: ci }]
+        subject: key.issue
+- rule: Push
+  command: { prefix: git push }
+  effect: allow
+- gate: Approved before a push
+  id: approved
+  command: { prefix: git push }
+  requires:
+    - { evidence: approval, authority: externally-verified, subject: key.issue, max_age: 1h, count: 2 }
+  otherwise: deny
+`;
+const FROM_BRANCH = '["branch:([A-Z]+-\\\\d+)"]';
+
 /** The release team with this policy as its only import. */
 const withPolicy = (policy: string, runtime = "claude-code") => ({
   ...RESOURCES,
@@ -410,6 +436,129 @@ describe("plan and activation", () => {
       'Budget "Publications per run" (id publications): Enforced allowance',
     );
     expect(budget.out).toContain("! Activation fails locally");
+  });
+});
+
+describe("externally verified evidence about a key", () => {
+  const WORKSPACE = "6d1c2f0a-1111-4111-8111-111111111111";
+  const PROJECT = "7e2d3f1b-2222-4222-8222-222222222222";
+  const SHA = "a".repeat(40);
+
+  /** What a job with this environment sends, and what it prints. */
+  async function submitting(
+    policy: string,
+    env: Record<string, string>,
+    { flags = [], answer }: { flags?: string[]; answer?: Response } = {},
+  ) {
+    const files = withPolicy(policy);
+    const p = await locked({
+      ...files,
+      "nodrail.yaml": `${files["nodrail.yaml"]}id: ${PROJECT}\n`,
+      "result.json": JSON.stringify({ status: "approved" }),
+    });
+    const { fetcher, seen } = actionsFetch([
+      answer ??
+        Response.json({ id: "e1", subject: "key.issue", validation: "valid" }),
+    ]);
+    const io = fakeIo({
+      cwd: p.cwd,
+      home: p.home,
+      fetch: fetcher,
+      env: { ...p.env, ...ACTIONS_ENV, GITHUB_SHA: SHA, ...env },
+    });
+    const code = await io.run(
+      ...["evidence", "submit", "approval", "--result", "result.json"],
+      ...["--workspace", WORKSPACE, "-e", "production", ...flags],
+    );
+    const sent = seen.find((each) => each.url.endsWith("/api/v1/evidence"));
+    const body = sent && (JSON.parse(sent.init!.body as string) as object);
+    return { code, body, out: io.stdout(), err: io.stderr() };
+  }
+
+  test("a lock asks for engine level 13", async () => {
+    const p = await locked(withPolicy(BY_KEY(FROM_BRANCH)));
+    expect(p.read("nodrail.lock.yaml")).toMatch(/^engine: 13$/m);
+  });
+
+  test("the job's branch says which issue, and the project whose", async () => {
+    const { code, body, out } = await submitting(BY_KEY(FROM_BRANCH), {
+      GITHUB_REF: "refs/heads/feat/ENG-1-cart",
+    });
+    expect(code).toBe(SUBMIT_EXIT.stored);
+    expect(body).toMatchObject({
+      evidence: "approval",
+      commit: SHA,
+      subject: { key: "issue", value: "ENG-1", project: PROJECT },
+    });
+    expect(out).toContain("Stored approval for issue ENG-1");
+  });
+
+  test("--for says it, for a key no branch gives; else the environment does", async () => {
+    const policy = BY_KEY("[env:ISSUE]");
+    const given = await submitting(policy, {}, { flags: ["--for", "ENG-2"] });
+    expect(given.body).toMatchObject({ subject: { value: "ENG-2" } });
+    const read = await submitting(policy, { ISSUE: "ENG-3" });
+    expect(read.body).toMatchObject({ subject: { value: "ENG-3" } });
+  });
+
+  test("with no value, or one a key can't have, nothing is sent", async () => {
+    const policy = BY_KEY("[env:ISSUE]");
+    const none = await submitting(policy, {});
+    expect(none).toMatchObject({ code: 1, body: undefined });
+    expect(none.err).toContain("--for <value>");
+    const odd = await submitting(policy, {}, { flags: ["--for", "ENG 2"] });
+    expect(odd.body).toBeUndefined();
+    expect(odd.err).toContain("--for");
+  });
+
+  test("--for goes only with evidence about a key", async () => {
+    const about = await submitting(
+      VERIFIED.replaceAll("ci-tests", "approval"),
+      {},
+      { flags: ["--for", "ENG-1"] },
+    );
+    expect(about.body).toBeUndefined();
+    expect(about.err).toContain("approval is about a revision");
+  });
+
+  test("a refusal says what to change", async () => {
+    const refused = await submitting(
+      BY_KEY(FROM_BRANCH),
+      { GITHUB_REF: "refs/heads/ENG-1" },
+      {
+        answer: Response.json(
+          { error: { code: "key-mismatch" } },
+          { status: 422 },
+        ),
+      },
+    );
+    expect(refused.code).toBe(SUBMIT_EXIT.rejected);
+    expect(refused.err).toContain("Cloud refused approval: key-mismatch");
+    expect(refused.err).toContain("the branch the job runs on");
+    const unpublished = await submitting(
+      BY_KEY(FROM_BRANCH),
+      { GITHUB_REF: "refs/heads/ENG-1" },
+      {
+        answer: Response.json(
+          { error: { code: "policy-unpublished" } },
+          { status: 422 },
+        ),
+      },
+    );
+    expect(unpublished.err).toContain(
+      "has no published policy for this project",
+    );
+    expect(unpublished.err).toContain("nodrail apply");
+  });
+
+  test("contracts explain says who gives the value and whose clock it is", async () => {
+    const p = await locked(withPolicy(BY_KEY(FROM_BRANCH)));
+    const { out } = await p.run("contracts", "explain", "approved");
+    expect(out).toContain("about this run's issue, newer than 1h, 2 times");
+    expect(out).toContain(
+      "A key with a branch: source must be the one the job's signed token names; any other value is the job's word",
+    );
+    expect(out).toContain("received by the control plane in the last 1h");
   });
 });
 
