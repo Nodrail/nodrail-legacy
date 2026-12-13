@@ -7,7 +7,8 @@ import {
   type RuntimeScope,
 } from "@/server/db/context";
 import type { RequestTime } from "@/server/db/request-time";
-import { answer, bearerToken, readBody } from "@/server/http/api";
+import { answer, bearerToken, readBody, routeOf } from "@/server/http/api";
+import type { Asked } from "@/server/log";
 
 /**
  * Every runtime endpoint: authenticate, check scope, run, answer in one shape.
@@ -17,7 +18,12 @@ export function runtimeRoute<Params = object>(
   scope: RuntimeScope | readonly RuntimeScope[],
   handler: (
     context: RuntimeContext,
-    call: { body: unknown; request: NextRequest; params: Params },
+    call: {
+      body: unknown;
+      request: NextRequest;
+      params: Params;
+      asked: Asked;
+    },
   ) => Promise<unknown>,
   {
     mode,
@@ -40,8 +46,9 @@ export function runtimeRoute<Params = object>(
   return (
     request: NextRequest,
     segment: { params: Promise<Params> },
-  ): Promise<NextResponse> =>
-    answer("Host API", async () => {
+  ): Promise<NextResponse> => {
+    const route = routeOf(request);
+    const run = async (requestId: string) => {
       const within = time?.(request);
       const token = bearerToken(request);
       const body = await readBody(request, MAX_RUNTIME_BODY_BYTES);
@@ -49,7 +56,13 @@ export function runtimeRoute<Params = object>(
       return withRuntime(
         token,
         scope,
-        (context) => handler(context, { body, request, params }),
+        (context) =>
+          handler(context, {
+            body,
+            request,
+            params,
+            asked: { route, requestId },
+          }),
         {
           mode,
           ends: ends?.(request),
@@ -58,5 +71,7 @@ export function runtimeRoute<Params = object>(
             turn?.(request, { ...place, time: within }),
         },
       );
-    });
+    };
+    return answer("Host API", run, route);
+  };
 }

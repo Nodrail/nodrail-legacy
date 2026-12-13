@@ -227,6 +227,28 @@ describe("what the hook queues", () => {
         keys: { issue: "ENG-7" },
       },
     });
+    // Text no database holds is written as text one does, not left out.
+    const odd = decisionItem(
+      {
+        ...observed,
+        judged: allowedWrite("a\0\ud83d\u{1f600}", { "k\0": "\udc00" }, {
+          outcome: "allow",
+          matchedRuleId: null,
+          explanation: "a\0",
+        } as never),
+      },
+      {
+        host: "claude-code",
+        document,
+        policyDigest: null,
+        includeArguments: true,
+      },
+    );
+    expect(odd).toMatchObject({
+      resource: { id: "a\u2400\ufffd\u{1f600}" },
+      params: { "k\u2400": "\ufffd" },
+      reason: "a\u2400",
+    });
     // A refusal before the call was described has nothing to record.
     expect(
       decisionItem(
@@ -539,6 +561,8 @@ type Seen = { path: string; body: any };
 function controlPlane(
   options: {
     failFirst?: number;
+    /** It works, but fails on any request this is true of. */
+    failOn?: (body: any) => boolean;
     refuse?: string[];
     features?: string[] | null;
   } = {},
@@ -563,6 +587,7 @@ function controlPlane(
       failures -= 1;
       return new Response("{}", { status: 503 });
     }
+    if (options.failOn?.(body)) return new Response("{}", { status: 503 });
     if (path.endsWith("/decisions"))
       return Response.json({
         results: body.decisions.map((item: { idempotency_key: string }) => {
@@ -754,6 +779,44 @@ describe("the sender", () => {
           ? "Pair NODRAIL_URL"
           : "another or unbound destination",
       );
+    },
+  );
+
+  // The server's gates read a run in the order its reports arrive.
+  test.each(["qa", "reviewer", "dev"])(
+    "a fault on one step alone (%s's) lets nothing past it: the order is kept",
+    async (failing) => {
+      const agents = ["qa", "reviewer", "dev"];
+      const { folder, file } = queueFolder([
+        ...agents.map((agent) => ({
+          type: "step",
+          item: { run: { key: "r" }, step: { id: agent, agent } },
+        })),
+        item("k:1"),
+        { type: "outcome", key: "k:1", outcome: "success" },
+      ]);
+      let faulty = true;
+      const took: string[] = [];
+      const plane = controlPlane({
+        failOn: (body) => {
+          const agent = body.step?.agent;
+          if (faulty && agent === failing) return true;
+          if (agent && !took.includes(agent)) took.push(agent);
+          return false;
+        },
+      });
+      await sendDecisionQueue(folder, file, env, plane.send);
+      expect(took).toEqual(agents.slice(0, agents.indexOf(failing)));
+      expect([...plane.rows.keys()]).toEqual([]);
+      expect(queued(folder)).toHaveLength(5);
+      expect(readStatus(folder)?.error).toBe("The control plane answered 503");
+
+      faulty = false;
+      await sendDecisionQueue(folder, file, env, plane.send);
+      expect(took).toEqual(agents);
+      expect([...plane.rows.keys()]).toEqual(["k:1"]);
+      expect(queued(folder)).toEqual([]);
+      expect(readStatus(folder)).toMatchObject({ sent: 5, rejected: 0 });
     },
   );
 

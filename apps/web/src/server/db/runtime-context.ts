@@ -5,12 +5,7 @@ import {
   RUNTIME_ENDS_PER_MINUTE,
 } from "@/contracts/v1/runtime";
 import { matchesDigest } from "@/server/security/secrets";
-import {
-  AppError,
-  RecordedAccessDenial,
-  transaction,
-  workspaceForPrefix,
-} from "./context";
+import { AppError, transaction, workspaceForPrefix } from "./context";
 import type { RequestTime } from "./request-time";
 
 /**
@@ -242,7 +237,7 @@ async function decided<T>(
       time?.commit();
       return { value };
     } catch (error) {
-      if (error instanceof RecordedAccessDenial) return { error };
+      if (error instanceof AppError && error.commits) return { error };
       throw error;
     }
   });
