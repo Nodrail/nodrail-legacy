@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { expectGrowth } from "../../sdk/tests/support/growth.ts";
 import {
   ApiError,
   isUuid,
@@ -62,9 +63,10 @@ describe("withoutTrailingSlashes", () => {
   });
 
   test("takes time in proportion to the URL, however many slashes", () => {
-    const long = `${"/".repeat(200_000)}x`;
-    const started = performance.now();
-    withoutTrailingSlashes(long);
-    expect(performance.now() - started).toBeLessThan(200);
+    expectGrowth({
+      size: 200_000,
+      input: (slashes, turn) => `${"/".repeat(slashes)}x${turn}`,
+      run: withoutTrailingSlashes,
+    });
   });
 });
