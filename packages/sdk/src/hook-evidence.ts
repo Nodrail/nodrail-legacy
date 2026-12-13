@@ -8,26 +8,52 @@ import { readEvidence, type EvidenceEvent } from "./evidence.ts";
 import {
   readRemoteConfig,
   remoteStatuses,
+  type RemoteAsk,
   type RemoteConfig,
 } from "./evidence-remote.ts";
-import { ledgerDirectory, type Environment } from "./ledger.ts";
+import { DEFAULT_CONTROL_PLANE_URL } from "./connect-schema.ts";
+import { currentKeys } from "./hook-keys.ts";
+import { sharedKeys, sourceKind, type KeyValues } from "./keys.ts";
+import { ledgerDirectory, runKey, type Environment } from "./ledger.ts";
 import {
   judgeToolCall,
   parseEvent,
   type LocalHookOptions,
 } from "./local-hook.ts";
 import { evidenceOf, isAccountable, type PolicyDocument } from "./policies.ts";
+import { keysOf } from "./policy-schema.ts";
 import { subjectReader } from "./run-steps.ts";
 import {
+  byHistory,
   localOnly,
   type EvidenceReader,
   type RemoteStatus,
+  type SubmitTo,
 } from "./run-evidence.ts";
 import type { EvidenceNeed } from "./accountable-document.ts";
 
 const hasEvidence = (document: PolicyDocument) =>
   isAccountable(document) &&
   document.gates.some((gate) => evidenceOf(gate).length > 0);
+
+/**
+ * What a deny names for a verifier's job: the workspace and environment, and
+ * the keys some `branch:` source gives, which the job's own branch decides.
+ */
+const submitTo = (
+  document: PolicyDocument,
+  config: RemoteConfig | null,
+): SubmitTo => ({
+  url:
+    config && config.url !== DEFAULT_CONTROL_PLANE_URL ? config.url : undefined,
+  workspaceId: config?.workspaceId,
+  environment: config?.environment,
+  branchKeys: new Set(
+    Object.entries(keysOf(document)).flatMap(([name, { from }]) =>
+      from.some((source) => sourceKind(source) === "branch") ? [name] : [],
+    ),
+  ),
+});
 
 /** Local events, read at most once per evidence. */
 function localReader(ledger: string | null) {
@@ -67,8 +93,8 @@ function ledgerOf(cwd: string, env: Environment) {
 
 /**
  * The unmet evidence requirements Cloud may answer: those of the gates
- * that cover the call, except one read by key, age or count, which Cloud's
- * answer couldn't meet.
+ * that cover the call, except one that reads by key, age or count what
+ * only this machine records.
  */
 export const remoteAsks = (
   gates: readonly {
@@ -80,7 +106,7 @@ export const remoteAsks = (
   gates.flatMap((gate) =>
     gate.applies
       ? (gate.evidence ?? []).flatMap(({ index, need }) =>
-          localOnly(need) ? [] : [{ gate: gate.id, index }],
+          localOnly(need) ? [] : [{ gate: gate.id, index, need }],
         )
       : [],
   );
@@ -99,13 +125,18 @@ export async function hookEvidence(
   const cwd = nonEmptyText(event?.cwd) ?? process.cwd();
   const ledger = ledgerOf(cwd, input.env);
   const local = localReader(ledger);
-  const found = new Map<string, RemoteStatus>();
-  const reader: EvidenceReader = {
-    local,
-    remote: (gate, index) => found.get(`${gate}#${index}`) ?? null,
-  };
+  const found = new Map<string, { status: RemoteStatus; value?: string }>();
   const config =
     input.config === undefined ? configOf(input.file, input.env) : input.config;
+  const reader: EvidenceReader = {
+    local,
+    submitTo: submitTo(options.document, config),
+    // An answer counts only for the key value it was asked about.
+    remote: (gate, index, value) => {
+      const answer = found.get(`${gate}#${index}`);
+      return answer && answer.value === value ? answer.status : null;
+    },
+  };
   if (!config || !ledger || event?.hook_event_name !== "PreToolUse")
     return reader;
   const revision = subjectReader(options.document, cwd);
@@ -120,13 +151,53 @@ export async function hookEvidence(
   });
   const unmet = remoteAsks(decision?.gates ?? []);
   if (!unmet.length) return reader;
-  const subject = revision?.();
-  if (!subject) return reader;
-  const answers = await remoteStatuses(
-    config,
-    unmet.map((ask) => ({ ...ask, subject })),
-    { ledger, now: options.now },
-  );
-  for (const [key, status] of answers) found.set(key, status);
+  const keys = keysAsked(unmet, { event, cwd, env: input.env, ...options });
+  const asks = unmet.flatMap(({ gate, index, need }): RemoteAsk[] => {
+    if (need.subject !== "revision") {
+      const value = keys[need.subject.slice("key.".length)];
+      return value ? [{ gate, index, value, history: true }] : [];
+    }
+    const subject = revision?.();
+    return subject ? [{ gate, index, subject, history: byHistory(need) }] : [];
+  });
+  const answers = await remoteStatuses(config, asks, {
+    ledger,
+    now: options.now,
+  });
+  for (const { gate, index, value } of asks) {
+    const status = answers.get(`${gate}#${index}`);
+    if (status) found.set(`${gate}#${index}`, { status, value });
+  }
   return reader;
+}
+
+/**
+ * This run's values of the keys the requirements read, as the call will
+ * find them pinned; only those declared `share: cloud`, which may leave the
+ * machine. None when the run can't be named: the requirement stays unmet.
+ */
+function keysAsked(
+  asks: readonly { need: EvidenceNeed }[],
+  call: {
+    event: Record<string, unknown>;
+    cwd: string;
+    env: Environment;
+    document: PolicyDocument;
+  },
+): KeyValues {
+  if (!asks.some(({ need }) => need.subject !== "revision")) return {};
+  const keys = keysOf(call.document);
+  try {
+    const run = runKey(
+      call.cwd,
+      nonEmptyText(call.event.session_id),
+      call.env,
+      { pin: false },
+    );
+    return run
+      ? sharedKeys(currentKeys(call.cwd, run, call.env, keys), keys)
+      : {};
+  } catch {
+    return {};
+  }
 }

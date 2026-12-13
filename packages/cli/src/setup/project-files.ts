@@ -16,16 +16,15 @@ export function setupFiles(
   files: DesiredFile[],
   setup: Pick<ProjectSetup, "connect" | "id" | "jobs" | "tested">,
   revision: Revision,
-  locked: boolean,
+  { locked, workspaceId }: { locked: boolean; workspaceId?: string },
 ) {
   // Without a locked policy there is none to write, nor jobs to run.
   if (!locked)
     return files.filter((file) => !file.path.startsWith(".nodrail/"));
-  const connection = connectFile(
-    setup.connect,
-    revision,
-    setup.id ?? undefined,
-  );
+  const connection = connectFile(setup.connect, revision, {
+    projectId: setup.id ?? undefined,
+    workspaceId,
+  });
   const project = [
     ...(connection ? [connection] : []),
     ...jobWorkflows(setup, VERSION),

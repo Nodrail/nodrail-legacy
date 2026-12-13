@@ -188,6 +188,25 @@ describe("evidence in nodrail.yaml", () => {
   });
 });
 
+test("nodrail.yaml's evidence about a key that only a verifier sends needs level 13", async () => {
+  const keyed = (producers: string) =>
+    locked({
+      ...WITH,
+      "nodrail.yaml": `${WITH["nodrail.yaml"]}keys:
+  issue: { from: [env:ISSUE], share: cloud }
+`.replace(
+        EVIDENCE,
+        `${EVIDENCE}  approval:
+    shape: ci-result
+    subject: key.issue
+    producers: ${producers}
+`,
+      ),
+    });
+  const p = await keyed("[{ class: externally-verified, verifier: ci }]");
+  expect(p.read("nodrail.lock.yaml")).toMatch(/^engine: 13$/m);
+});
+
 describe("contracts explain evidence:<name>", () => {
   const expected = [
     "evidence:ci-tests (S05, enforced by the hook, engine level 5): evidence",

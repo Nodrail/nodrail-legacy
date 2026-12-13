@@ -31,8 +31,7 @@ import { commitAll, scratchRepo } from "./support/hook-answers.ts";
 
 /** The reason without the command that produces the evidence (tested in keyed-evidence.test.ts). */
 const evidenceShortfall = (...args: Parameters<typeof shortfallWithRemedy>) =>
-  shortfallWithRemedy(...args)?.replace(/; (run |CI submits it: ).*$/, "") ??
-  null;
+  shortfallWithRemedy(...args)?.replace(/; (run |a person ).*$/, "") ?? null;
 
 // These tests build real git repositories; spawning git is slow on Windows
 // runners, far past the default 5 s, though nothing hangs.
@@ -243,6 +242,20 @@ describe("Cloud's answers in the hook", { timeout: GIT_TESTS }, () => {
       token: "tok",
       workspaceRevision: "r",
     });
+    // Its address must be a plain host name, as connect.url's.
+    writeFileSync(
+      file,
+      JSON.stringify({ url: "https://x$(id).test", workspace_revision: "r" }),
+    );
+    expect(readRemoteConfig(file, { NODRAIL_TOKEN: "tok" })).toBeNull();
+    // What is used is its origin, never the text as written.
+    for (const path of ["", "/", "/;id;/..", "/$(id)/.."]) {
+      const url = `https://N.example:443${path}`;
+      writeFileSync(file, JSON.stringify({ url, workspace_revision: "r" }));
+      expect(readRemoteConfig(file, { NODRAIL_TOKEN: "tok" })?.url).toBe(
+        "https://n.example",
+      );
+    }
     // A rule file with no evidence never reads any.
     expect(
       await hookEvidence(
@@ -335,7 +348,7 @@ describe("why evidence falls short", { timeout: GIT_TESTS }, () => {
     ["invalid", "is invalid"],
     ["where_unmet", "doesn't meet the where conditions"],
     ["error", "Cloud couldn't confirm ci-tests"],
-    ["unpublished", "isn't published"],
+    ["unpublished", "can't read this requirement"],
     ["unauthorized", "read scope"],
     ["offline", "couldn't be reached"],
     ["something-new", "Cloud couldn't confirm ci-tests"],
@@ -344,6 +357,23 @@ describe("why evidence falls short", { timeout: GIT_TESTS }, () => {
     expect(
       evidenceShortfall(verified, where, reading({ reason_code: code })),
     ).toContain(words);
+  });
+
+  test("evidence about a revision names the workflow, the commit and the exact command", () => {
+    const verified = { ...need, authority: "externally-verified" as const };
+    const read = reading({ reason_code: "no_event" });
+    const submitTo = {
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      environment: "production",
+    };
+    expect(
+      shortfallWithRemedy(verified, where, {
+        ...read,
+        evidence: { ...read.evidence, submitTo },
+      }),
+    ).toBe(
+      "no ci-tests for this revision; a person starts the verifier's workflow on this commit, which runs: nodrail evidence submit ci-tests --result <file> --workspace 11111111-1111-4111-8111-111111111111 -e production",
+    );
   });
 
   test("a met answer from Cloud meets a runtime-observed requirement too; without a reader, unmet", () => {

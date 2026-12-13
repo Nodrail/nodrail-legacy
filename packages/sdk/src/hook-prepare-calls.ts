@@ -104,6 +104,7 @@ export function prepareCalls(input: {
     env,
   );
   return async (event) => {
+    input.execution.part();
     // Dispatch leases are taken before the rules: until the call is
     // decided, an exception gives them back, so none leaks a slot.
     let claims: string[] | undefined;

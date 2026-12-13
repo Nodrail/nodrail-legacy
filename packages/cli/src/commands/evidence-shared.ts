@@ -9,6 +9,7 @@ const options = {
   policy: { type: "string" },
   result: { type: "string" },
   key: { type: "string" },
+  for: { type: "string" },
   workspace: { type: "string" },
   environment: { type: "string", short: "e" },
   url: { type: "string" },

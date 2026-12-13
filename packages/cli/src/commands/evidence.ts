@@ -59,7 +59,7 @@ export { SUBMIT_EXIT } from "./evidence-submit.ts";
 
 export const EVIDENCE_USAGE = `Usage:
   nodrail evidence run <name> [--policy <file>] -- <command> [args…]
-  nodrail evidence submit <name> --result <file> --workspace <id> -e <environment> [--key <k>] [--policy <file>] [--url <url>]
+  nodrail evidence submit <name> --result <file> --workspace <id> -e <environment> [--for <value>] [--key <k>] [--policy <file>] [--url <url>]
   nodrail evidence show <name> [--policy <file>] [--json]`;
 
 type Reading = {
@@ -166,9 +166,7 @@ async function run(
     );
   const key = subjectKey(contract.subject);
   // A result about a key is about this run's value, read before it runs.
-  const about = key
-    ? keySubject(io, document, { evidence: name, key })
-    : null;
+  const about = key ? keySubject(io, document, { evidence: name, key }) : null;
   const ledger = ledgerDirectory(io.cwd, io.env);
   const folder = mkdtempSync(join(tmpdir(), "nodrail-evidence-"));
   const out = join(folder, "result.json");

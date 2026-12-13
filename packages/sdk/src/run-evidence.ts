@@ -18,6 +18,7 @@ import type { EvidenceNeed } from "./policies.ts";
 import { unreadableRevision } from "./run-receipts.ts";
 import { satisfiesAuthority } from "./shapes/authority.ts";
 import { matchWhere } from "./shapes/validate.ts";
+import { EVIDENCE_KEYED_FEATURE } from "./evidence-feature.ts";
 import { sinceMs } from "./step-query.ts";
 
 /**
@@ -25,7 +26,8 @@ import { sinceMs } from "./step-query.ts";
  * `GET /api/v1/evidence/status` body as Cloud sends it (`EvidenceStatusDto`).
  * `reason_code` is Cloud's (`met`, `no_event`, `verifier_revoked`…), or
  * one this side sets when there was no answer: `offline`, `unauthorized`,
- * `unpublished` or `error`.
+ * `unpublished`, `unsupported` (it doesn't read evidence by key, age or
+ * count) or `error`.
  */
 export type RemoteStatus = {
   met: boolean;
@@ -40,8 +42,24 @@ export type RemoteStatus = {
 export type EvidenceReader = {
   /** Local events of one evidence, in the order recorded. */
   local(name: string): EvidenceEvent[];
-  /** Cloud's answer for a gate's requirement, or null when not asked. */
-  remote(gate: string, index: number): RemoteStatus | null;
+  /**
+   * Cloud's answer for a gate's requirement about `value`, this run's key
+   * value when the requirement reads one, or null when not asked.
+   */
+  remote(gate: string, index: number, value?: string): RemoteStatus | null;
+  /** Where a verifier sends evidence, for the command a deny names. */
+  submitTo?: SubmitTo;
+};
+
+/**
+ * The workspace's id and the environment, the control plane's address when it
+ * isn't the one a job sends to by default, and the keys a branch gives.
+ */
+export type SubmitTo = {
+  url?: string;
+  workspaceId?: string;
+  environment?: string;
+  branchKeys?: ReadonlySet<string>;
 };
 
 const short = (digest: string) => digest.replace(/^sha256:/, "").slice(0, 12);
@@ -49,32 +67,46 @@ const short = (digest: string) => digest.replace(/^sha256:/, "").slice(0, 12);
 /** The words for a code Cloud gave (its `evidenceReasons`); never a value. */
 const REASONS: Record<
   string,
-  (need: EvidenceNeed, status: RemoteStatus) => string
+  (need: EvidenceNeed, status: RemoteStatus, words: string) => string
 > = {
   subject_unknown: () => "the current revision can't be read",
-  no_event: (need) => `no ${need.evidence} for this revision`,
+  no_event: (need, _status, words) =>
+    `no ${need.evidence} ${words}${need.max_age ? ` newer than ${need.max_age}` : ""}`,
   authority: (need) => `${need.evidence} here is below ${need.authority}`,
-  producer_not_allowed: (need) =>
-    `the latest ${need.evidence} for this revision comes from a verifier this requirement doesn't accept`,
+  producer_not_allowed: (need, _status, words) =>
+    `the latest ${need.evidence} ${words} comes from a verifier this requirement doesn't accept`,
   verifier_revoked: (_need, { verifier }) =>
     `the verifier${verifier ? ` ${verifier.name}` : ""} was revoked${verifier?.revoked_at ? ` on ${verifier.revoked_at.slice(0, 10)}` : ""}; its evidence no longer counts`,
   contract_mismatch: (need) =>
     `the latest ${need.evidence} was validated against another revision of its contract; run the producer again under the published contract`,
-  invalid: (need) => `the latest ${need.evidence} for this revision is invalid`,
-  where_unmet: (need) =>
-    `the latest ${need.evidence} for this revision doesn't meet the where conditions`,
-  unpublished: () =>
-    "this workspace revision isn't published, so Cloud can't answer for it",
+  invalid: (need, _status, words) =>
+    `the latest ${need.evidence} ${words} is invalid`,
+  where_unmet: (need, _status, words) =>
+    `the latest ${need.evidence} ${words} doesn't meet the where conditions`,
+  too_few: (need, _status, words) =>
+    `fewer than ${need.count} passing ${need.evidence} in a row ${words}${need.max_age ? ` in the last ${need.max_age}` : ""}`,
+  key_mismatch: (need, _status, words) =>
+    `the latest ${need.evidence} ${words} is from a job that can't speak for it as the key is declared now`,
+  unpublished: () => "the control plane can't read this requirement",
+  unsupported: () =>
+    `this control plane doesn't read evidence by key, age or count (it doesn't list ${EVIDENCE_KEYED_FEATURE})`,
   unauthorized: () => "the token can't read evidence (it needs the read scope)",
   offline: () => "Cloud couldn't be reached",
 };
 
-function remoteReason(need: EvidenceNeed, status: RemoteStatus | null) {
+function remoteReason(
+  need: EvidenceNeed,
+  status: RemoteStatus | null,
+  subject: Subject,
+) {
   if (!status)
     return `${need.evidence} is ${need.authority}, which only Cloud can confirm, and this hook has no Cloud connection to ask`;
   const code = status.reason_code;
   const words = Object.hasOwn(REASONS, code) ? REASONS[code] : undefined;
-  return words?.(need, status) ?? `Cloud couldn't confirm ${need.evidence}`;
+  return (
+    words?.(need, status, wordsFor(need, subject)) ??
+    `Cloud couldn't confirm ${need.evidence}`
+  );
 }
 
 /** Whether the event is about the subject the requirement reads now. */
@@ -226,18 +258,62 @@ export function evidenceRemedy(
   need: EvidenceNeed,
   contract: Pick<EvidenceContract, "producers"> | undefined,
 ): string {
-  if (need.authority === "externally-verified")
-    return `CI submits it: nodrail evidence submit ${need.evidence} --result <file> --workspace <id> -e <environment>`;
   if (pinnedProducer(contract) === CHECK_PRODUCER)
     return `run check ${need.evidence}: call the MCP tool nodrail_run_check with name ${need.evidence} (a person enables it with nodrail mcp --allow-checks)`;
   return `run nodrail evidence run ${need.evidence} -- <its command>`;
 }
 
-/** Read by key, age or count: only this machine's events can say. */
-export const localOnly = (need: EvidenceNeed) =>
+/** The control plane said nothing about the evidence: sending it again can't help. */
+const NO_ANSWER = new Set(["offline", "error", "unauthorized"]);
+
+/**
+ * Who sends evidence only a verifier may, and the command its job runs. A
+ * job alone can run it, so a person starts the workflow; for a key read from
+ * a branch, on that branch, the only one that may speak for the value.
+ */
+function submitRemedy(need: EvidenceNeed, subject: Subject, to: SubmitTo) {
+  const { url, workspaceId, environment, branchKeys } = to;
+  const about = subject.kind === "key" ? ` --for ${subject.value}` : "";
+  const on =
+    subject.kind !== "key"
+      ? "on this commit"
+      : `${branchKeys?.has(subject.key) ? "on the branch of" : "for"} ${subject.key} ${subject.value}`;
+  const find = [
+    ...(workspaceId ? [] : ["nodrail whoami --json says the workspace's id"]),
+    ...(environment
+      ? []
+      : ["the environment is the one the policy is published to"]),
+  ].join("; ");
+  return `a person starts the verifier's workflow ${on}, which runs: nodrail evidence submit ${need.evidence}${about} --result <file> --workspace ${workspaceId ?? "<id>"} -e ${environment ?? "<environment>"}${url ? ` --url ${url}` : ""}${find ? ` (${find})` : ""}`;
+}
+
+/** What to do about an externally-verified requirement, by Cloud's answer. */
+function verifiedRemedy(
+  need: EvidenceNeed,
+  subject: Subject,
+  reason: string | undefined,
+  to: SubmitTo,
+) {
+  if (reason === "unpublished") return "a person publishes it: nodrail apply";
+  if (reason === "unsupported")
+    return "a person upgrades the control plane, then runs nodrail apply";
+  if (reason === undefined || NO_ANSWER.has(reason))
+    return "a person checks the connection: nodrail status";
+  return submitRemedy(need, subject, to);
+}
+
+/** Read by key, age or count, not as the latest about this revision. */
+export const byHistory = (need: EvidenceNeed) =>
   need.subject !== "revision" ||
   need.count !== undefined ||
   need.max_age !== undefined;
+
+/**
+ * Read by key, age or count from what this machine records: only its own
+ * events can say. An externally-verified one is the control plane's.
+ */
+export const localOnly = (need: EvidenceNeed) =>
+  byHistory(need) && need.authority !== "externally-verified";
 
 /** The subject this requirement reads now, or why it can't be read. */
 function subjectOf(
@@ -285,26 +361,35 @@ export function evidenceShortfall(
   const subject = subjectOf(need, reading);
   if (typeof subject === "string") return subject;
   if (!evidence) return `${need.evidence} can't be read here`;
-  const remedy = evidenceRemedy(need, reading.contract);
+  const ask = () =>
+    evidence.remote(
+      where.gate,
+      where.index,
+      subject.kind === "key" ? subject.value : undefined,
+    );
+  if (need.authority === "externally-verified")
+    return verifiedShortfall(need, subject, ask(), evidence.submitTo ?? {});
   // A runtime-observed (or weaker) requirement can be met on this machine.
-  const local =
-    need.authority === "externally-verified"
-      ? null
-      : localShortfall(need, evidence.local(need.evidence), {
-          subject,
-          clean: reading.clean ?? null,
-          pinned: pinnedProducer(reading.contract),
-          now: reading.now ?? new Date(),
-        });
-  if (need.authority !== "externally-verified" && local === null) return null;
-  // Cloud reads neither keys, ages nor counts: only this machine can say.
-  if (localOnly(need)) return `${local}; ${remedy}`;
-  const remote = evidence.remote(where.gate, where.index);
-  if (remote?.met) return null;
-  // Cloud's reason when only Cloud can meet it, else what was seen here.
-  if (need.authority === "externally-verified" || (remote && !local))
-    return `${remoteReason(need, remote)}; ${remedy}`;
-  return `${local}; ${remedy}`;
+  const local = localShortfall(need, evidence.local(need.evidence), {
+    subject,
+    clean: reading.clean ?? null,
+    pinned: pinnedProducer(reading.contract),
+    now: reading.now ?? new Date(),
+  });
+  if (local === null || (!localOnly(need) && ask()?.met)) return null;
+  return `${local}; ${evidenceRemedy(need, reading.contract)}`;
+}
+
+/** Why Cloud's answer, the only one that can, doesn't meet it. */
+function verifiedShortfall(
+  need: EvidenceNeed,
+  subject: Subject,
+  status: RemoteStatus | null,
+  to: SubmitTo,
+) {
+  return status?.met
+    ? null
+    : `${remoteReason(need, status, subject)}; ${verifiedRemedy(need, subject, status?.reason_code, to)}`;
 }
 
 /** The requirement in words: only declared values. */

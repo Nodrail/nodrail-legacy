@@ -512,7 +512,7 @@ inEachMode(() => {
       ["an age", "max_age_seconds = 3600"],
       ["a count", "min_count = 2"],
     ])(
-      "a requirement with %s isn't met by what is read today",
+      "a requirement with %s never answers a hook that doesn't say it asks about one",
       async (_, set) => {
         const { w: asked } = await trusted();
         const run = newRun(asked);

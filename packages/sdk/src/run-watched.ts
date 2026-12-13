@@ -118,8 +118,8 @@ export const runWatchedEvent = z.object({
 });
 
 /**
- * A call that went ahead while the control plane couldn't answer, before
- * its action: the entries marked `unreachable: allow` it went past, none
+ * A call that went ahead while the control plane couldn't answer, after its
+ * action, once the host's whole call was answered: the entries marked `unreachable: allow` it went past, none
  * when only its run's stop and pause went unconfirmed (within the grace).
  * A `run.*` type, so an older reader reads past it, and a record only, read
  * as `run.watched` is.
