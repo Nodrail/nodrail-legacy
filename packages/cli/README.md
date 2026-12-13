@@ -1,16 +1,12 @@
 # @nodrail/cli
 
-Nodrail is the open control plane for AI coding agents, and `nodrail` is its
-command. A team declares its agents, skills, connections, data and rules in
-one `nodrail.yaml`: its own receipt shapes, keys, limits, gates, checks and
-saved queries, with no built-in meanings. `nodrail plan` shows what that
-changes on Claude Code, Codex and Copilot (preview), and `nodrail apply` sets it up the
-same way on every machine, locked in `nodrail.lock.yaml`. The hook it installs
-enforces the rules on every action, and your Nodrail server, self-hosted or
-Nodrail Cloud, shows every run. `nodrail runs query` and `nodrail mcp` read
-those runs your way, grouped by any field or key you declared.
+Install `nodrail` to reproduce a team's coding-agent setup from Git. Review
+and apply the locked configuration to a supported host. The project hook
+checks covered tool calls before execution. An optional control plane shares
+run history across machines.
 
 ```sh
+npm install -g @nodrail/cli
 nodrail example support-desk ./desk
 nodrail plan ./desk --runtime claude-code
 nodrail apply ./desk --runtime claude-code
@@ -23,7 +19,7 @@ CLI. On macOS or Linux you can also select
 On Windows, `PATH` can point to a directory containing the Claude Code
 `.cmd` launcher. Windows system directories can be omitted from that `PATH`.
 
-See [Recipes](docs/recipes.md) for common team needs written as
+Follow [Build a workflow](https://nodrail.com/docs/build-a-workflow) for a complete example using a pinned release, or see [Recipes](docs/recipes.md) for team needs written as
 configuration: runs grouped by a ticket, one session per ticket, a scorecard,
 opt-in sharing of reasons, gates backed by evidence or by your own receipt
 fields, and more.
@@ -64,10 +60,10 @@ modules ship in `schemas/`, for editors and agents
 A job (preview) says what starts an agent, with what brief, where it runs and
 for how long: `nodrail job run` on this machine, a GitHub Actions workflow
 that `nodrail apply` writes from the job's `github` events or `schedule`, or
-your own launcher. Nodrail runs no compute and waits for nobody; the hook
-holds each job's agent to your rules, and each attempt's outcome is recorded,
-sent to your control plane and, if you declare it, to a
-[webhook](docs/webhooks.md). What you can build:
+your own launcher. Local and GitHub Actions jobs require an active project
+hook. A command launcher prepares the remote host and owns cancellation there.
+A connected project can report attempt outcomes to your control plane and, if
+declared, to a [webhook](docs/webhooks.md). What you can build:
 
 - an issue runner that starts on a labelled issue, one run per issue;
 - nightly maintenance on a `schedule`;

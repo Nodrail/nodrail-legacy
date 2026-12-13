@@ -32,7 +32,11 @@ vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Install
 
-Use Node.js 22 or later.
+Use Node.js 22 or later. Pick the entry point that fits your integration.
+
+- [Evaluate a policy offline](#evaluate-rules-locally) with the TypeScript engine or `nodrail-policy`.
+- [Wrap tools against a Nodrail server](#check-calls-against-nodrail) with `guard()`.
+- [Set up a host from Git](https://nodrail.com/docs/get-started) with the CLI.
 
 ```sh
 npm install @nodrail/sdk
@@ -499,10 +503,12 @@ A simulation never issues a permit.
 
 ### Compatibility
 
+This table covers SDK integrations and standalone hooks. For `nodrail apply` and project-hook minimums, use the [project compatibility matrix](https://nodrail.com/docs/compatibility).
+
 | Component                                                       | Supported                                 | Checked with                                                                      |
 | --------------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------- |
 | Claude Code                                                     | 2.1.295 or later, which adds `onFailure`  | 2.1.322 on macOS, real CLI: a missing, timed-out or crashing hook blocks the tool |
-| Codex                                                           | 0.155 or later                            | 0.155.1 on macOS, real CLI                                                        |
+| Codex standalone plugin                                         | 0.155 or later                            | 0.155.1 on macOS, real CLI                                                        |
 | LangChain                                                       | 1.x                                       | 1.6 agent loop                                                                    |
 | Vercel AI SDK                                                   | 7                                         | 7.0 agent loop                                                                    |
 | OpenAI Agents SDK                                               | 0.21                                      | 0.21 agent loop                                                                   |
