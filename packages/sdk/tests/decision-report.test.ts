@@ -24,7 +24,8 @@ import {
   decisionFolder,
 } from "../src/decision-destination";
 import { deny } from "../src/actions";
-import { redactDecision, sendDecisionQueue } from "../src/decision-sender";
+import { redactDecision } from "../src/decision-forms";
+import { sendDecisionQueue } from "../src/decision-sender";
 import type { Observed } from "../src/hook-telemetry";
 import { CONTROL_PLANE_FEATURES } from "../src/protocol";
 import { compilePolicies } from "../src/yaml";

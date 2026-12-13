@@ -1,3 +1,4 @@
+import type { UnansweredCalls } from "./unanswered-calls.ts";
 import {
   allow,
   allowQuietly,
@@ -17,7 +18,8 @@ import type { EvidenceReader } from "./run-evidence.ts";
 import type { HistoryReader, KeyProblem } from "./query-requirement.ts";
 import type { PolicyDocument } from "./policies.ts";
 import type { PendingStop } from "./run-stop.ts";
-import { fingerprint, type ActionDescriptor } from "./protocol.ts";
+import type { ActionDescriptor } from "./protocol.ts";
+import { callDigest } from "./call-digest.ts";
 import type { RunContext, RunEvent, Subject } from "./runs.ts";
 import { HANDBACK_ACTION } from "./hook-runs.ts";
 import type { HostDenial } from "./host-denial.ts";
@@ -69,9 +71,11 @@ export type LocalHookOptions = Identity & {
   /**
    * The control plane didn't answer and the call goes ahead past these
    * entries marked `unreachable: allow` (none: only its stop and pause went
-   * unconfirmed, within the grace); recorded before its action.
+   * unconfirmed, within the grace); recorded by `held` once the host's
+   * whole call is answered.
    */
   unanswered?: string[];
+  held?: UnansweredCalls;
   accessRefusal?: string;
   /** What `accessRefusal` is, for the control plane: states and ids only. */
   accessDenial?: HostDenial;
@@ -531,35 +535,6 @@ export function describedCall(
     describeToolCall(name, input, nonEmptyText(event.cwd), options.host) ??
     "Nodrail: this call could not be described, so it is blocked."
   );
-}
-
-/**
- * The digest of the call as described: its tool, operation, resource and
- * the parameters that say what it does, never the host's wording around
- * them. Loop guards compare it, so a repeat is caught when the agent
- * rewords a Bash call's `description` or changes its `timeout`; null when
- * it can't be taken. Cloud compares the descriptor's digest the same way.
- */
-export function callDigest(action: ActionDescriptor) {
-  try {
-    const { tool, operation, resource, params } = action;
-    return fingerprint({ tool, operation, resource, params });
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The digest of a call's exact input, the same one a mediated connector
- * gives the call, which joins a budget reservation to it; null when it
- * can't be taken.
- */
-export function inputDigest(input: unknown) {
-  try {
-    return fingerprint(input ?? null);
-  } catch {
-    return null;
-  }
 }
 
 export function decideToolCall(

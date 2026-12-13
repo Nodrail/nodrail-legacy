@@ -112,8 +112,11 @@ export function reporterOf(
     reporter || sink
       ? (run, event, step, keys) => {
           // Only keys declared `share: cloud` are handed here, to either.
-          // A finished step is reported under the keys it counts for.
-          reporter?.report(run, event, session, step?.counts ?? keys);
+          // A call that went ahead unanswered is told to the control plane
+          // that didn't answer it, and to no other receiver.
+          if (event.type !== "run.unreachable")
+            // A finished step is reported under the keys it counts for.
+            reporter?.report(run, event, session, step?.counts ?? keys);
           sink?.step(run, event, step, keys);
         }
       : null;

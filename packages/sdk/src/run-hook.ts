@@ -33,6 +33,7 @@ import {
 import { stopInForce, stopRefusal } from "./run-stop.ts";
 import { stopDenial } from "./host-denial.ts";
 import { limitedJob } from "./job-hook.ts";
+import { postponed } from "./unanswered-calls.ts";
 import { type RunEvent } from "./runs.ts";
 import { asEnforced, watchedPast, wentAhead } from "./run-watched.ts";
 import {
@@ -300,10 +301,13 @@ function handback(
         });
     if (entry?.receipt && entry.receipt.state !== "valid")
       return resend(entry.receipt.reason ?? "it doesn't follow the contract");
-    const decided = decideAndRecord(stdin, event, options, place);
+    const { held, release } = postponed(options.held);
+    const decided = decideAndRecord(stdin, event, { ...options, held }, place);
     if (entry && decided.wentAhead) {
       finishStep(entry, { message, via: "handback" }, options, place);
     }
+    // Its step is recorded too: nothing here refuses it any more.
+    release();
     return decided.result;
   });
 }

@@ -6,6 +6,7 @@ import { hookBudgetAuthority } from "./hook-budgets.ts";
 import type { LocalHookOptions } from "./local-hook.ts";
 import type { Environment } from "./run-key.ts";
 import type { Reach } from "./hook-unreachable.ts";
+import { unansweredCalls } from "./unanswered-calls.ts";
 
 export function budgetExecution(
   sink: DecisionSink | null,
@@ -18,7 +19,13 @@ export function budgetExecution(
   },
 ) {
   const claims: SharedBudgetClaim[] = [];
+  let parts = 0;
+  const held = unansweredCalls(() => parts === 1 && !claims.length);
   return {
+    /** What goes ahead unanswered, until the whole call is answered. */
+    held,
+    /** Another part of the host's call: all are counted before one is judged. */
+    part: () => void (parts += 1),
     async prepare(event: string, options: LocalHookOptions) {
       let unanswered: string[] | undefined;
       const budgets =
@@ -44,41 +51,50 @@ export function budgetExecution(
           : {}),
       };
     },
-    finish(result: HookResult, copilot = false): HookResult {
-      if (!claims.length) return result;
-      const reject = copilot ? copilotRefusal : deny;
-      const denied =
-        result.exitCode !== 0 ||
-        (copilot
-          ? Boolean(result.stdout)
-          : Boolean(copilotAnswer([result]).stdout));
-      if (denied) {
-        sink?.cancel(claims);
+    /**
+     * The host's whole call is decided: one that goes ahead records what
+     * went unanswered, and its shared budgets' claims wait for its outcome.
+     */
+    finish(result: HookResult, copilot: boolean) {
+      const reject = (reason: string) =>
+        (copilot ? copilotRefusal : deny)(`Nodrail: ${reason}`);
+      const cancel = () => {
+        if (claims.length) sink?.cancel(claims);
+      };
+      if (refuses(result, copilot)) {
+        cancel();
         return result;
       }
 
-      let forget: () => void;
+      let forget = () => {};
+      if (claims.length)
+        try {
+          if (!sink) throw new Error("No outcome sink");
+          forget = sink.remember(claims);
+        } catch {
+          cancel();
+          return reject("the shared budget claims could not be recorded.");
+        }
+      let why = "the shared budget lease expired before execution.";
       try {
-        if (!sink) throw new Error("No outcome sink");
-        forget = sink.remember(claims);
-      } catch {
-        sink?.cancel(claims);
-        return reject(
-          "Nodrail: the shared budget claims could not be recorded.",
+        const standing = held.settle(() =>
+          claims.every(
+            ({ expiresAt, expiresTick }) =>
+              Date.now() < expiresAt && performance.now() < expiresTick,
+          ),
         );
+        if (standing) return result;
+      } catch (error) {
+        why = `${String(error)} So this action is blocked.`;
       }
-      if (
-        claims.every(
-          ({ expiresAt, expiresTick }) =>
-            Date.now() < expiresAt && performance.now() < expiresTick,
-        )
-      )
-        return result;
-      sink.cancel(claims);
+      cancel();
       forget();
-      return reject(
-        "Nodrail: the shared budget lease expired before execution.",
-      );
+      return reject(why);
     },
   };
 }
+
+/** Whether the host's whole call is refused, in Copilot's answer or Claude Code's. */
+export const refuses = (result: HookResult, copilot: boolean) =>
+  result.exitCode !== 0 ||
+  Boolean(copilot ? result.stdout : copilotAnswer([result]).stdout);
