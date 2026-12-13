@@ -9,7 +9,7 @@ import { runtimeRoute } from "@/server/runtime-api";
  * again: no permit or budget reservation comes from here.
  */
 export const POST = runtimeRoute("decisions:write", async (context, call) => {
-  const recorded = await recordHostDecisions(context, call.body);
+  const recorded = await recordHostDecisions(context, call.body, call.asked);
   // A gate or budget that held a call can queue webhook events.
   if (webhooksQueued(context)) deliverSoon();
   return recorded;

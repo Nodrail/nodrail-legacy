@@ -30,10 +30,15 @@ import {
   withLimits,
   type Admission,
 } from "@/server/modules/budgets/reserve";
-import type { RequirementStatusDto, RunHoldDto } from "@/contracts/v1/runs";
+import {
+  gapText,
+  type RequirementStatusDto,
+  type RunHoldDto,
+} from "@/contracts/v1/runs";
 import type { Condition, ResourceScope } from "@/contracts/v1/policies";
 import { PolicyRule, PolicyVersion } from "@/server/db/entities";
 import { cloudDocument, contractValues, decideHandback } from "./contracts";
+import { gapOf } from "./gaps";
 import { gateRequirements } from "./requirements";
 import { runEvents } from "./run-events";
 
@@ -380,7 +385,33 @@ async function decideRules(
     ),
     { document, descriptor, run },
   );
-  return { ...result, requirements: gateRequirements(document, result, run) };
+  return {
+    ...result,
+    ...(place ? await explainGap(scope, place.runId, result, run) : {}),
+    requirements: gateRequirements(document, result, run),
+  };
+}
+
+/**
+ * A gate's explanation, with the refused report it waits behind: an agent
+ * it needs hasn't begun a step since.
+ */
+async function explainGap(
+  scope: Scope,
+  runId: string,
+  result: SimulationResult,
+  run: RunContext | null,
+) {
+  if (result.reason !== "gate") return {};
+  const gate = result.gates.find(({ id }) => id === result.matchedRuleId);
+  const waits = gate?.missing.some(
+    ({ agent }) =>
+      !run?.events.some(
+        (event) => event.type === "step.started" && event.agent === agent,
+      ),
+  );
+  const gap = waits ? await gapOf(scope, runId) : null;
+  return gap ? { explanation: `${result.explanation} ${gapText(gap)}` } : {};
 }
 
 /** The engine's decision, and how each requirement of a holding gate stood. */
