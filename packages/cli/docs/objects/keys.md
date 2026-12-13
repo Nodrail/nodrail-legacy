@@ -93,12 +93,15 @@ A value is a letter or digit, then letters, digits and `_ . : # @ + -`, at most 
   A subagent that once counted for none stays so when it is resumed or given more work. Start a new one.
 
 - **A gate that reads a key checks it again at the call.** A requirement with `per: key.<name>`, or on evidence with `subject: key.<name>`, reads the key's `env:` and `branch:` sources together, in the order `from` lists them, in the folder the call runs in. It holds when they give another value than the run's, or when the run's value came from the branch and they give none now (a detached HEAD, a rebase). The deny names both values and where each comes from. Calls that no such gate covers, and run limits, don't check. Recording evidence about a key is refused in the same cases.
-- **The source listed first decides.** With `env:` first and the variable set, a later branch switch doesn't hold the run. If the branch should decide, list `branch:` first. If a branch name matches by accident (`UTF-8-fix`), add a `pattern`, or rename the branch.
+- **The source listed first decides.** With `env:` first and the variable set, a later branch switch doesn't hold the run. If the branch should decide, list `branch:` first. If a branch name matches by accident (`UTF-8-fix`), add a `pattern`, or rename the branch. Claude Code names the branch of a subagent's own worktree `worktree-agent-<id>`, so the expression mustn't match that.
 - **A value only a brief gave meets no gate.** An agent writes a dispatch's brief, so a value that came from one and that neither the environment nor the branch confirms groups the run, and limits count it, but the gate holds and the run's steps count for no value. A [job's](jobs.md) field can meet a gate: its trigger fills it in, and the run reads it from the key's `env:` source.
-- **The command a gate covers runs where the key was read.** For a key with a `branch:` source, the gate refuses a command that:
-  - changes branch or folder before the part the gate covers, as in `git switch main && git push`. Run them in separate calls;
+- **The command a gate covers runs where the key was read.** After a `cd` to a folder of the same repository, written out, the key is read in that folder. For a key with a `branch:` source, the gate refuses a command that:
+  - changes branch before the part the gate covers, as in `git switch main && git push`, or goes to any other folder, such as one a variable names. Run them in separate calls;
   - points git at another folder or repository (`git -C`, `--git-dir`, `--work-tree`, `GIT_DIR=` in front);
-  - has a word that gives another value through the key's `branch:` expression, such as `git push origin ENG-2` in a run on `ENG-1`. This is a guard against accidents, not a protection: a script or a variable can hold the name. Text with spaces, such as a title, isn't read.
+  - has a word that gives another value through the key's `branch:` expression, such as `git push origin ENG-2` in a run on `ENG-1`. This is a guard against accidents, not a protection: a script or a variable can hold the name. Text with spaces, such as a title, isn't read, and the branch checked out may be named whatever it gives.
+
+  This holds under `unmatched: deny`, the default. Under `unmatched: allow`, a gate on a command prefix doesn't cover a line that is judged as a whole: see [How a decision is made](../../../sdk/docs/rules.md#how-a-decision-is-made).
+
 - **After renaming a branch, start a new session.** The run keeps the value the old name gave, so a gate on the key holds if the new name gives another.
 
 `NODRAIL_RUN` is read from the environment the host was started with, not from a command an agent runs. Whoever starts the host chooses the run, so list a `branch:` source on a key that a gate reads: then a run named for one issue doesn't meet the gate on another issue's branch.
@@ -111,8 +114,9 @@ A key names the work, not the code. Pair the gate with a requirement on the code
 - an issue that already shipped: a new session on a branch named after it passes;
 - work done before the run had a value: the first branch that names one sets it;
 - what a push sends when the command doesn't name it: a commit id, `--all`, `--mirror`, or a push setting made in an earlier call;
-- a review on a detached HEAD, which names no value and so counts for the run's;
-- a switch and back between two reads, or one made by another process after the hook read the branch.
+- a review in a folder whose branch names no value, or on a detached HEAD: it counts for the run's;
+- a switch and back between two reads, or one made by another process after the hook read the branch;
+- a switch inside the same command that the command doesn't show: one made by a script, a tool or a git alias.
 
 The control plane keeps only the keys its live policy declares `share: cloud`, whatever a hook sends. A key read from the branch leaves inside the branch name whatever its `share`, because connected hooks send the run's key, `<repo>/<branch>`.
 

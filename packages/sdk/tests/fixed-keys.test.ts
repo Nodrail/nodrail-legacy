@@ -3,7 +3,7 @@
 // branch or the environment gives another one. Through the installed hook's
 // command line, and over ledgers as they were written.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, onTestFinished, test } from "vitest";
@@ -220,6 +220,94 @@ describe("through the hook", { timeout: 120_000 }, () => {
       `cd ${s.repo.replaceAll("\\", "/")} && git push`,
     ])
       expect(await run(fine), fine).toBe("allow");
+  });
+
+  test("after a literal cd, the key is read in that folder", async () => {
+    const s = scratch("ENG-1", BRANCH_YAML);
+    mkdirSync(join(s.repo, "app", "src"), { recursive: true });
+    const slashed = (path: string) => path.replaceAll("\\", "/");
+    const away = mkdtempSync(join(tmpdir(), "nodrail-tree-"));
+    const tree = (branch: string) => {
+      const folder = join(away, branch);
+      s.git("worktree", "add", "-q", "-b", branch, folder);
+      return slashed(folder);
+    };
+    const other = scratchRepo(rules(BRANCH_YAML), "nodrail-other-", "ENG-1");
+    commitAll(other.repo);
+    await s.ls();
+    await s.review();
+    const run = (command: string, rest: object = {}) =>
+      s.push({ tool_input: { command }, ...rest });
+    const app = { cwd: join(s.repo, "app") };
+    for (const [command, rest] of [
+      ["cd app && git push"],
+      ["cd ./app/src; git push"],
+      ["cd 'app' && cd src && git push"],
+      ["cd app && git status && git push"],
+      ["cd .. && git push", app],
+      [`cd ${slashed(s.repo)} && git push`, app],
+      ["cd app || exit 1; git push"],
+    ] as [string, object?][])
+      expect(await run(command, rest), command).toBe("allow");
+
+    // The folder it runs in decides, not the one the call starts in.
+    const two = tree("ENG-2");
+    expect(await run(`cd ${two} && git push`)).toContain("gives ENG-2");
+    expect(await run(`cd ${slashed(s.repo)} && git push`, { cwd: two })).toBe(
+      "allow",
+    );
+    // A cd that may not hold when the push runs: every folder has to agree.
+    for (const command of [
+      `cd ${two} || git push`,
+      `cd ${two} | cat; git push`,
+      `cd app && cd ${two}; git push`,
+    ])
+      expect(await run(command), command).toContain("gives ENG-2");
+
+    for (const command of [
+      "cd && git push",
+      "cd - && git push",
+      "cd ~ && git push",
+      'cd "$D" && git push',
+      "cd ap* && git push",
+      "cd missing; git push",
+      "pushd app && git push",
+      "CDPATH=/tmp; cd app && git push",
+      `cd ${slashed(other.repo)} && git push`,
+      "for d in app; do cd app; git push; done",
+    ])
+      expect(await run(command), command).not.toBe("allow");
+    expect(await run("cd missing; git push")).toContain("changes folder");
+    expect(await run(`cd ${slashed(other.repo)} && git push`)).toContain(
+      "changes folder",
+    );
+    expect(await run(`cd app && git switch -q main && git push`)).not.toBe(
+      "allow",
+    );
+  });
+
+  test("with the environment first, the branch checked out may be named", async () => {
+    process.env.NODRAIL_ISSUE = "ENG-1";
+    const s = scratch(
+      "feat/ENG-2-login",
+      `"env:NODRAIL_ISSUE", ${BRANCH_YAML}`,
+    );
+    await s.ls();
+    await s.review();
+    const run = (command: string) => s.push({ tool_input: { command } });
+    for (const fine of [
+      "git push origin feat/ENG-2-login",
+      "git push origin HEAD:feat/ENG-2-login",
+      "git push origin HEAD:refs/heads/feat/ENG-2-login",
+      "git push origin +feat/ENG-2-login:feat/ENG-2-login",
+    ])
+      expect(await run(fine), fine).toBe("allow");
+    for (const other of [
+      "git push origin ENG-2",
+      "git push origin feat/ENG-2-login:ENG-3",
+      "git push origin feat/ENG-2-login-2",
+    ])
+      expect(await run(other), other).toContain("this command names ENG-");
   });
 
   test("a value only a brief gave holds the gate, and its steps don't count", async () => {

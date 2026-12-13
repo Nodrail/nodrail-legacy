@@ -1,7 +1,10 @@
 // What a gate that reads a key from the branch asks of the command it covers:
 // that it runs on the branch, and in the folder, the key was read in.
+import { mkdirSync, symlinkSync } from "node:fs";
+import { join, relative } from "node:path";
 import { describe, expect, test } from "vitest";
-import { commandProblem } from "../src/key-command";
+import { commitAll, scratchRepo } from "./support/hook-answers.ts";
+import { commandProblem, readCommand, readsCommand } from "../src/key-command";
 
 const CWD = "/work/app";
 const BRANCH = "branch:([A-Z][A-Z0-9]+-\\d+)";
@@ -17,14 +20,17 @@ const problem = (
     from?: string[];
   } = {},
 ) =>
-  commandProblem(
-    {
-      name: "issue",
-      declaration: { from },
-      pinned: { value: "ENG-1", source: BRANCH },
-    },
-    { command, cwd: CWD, covered },
-  );
+  readsCommand({ from })
+    ? commandProblem(
+        {
+          name: "issue",
+          declaration: { from },
+          pinned: { value: "ENG-1", source: BRANCH },
+        },
+        readCommand({ command, covered }, { cwd: CWD, env: {} }),
+        "ENG-1",
+      )
+    : null;
 
 describe("a command a gate on a branch's key covers", () => {
   test.each([
@@ -120,4 +126,65 @@ describe("a command a gate on a branch's key covers", () => {
       problem("git switch ENG-2 && git push", { from: ["env:ISSUE"] }),
     ).toBeNull();
   });
+});
+
+describe("a literal cd before the covered part", () => {
+  const { repo } = scratchRepo(
+    "- rule: R\n  effect: deny\n",
+    "nodrail-cd-",
+    "main",
+  );
+  commitAll(repo);
+  mkdirSync(join(repo, "app", "src"), { recursive: true });
+  const app = join(repo, "app");
+  const folders = (command: string, env = {}, cwd = repo) => {
+    const read = readCommand({ command, covered: null }, { cwd, env });
+    return read.unknown
+      ? "unknown"
+      : read.folders.map((f) => relative(repo, f).replaceAll("\\", "/"));
+  };
+
+  test.each([
+    ["cd app && git push", ["app"]],
+    ["cd app\ngit push", ["app"]],
+    ["cd app; cd src; git push", ["app/src"]],
+    ["cd -- app && git push || true", ["app"]],
+    // Not sure to hold when the push runs: the folder before it stays too.
+    ["cd app & git push", ["", "app"]],
+    ["cd app || git push", ["", "app"]],
+    ["cd app | cat; git push", ["", "app"]],
+    ["(cd app); git push", ["", "app"]],
+    ["true && cd app; git push", ["", "app"]],
+    ["cd app > log; git push", ["", "app"]],
+    ["if true; then cd app; fi; git push", ["", "app"]],
+    ["bash -c 'cd app && git push'", ["", "app"]],
+    ["cd app && git status; cd src; git push", ["app", "app/src"]],
+    ["git push; cd ..", [""]],
+    ["cd ../.. && git push", "unknown"],
+    ["cd app\\/src && git push", ["", "app/src"]],
+    ["cd nowhere && git push", "unknown"],
+    ["cd -P app && git push", "unknown"],
+    ["pushd app; git push", "unknown"],
+    ["while true; do git push; cd app; done", "unknown"],
+  ])("%s", (command, expected) => {
+    expect(folders(command)).toEqual(expected);
+  });
+
+  test("CDPATH may send a bare name anywhere, and no other", () => {
+    const env = { CDPATH: "/elsewhere" };
+    expect(folders("cd app && git push", env)).toBe("unknown");
+    expect(folders("cd ./app && git push", env)).toEqual(["app"]);
+    expect(folders("CDPATH=/elsewhere; cd app && git push")).toBe("unknown");
+  });
+
+  test.runIf(process.platform !== "win32")(
+    "a link on the way leaves `..` unknown",
+    () => {
+      symlinkSync(join(app, "src"), join(repo, "link"));
+      expect(folders("cd link && git push")).toEqual(["link"]);
+      expect(folders("cd .. && git push", {}, join(repo, "link"))).toBe(
+        "unknown",
+      );
+    },
+  );
 });

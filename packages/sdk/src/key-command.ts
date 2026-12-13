@@ -1,19 +1,19 @@
 // What a gate that reads a key from the branch asks of the command it
-// covers. The branch is read before the command runs, in the folder the call
-// starts in, so the command has to run there and on that branch: one that
-// changes either first, or sends git elsewhere, is refused and told to run
-// them apart. A word that names another value is refused too, as a guard
+// covers. The branch is read before the command runs, in the folder it runs
+// in (key-folders.ts), so the command has to run there and on that branch:
+// one that changes the branch first, goes to a folder that isn't known, or
+// sends git elsewhere, is refused and told to run them apart. A word that names another value is refused too, as a guard
 // against accidents: a script, a variable or an alias can still say anything.
-import { isAbsolute, resolve } from "node:path";
 import { commandWords } from "./commands.ts";
+import { foldersOf, sameFolder, type Folders } from "./key-folders.ts";
 import {
   extractKey,
   sourceKind,
   type ExtractedKey,
   type KeyDeclaration,
 } from "./keys.ts";
+import type { Environment } from "./run-key.ts";
 import { shellCommands, unquote } from "./shell-lexer.ts";
-import { nameAt } from "./shell-moves.ts";
 
 /** The parts of a chain, and those the gate covers: null is the whole call. */
 export type CoveredParts = { parts: readonly string[]; covered: number[] };
@@ -131,37 +131,24 @@ function gitMoves(sub: string, args: readonly string[]) {
 const FORGE =
   /^(?:gh (?:pr checkout|co)|glab mr checkout|gh issue develop .*(?:-c|--checkout))\b/;
 
-/** A folder, as written, that is the one the call starts in. */
-const sameFolder = (folder: string | undefined, cwd: string) =>
-  folder !== undefined &&
-  (isAbsolute(folder) || folder.startsWith(".")) &&
-  resolve(cwd, folder) === resolve(cwd);
-
-/** What the command changes for those after it: the folder, the branch or neither. */
-function changes(words: readonly string[], cwd: string) {
-  const name = words[nameAt([...words])] ?? "";
-  if (name === "cd" || name === "pushd" || name === "popd") {
-    const to = words
-      .slice(words.indexOf(name) + 1)
-      .find((w) => !/^-[LPe@qs]+$|^--$/.test(w));
-    return name !== "popd" && sameFolder(to, cwd) ? null : "folder";
-  }
+/** Whether the command can leave another branch checked out for those after it. */
+function changesBranch(words: readonly string[]) {
   const git = gitCommand(words);
-  if (git && gitMoves(git.sub, git.args)) return "branch";
+  if (git && gitMoves(git.sub, git.args)) return true;
   const forge = words.findIndex((w) => /^(?:gh|glab)$/.test(programOf(w)));
-  return forge >= 0 && FORGE.test(words.slice(forge).join(" "))
-    ? "branch"
-    : null;
+  return forge >= 0 && FORGE.test(words.slice(forge).join(" "));
 }
 
 /** The word that sends this command's git to another repository or folder, or null. */
-function pointsElsewhere(words: readonly string[], cwd: string) {
+function pointsElsewhere(words: readonly string[], folders: string[]) {
   const git = gitCommand(words);
   if (!git) return null;
   const moved = git.before.find((word) => /^(?:-C|-D|--chdir)/.test(word));
   if (moved) return moved;
   for (const [at, word] of git.options.entries()) {
-    if (word === "-C" && !sameFolder(git.options[at + 1], cwd)) return word;
+    const to = git.options[at + 1];
+    if (word === "-C" && !folders.every((here) => sameFolder(to, here)))
+      return word;
     if (/^--(?:git-dir|work-tree)(?:=|$)/.test(word)) return word;
   }
   return null;
@@ -170,13 +157,19 @@ function pointsElsewhere(words: readonly string[], cwd: string) {
 /** The value a word gives through the key's `branch:` expressions, when it isn't the run's. */
 function otherValue(
   word: string,
-  declaration: KeyDeclaration,
-  pinned: ExtractedKey,
+  { declaration, pinned }: Pick<Read, "declaration" | "pinned">,
+  current: string | null,
 ) {
   if (/\s/.test(word)) return null;
   // `HEAD:feat/ENG-2`, `--head=feat/ENG-2`, `+refs/heads/ENG-2`.
-  for (const piece of [word, ...word.split(/[:=]/)]) {
-    const branch = piece.replace(/^\+?(?:refs\/heads\/)?/, "");
+  const named = word
+    .split(/[:=]/)
+    .map((piece) => piece.replace(/^\+?(?:refs\/heads\/)?/, ""));
+  // The branch checked out may be named, whatever source gives the value.
+  const others = named.filter((branch) => branch !== current);
+  for (const branch of others.length < named.length
+    ? others
+    : [word.replace(/^\+?(?:refs\/heads\/)?/, ""), ...named]) {
     const found = extractKey(
       declaration,
       { branch: () => branch },
@@ -188,7 +181,7 @@ function otherValue(
 }
 
 type Read = { name: string; declaration: KeyDeclaration; pinned: ExtractedKey };
-type Call = { command: string; cwd: string; covered: CoveredParts | null };
+type Call = { command: string; covered: CoveredParts | null };
 
 /** The call's commands in order, and which of them the gate covers. */
 function commandsOf({ command, covered }: Call) {
@@ -199,26 +192,48 @@ function commandsOf({ command, covered }: Call) {
   return { commands, gated };
 }
 
-type Commands = { commands: string[][]; gated: number[]; last: number };
+/** A call's commands as a gate on a key reads them, and where they can run. */
+export type CommandRead = Folders & {
+  commands: string[][];
+  gated: number[];
+  last: number;
+  looped: boolean;
+};
 
-/** Why the covered part wouldn't run in this folder, on this branch, or null. */
-function runsElsewhere(
-  { commands, gated, last }: Commands,
-  { name, cwd }: { name: string; cwd: string },
-) {
-  const apart = "in a call of its own, and this command in another";
+/** The command's parts, which of them count, and the folders they can run in. */
+export function readCommand(
+  call: Call,
+  { cwd, env }: { cwd: string; env: Environment },
+): CommandRead {
+  const { commands, gated } = commandsOf(call);
+  const last = Math.max(-1, ...gated);
   // What ends a loop's body comes before the next round's start.
   const looped = commands.some(([first]) =>
     /^(?:for|while|until)$/.test(first ?? ""),
   );
+  const before = looped ? commands : commands.slice(0, Math.max(last, 0));
+  const { command } = call;
+  return {
+    ...foldersOf({ command, before, looped }, cwd, env),
+    commands,
+    gated,
+    last,
+    looped,
+  };
+}
+
+/** Why the covered part wouldn't run where the key is read, or null. */
+function runsElsewhere(read: CommandRead, name: string) {
+  const { commands, gated, last, looped, folders, unknown } = read;
+  const apart = "in a call of its own, and this command in another";
   for (const [index, words] of commands.entries()) {
-    const changed = index < last || looped ? changes(words, cwd) : null;
-    if (changed)
-      return `this command changes ${changed} before the part the gate covers, and the run's ${name} is read before it runs: run \`${words.join(" ").slice(0, 80)}\` ${apart}`;
+    const branch = (index < last || looped) && changesBranch(words);
+    if (branch || words === unknown)
+      return `this command changes ${branch ? "branch" : "folder"} before the part the gate covers, and the run's ${name} is read before it runs: run \`${words.join(" ").slice(0, 80)}\` ${apart}`;
     if (index > last) continue;
     const points =
       words.find((word) => ELSEWHERE.test(word)) ??
-      (gated.includes(index) ? pointsElsewhere(words, cwd) : null);
+      (gated.includes(index) ? pointsElsewhere(words, folders) : null);
     if (points)
       return `this command points git at another folder or repository (${points.slice(0, 80)}), and the run's ${name} is read in this one: go to that folder ${apart}`;
   }
@@ -227,8 +242,9 @@ function runsElsewhere(
 
 /** Why a word of the covered part names another value than the run's, or null. */
 function namesOther(
-  { commands, gated, last }: Commands,
+  { commands, gated, last }: CommandRead,
   { name, declaration, pinned }: Read,
+  current: string | null,
 ) {
   // A variable a covered command is given may hold a word of an earlier one.
   const spread = gated.some((index) =>
@@ -238,24 +254,24 @@ function namesOther(
     (_words, index) => gated.includes(index) || (spread && index < last),
   );
   for (const word of read.flat()) {
-    const other = otherValue(word, declaration, pinned);
+    const other = otherValue(word, { declaration, pinned }, current);
     if (other)
       return `this run's ${name} is ${pinned.value}, and this command names ${other} (${word.slice(0, 80)}): run it without that name, or in a session on ${other}'s branch`;
   }
   return null;
 }
 
+/** Whether a gate on the key reads the command: only when a `branch:` source gives it. */
+export const readsCommand = ({ from }: KeyDeclaration) =>
+  from.some((source) => sourceKind(source) === "branch");
+
 /**
  * Why a gate that reads this key from the branch can't judge the command, or
- * null. Nothing for a key no `branch:` source gives.
+ * null. `current` is the branch checked out where it runs, if there is one.
  */
-export function commandProblem(key: Read, call: Call): string | null {
-  if (!key.declaration.from.some((source) => sourceKind(source) === "branch"))
-    return null;
-  const read = commandsOf(call);
-  const all = { ...read, last: Math.max(-1, ...read.gated) };
-  return (
-    runsElsewhere(all, { name: key.name, cwd: call.cwd }) ??
-    namesOther(all, key)
-  );
-}
+export const commandProblem = (
+  key: Read,
+  read: CommandRead,
+  current: string | null,
+): string | null =>
+  runsElsewhere(read, key.name) ?? namesOther(read, key, current);

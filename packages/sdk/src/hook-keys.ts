@@ -21,7 +21,7 @@ import {
 import { readRun, record, runFile } from "./ledger.ts";
 import { hasContracts, keysOf, type PolicyDocument } from "./policies.ts";
 import { ignoredKey, pinKey, pinnedKey, pinnedKeys } from "./run-keys.ts";
-import { commandProblem } from "./key-command.ts";
+import { commandProblem, readCommand, readsCommand } from "./key-command.ts";
 import { countsHere, keyMismatch } from "./key-mismatch.ts";
 import type { KeyProblem } from "./query-requirement.ts";
 import {
@@ -207,30 +207,48 @@ function liveSources({ cwd, env }: Pick<KeyPlace, "cwd" | "env">) {
 
 /**
  * For one decision: why a requirement can't rely on the run's value of a
- * key now, or null: what the sources give (key-mismatch.ts), or what the
- * call's shell command does first (key-command.ts). The environment and the
- * branch are read when first asked, and the branch once.
+ * key now, or null: what the sources give in each folder the call can run in
+ * (key-mismatch.ts), or what its shell command does first (key-command.ts).
+ * Each folder's branch is read when first asked, and once.
  */
 export function keyProblems(
   place: Pick<KeyPlace, "cwd" | "env"> & { command?: string | null },
   events: readonly RunEvent[],
   document: PolicyDocument,
 ): KeyProblem {
-  const live = liveSources(place);
-  const { command, cwd } = place;
+  const { command, cwd, env } = place;
+  const sources = new Map<string, ReturnType<typeof liveSources>>();
+  const liveIn = (folder: string) => {
+    const live = sources.get(folder) ?? liveSources({ cwd: folder, env });
+    sources.set(folder, live);
+    return live;
+  };
   return (name, covered = null) => {
     const pinned = pinnedKey(events, name);
     const declaration = keysOf(document)[name];
     if (!pinned || !declaration) return null;
     try {
-      return (
-        keyMismatch({ name, declaration }, pinned, live) ??
-        (command
-          ? commandProblem(
-              { name, declaration, pinned },
-              { command, cwd, covered },
-            )
-          : null)
+      const read =
+        command && readsCommand(declaration)
+          ? readCommand({ command, covered }, { cwd, env })
+          : null;
+      const folders = read?.folders ?? [cwd];
+      for (const folder of folders) {
+        const problem = keyMismatch(
+          { name, declaration },
+          pinned,
+          liveIn(folder),
+        );
+        if (problem) return problem;
+      }
+      if (!read) return null;
+      const [branch, ...others] = new Set(
+        folders.map((folder) => liveIn(folder).branch()),
+      );
+      return commandProblem(
+        { name, declaration, pinned },
+        read,
+        others.length ? null : (branch ?? null),
       );
     } catch (error) {
       return `this run's ${name} can't be checked: ${(error as Error).message}`;
