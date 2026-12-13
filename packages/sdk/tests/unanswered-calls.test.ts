@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { allowQuietly, deny } from "../src/actions.ts";
 import { budgetExecution } from "../src/hook-budget-execution.ts";
-import { guardHook } from "../src/hook-guard.ts";
+import { guardHook, hookTimeLeft } from "../src/hook-guard.ts";
 import { LOCK_WAIT_MS, readRun, runFile, withRunLock } from "../src/ledger.ts";
 import type { HeldCall } from "../src/unanswered-calls.ts";
 
@@ -85,16 +85,19 @@ test("a patch waits for the run only as long as the hook has time to answer", as
   const call = setup();
   const exit = vi.fn();
   const started = performance.now();
+  let left = 0;
   const work = async () => {
     expect(whileBusy(call).stdout).toContain('Run \\"r\\" is busy');
+    left = hookTimeLeft();
     return 0;
   };
-  // 2 seconds of them are kept for the answer.
   await guardHook(work, () => {}, exit, 3_000);
   const waited = performance.now() - started;
   expect(waited).toBeGreaterThanOrEqual(900);
   // Not the whole wait a hook with more time left has.
   expect(waited).toBeLessThan(LOCK_WAIT_MS);
+  // 2 seconds are kept for the answer, less what the last look took.
+  expect(left).toBeGreaterThanOrEqual(1_500);
   expect(exit).not.toHaveBeenCalled();
   expect(call.events()).toEqual([]);
   expect(call.tell).not.toHaveBeenCalled();

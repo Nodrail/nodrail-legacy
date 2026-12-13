@@ -60,3 +60,13 @@ export function unansweredCalls(final: () => boolean) {
 }
 
 export type UnansweredCalls = ReturnType<typeof unansweredCalls>;
+
+/** `held` for a call with more to record first: holds nothing until `release`. */
+export function postponed(held: UnansweredCalls | undefined) {
+  const calls: HeldCall[] = [];
+  const hold = (call: HeldCall) => void calls.push(call);
+  return {
+    held: held && { ...held, hold },
+    release: () => calls.forEach((call) => held?.hold(call)),
+  };
+}

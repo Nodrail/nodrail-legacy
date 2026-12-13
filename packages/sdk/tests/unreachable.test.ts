@@ -15,7 +15,8 @@ import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { HANDBACK_ACTION } from "../src/hook-runs";
 import { hookCommand } from "../src/hook-command.ts";
 import {
   ask,
@@ -48,6 +49,17 @@ vi.mock("../src/local-lock.ts", async (original) => {
       return real.withProcessLock(path, ...rest);
     }) as typeof real.withProcessLock,
   };
+});
+
+/** An event type the ledger can't take, as when the disk is full. */
+const ledger = vi.hoisted(() => ({ fails: null as string | null }));
+vi.mock("../src/ledger.ts", async (original) => {
+  const real = await original<typeof import("../src/ledger.ts")>();
+  const record: typeof real.record = (directory, run, event) => {
+    if (event.type === ledger.fails) throw new Error("no space left");
+    real.record(directory, run, event);
+  };
+  return { ...real, record };
 });
 
 const rule = `- rule: Publish
@@ -468,6 +480,43 @@ ${limit("  unreachable: allow\n")}`;
       expect(queued("unanswered")).toHaveLength(1);
     },
   );
+
+  test("a hand-back whose step can't be recorded is denied, and not said to have gone ahead", async () => {
+    const policy = `- required_engine_version: 11
+- rule: Hand-backs
+  tool: ${HANDBACK_ACTION.tool}
+  operation: ${HANDBACK_ACTION.operation}
+  resource: { kind: tool, match: any }
+  effect: allow
+${limit("  unreachable: allow\n")}`;
+    const state: State = { up: true };
+    vi.stubGlobal("fetch", server(state, [], policy));
+    const { run, events, queued } = setup(policy);
+    const handback = (agent_id: string) =>
+      run({
+        ...call,
+        tool_name: "SubagentHandback",
+        tool_input: { message: "Done." },
+        agent_id,
+        agent_type: "qa",
+      });
+    expect((await handback("a1")).denied).toBe(false);
+    state.up = false;
+    const unanswered = () =>
+      events().filter(({ type }) => type === "run.unreachable");
+    ledger.fails = "step.finished";
+    onTestFinished(() => void (ledger.fails = null));
+    const failed = await handback("a2");
+    expect(failed.stdout).toContain("no space left");
+    expect(failed.denied).toBe(true);
+    expect(unanswered()).toEqual([]);
+    expect(queued("unanswered")).toEqual([]);
+
+    ledger.fails = null;
+    expect((await handback("a3")).denied).toBe(false);
+    expect(unanswered()).toHaveLength(1);
+    expect(queued("unanswered")).toHaveLength(1);
+  });
 
   test.each([
     ["passes whole", ["Add", "Add"], false, 2],
