@@ -27,7 +27,7 @@ export const connectRead = (
 export function connectFile(
   connect: Connect | null,
   revision: Revision,
-  projectId?: string,
+  { projectId, pins }: { projectId?: string; pins: readonly string[] },
 ): DesiredFile | null {
   if (!connect) return null;
   const { decide, enforce } = connect;
@@ -44,6 +44,7 @@ export function connectFile(
           workspace_revision: revision.workspace,
           policy_digest: revision.policy,
           lock: `../${LOCK_FILE}`,
+          ...(pins.length ? { signing_keys: pins } : {}),
         }
       : {}),
   };

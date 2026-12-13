@@ -3,7 +3,8 @@
 import type { Command } from "../context.ts";
 import { activation, policyRevisionPending } from "./activation.ts";
 import type { ProposedProject } from "../project/project.ts";
-import { isReady, planSetup, type SetupInput, type SetupPlan } from "./plan.ts";
+import { planPinned } from "./plan-pinned.ts";
+import { isReady, type SetupInput, type SetupPlan } from "./plan.ts";
 import { checkSetup } from "./preflight.ts";
 import { enforced, type Activation } from "./status.ts";
 
@@ -40,7 +41,7 @@ export async function enforcement(
   input: SetupInput,
   proposed?: ProposedProject,
 ) {
-  const result = planSetup(input);
+  const { reviewed: result } = await planPinned(command, input);
   const live = await checkSetup(command, input.root, result, proposed);
   const active = await activation(result, input.root, command.io);
   const revisionPending =

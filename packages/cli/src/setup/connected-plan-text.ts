@@ -65,6 +65,7 @@ export function connectedPlanText(
         "machine enrollment",
         "intended revision",
         "webhook notifications",
+        "signing keys",
       ].includes(name),
   );
   const ready = isReady(plan);

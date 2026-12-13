@@ -13,12 +13,8 @@ import { activation } from "../setup/activation.ts";
 import { applySetup } from "../setup/apply.ts";
 import { EFFECTIVE_FILE } from "../setup/claude-code.ts";
 import { connectionLine, startChecks } from "../setup/connections.ts";
-import {
-  findOnPath,
-  isReady,
-  planSetup,
-  type SetupPlan,
-} from "../setup/plan.ts";
+import { findOnPath, isReady, type SetupPlan } from "../setup/plan.ts";
+import { planPinned } from "../setup/plan-pinned.ts";
 import { enforced, hookStatus, type Activation } from "../setup/status.ts";
 import { reportAppliedHost } from "../setup/host-observation.ts";
 import {
@@ -245,6 +241,7 @@ type ApplyPlace = Place & {
   strict?: boolean;
   usageTelemetry?: boolean;
   usageUnasked?: boolean;
+  pins?: readonly string[];
 };
 
 /**
@@ -258,15 +255,15 @@ async function planAnswered(command: Command, start: ApplyPlace) {
   // A write that stopped partway is finished (or another nodrail at work is
   // named) before planning, so the plan shown is of a whole project.
   if (writeInProgress(place)) holdProject(place, () => undefined);
-  let reviewed = planSetup(place);
-  const asking = reviewed.userUsage?.step;
-  if (asking?.action !== "ask") return { place, reviewed };
+  const first = await planPinned(command, place);
+  place = first.place;
+  const asking = first.reviewed.userUsage?.step;
+  if (asking?.action !== "ask") return first;
   if (io.interactive && !values.yes && !values.json) {
     const said = await io.ask(usageQuestion(asking.origin!));
     place = { ...place, usageTelemetry: /^y(es)?$/i.test(said.trim()) };
   } else place = { ...place, usageUnasked: true };
-  reviewed = planSetup(place);
-  return { place, reviewed };
+  return planPinned(command, place);
 }
 
 async function applyRemotePolicy(

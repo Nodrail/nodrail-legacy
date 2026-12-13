@@ -1,3 +1,4 @@
+import type { SigningKeys } from "./api-signing-keys.ts";
 import type { QueryAnswer } from "@nodrail/sdk";
 import { DEFAULT_CONTROL_PLANE_URL } from "@nodrail/sdk/yaml";
 /**
@@ -467,6 +468,9 @@ export class NodrailApi {
       },
     });
   }
+
+  /** The keys this workspace's access answers are signed with. */
+  signingKeys = () => this.call<SigningKeys>("GET", "/signing-keys");
 
   /** What is live in the environment, and the project and lock it came from. */
   liveRules(workspaceRevision?: string) {
