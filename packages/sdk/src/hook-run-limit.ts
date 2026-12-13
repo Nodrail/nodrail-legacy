@@ -1,6 +1,8 @@
-// Run limits at the hook. A control plane counts every limit; the hook only
+// Run limits at the hook. A control plane counts every limit but one across
+// this machine, which is counted here either way; of the rest the hook only
 // reads what a dispatch's value is, from its brief, and refuses one it
-// can't read. Without one, a limit across the project that counts sessions
+// can't read, and which calls a limit that counts calls matches
+// (shared-calls.ts). Without one, a limit across the project that counts sessions
 // or dispatches is counted here, in this clone's lease store
 // (lease-store.ts), by (limit, value); any other limit counts what no
 // machine sees alone, so the calls it covers are denied (or, with
@@ -12,6 +14,7 @@ import { deniesCall } from "./hook-touches.ts";
 import { callStart, heldBy, holdsSlot, perCall } from "./call-limits.ts";
 import {
   COORDINATION_NEEDS_CONNECTION,
+  countedByServer,
   countedLocally,
   countsCalls,
   limitCount,
@@ -19,7 +22,6 @@ import {
   SESSION_HEARTBEAT_EVENTS,
   type RunLimit,
 } from "./coordination-rules.ts";
-import type { HostDenial } from "./host-denial.ts";
 import { dispatchStart } from "./host-dispatch.ts";
 import { currentKeys } from "./hook-keys.ts";
 import { legacyGroup } from "./lease-carry.ts";
@@ -50,7 +52,6 @@ import { keysOf, runLimitsOf, type PolicyDocument } from "./policies.ts";
 import { runKey, type Environment } from "./run-key.ts";
 import { latestStop } from "./run-stop.ts";
 import type { LimitWait } from "./run-waited.ts";
-import type { WatchedDenial } from "./run-watched.ts";
 
 export { dispatchValues, type RunLimitAnswer } from "./limit-values.ts";
 export { fullAnswer } from "./limit-wait.ts";
@@ -97,6 +98,10 @@ export const stoppedIn = (ledger: string) => (run: string) => {
 type Here = Required<Pick<RunLimitPlace, "document" | "env" | "now">> & {
   host?: string;
   watch?: boolean;
+  /** A connected project: the control plane may hold places meanwhile. */
+  connected?: boolean;
+  /** Only says what is full: nothing is taken. */
+  look?: boolean;
   attemptId: string;
 };
 
@@ -256,24 +261,31 @@ function countHere(
   try {
     ledger = ledgerDirectory(cwd, place.env);
     stores = leaseStores(cwd, place.env, countsOnMachine(limits));
-    const base = {
+    const base: Parameters<typeof peekAcross>[1] = {
       session: named.session,
       run: named.run,
       claims,
       counted: limits.filter((limit) => !perCall(limit)),
       attempt: place.attemptId,
       agent: nonEmptyText(event.agent_id) ?? undefined,
+      now: place.now,
       stopped: stoppedIn(ledger),
       keyLimits: keyLimitsOf(place.document),
     };
+    if (place.look) {
+      const full = peekAcross(stores, base);
+      return combined(fullAnswers(full, claims, { at, wait: null, stores }));
+    }
     ({ result, wait, at } = admitWaiting(
       {
         admit: (now, lockWait) =>
           admitAcross(stores, { ...base, now, lockWait }),
         peek: (now) => peekAcross(stores, { ...base, now }),
       },
-      // Without its limits' waits, a refusal is answered at once.
-      place.watch ? [] : limits,
+      // Without its limits' waits, a refusal is answered at once. No
+      // limit waits in a connected project: its call may hold a place the
+      // control plane gave it, and its requests take time of their own.
+      place.watch || place.connected ? [] : limits,
       place.now,
     ));
   } catch (error) {
@@ -317,6 +329,7 @@ function notCountedHere(
   event: Record<string, unknown>,
   limits: RunLimit[],
   host: string | undefined,
+  now: Date,
 ) {
   if (event.hook_event_name !== "PreToolUse") return [];
   const dispatching = dispatchStart(event, host) !== null;
@@ -324,7 +337,8 @@ function notCountedHere(
     .filter(
       (limit) =>
         !countedLocally(limit) &&
-        (limitCount(limit) !== "dispatches" || dispatching),
+        (limitCount(limit) !== "dispatches" || dispatching) &&
+        (!countsCalls(limit) || holdsSlot(limit, event, host, now)),
     )
     .map(uncounted);
 }
@@ -332,8 +346,9 @@ function notCountedHere(
 /**
  * Run limits for a hook, asked before the rules on every sign of life of
  * a session (a call, its start, a prompt, a notice, a stop; its end gives
- * its leases back). Connected, only a dispatch's brief is read here; the
- * control plane counts. Only a call (PreToolUse) can be refused; any other
+ * its leases back). Connected, only limits across this machine are counted
+ * here, and a dispatch's brief is read for the control plane, which counts
+ * the rest. Only a call (PreToolUse) can be refused; any other
  * event is told what a call would be.
  */
 export function runLimitGate(
@@ -342,12 +357,14 @@ export function runLimitGate(
 ): RunLimitAnswer {
   const limits = runLimitsOf(place.document);
   if (!limits.length) return {};
-  if (place.connected) return dispatchValues(stdin, place).answer;
+  const shared = place.connected ? dispatchValues(stdin, place).answer : {};
   const event = parseEvent(stdin) as Record<string, unknown> | null;
   const name = event?.hook_event_name;
-  if (!event || !SIGNS_OF_LIFE.has(name)) return {};
+  if (!event || !SIGNS_OF_LIFE.has(name)) return shared;
   const env = place.env ?? process.env;
-  const here = limits.filter(countedLocally);
+  const here = limits.filter(
+    place.connected ? (limit) => !countedByServer(limit) : countedLocally,
+  );
   if (here.length)
     giveBack(event, env, keyLimitsOf(place.document), {
       calls: here.some(countsCalls),
@@ -355,30 +372,62 @@ export function runLimitGate(
       host: place.host,
     });
   if (name === "SessionEnd") return {};
-  const answers = notCountedHere(event, limits, place.host);
-  const attemptId = randomUUID();
+  const now = place.now ?? new Date();
+  const answers = place.connected
+    ? [shared]
+    : notCountedHere(event, limits, place.host, now);
   if (here.length)
     answers.push(
       countHere(event, here, {
         document: place.document,
         env,
-        now: place.now ?? new Date(),
+        now,
         host: place.host,
         watch: place.watch,
-        attemptId,
+        connected: place.connected,
+        attemptId: randomUUID(),
       }),
     );
-  const answer = combined(answers);
-  // Refused by another limit: what this attempt took is given back.
-  if (answer.refusal && answer.dispatchClaims?.length) {
-    rollbackDeniedDispatch(
-      { cwd: nonEmptyText(event.cwd) ?? process.cwd(), env },
-      answer.dispatchClaims,
-    );
-    const { dispatchClaims: _, ...rest } = answer;
-    return rest;
-  }
-  return answer;
+  return withoutRefusedClaims(combined(answers), event, env);
+}
+
+/** Refused by another limit: what this attempt took is given back. */
+function withoutRefusedClaims(
+  answer: RunLimitAnswer,
+  event: Record<string, unknown>,
+  env: Environment,
+): RunLimitAnswer {
+  if (!answer.refusal || !answer.dispatchClaims?.length) return answer;
+  rollbackDeniedDispatch(
+    { cwd: nonEmptyText(event.cwd) ?? process.cwd(), env },
+    answer.dispatchClaims,
+  );
+  const { dispatchClaims: _, ...rest } = answer;
+  return rest;
+}
+
+/**
+ * What a full limit across this machine says of a call, taking nothing:
+ * looked at before the control plane is asked to count the call, so it
+ * isn't given a place there that this machine then refuses.
+ */
+export function fullOnMachine(
+  event: Record<string, unknown>,
+  place: Pick<RunLimitPlace, "document" | "host"> & {
+    env: Environment;
+    now: Date;
+  },
+): RunLimitAnswer {
+  const here = runLimitsOf(place.document).filter(
+    (limit) => !countedByServer(limit),
+  );
+  if (!here.length) return {};
+  return countHere(event, here, {
+    ...place,
+    connected: true,
+    look: true,
+    attemptId: randomUUID(),
+  });
 }
 
 /** Where a hook's run limits are asked: its policy and clock. */
@@ -395,59 +444,3 @@ export const runLimitPlace = (
   env,
   now: run.now,
 });
-
-/** A run limit's refusal that a watched call goes ahead past. */
-export const pastLimit = (
-  refusal: string,
-  denial?: HostDenial,
-): WatchedDenial => ({
-  reason: "limit",
-  refusal,
-  ...(denial ? { denial } : {}),
-});
-
-/**
- * The access check's answer with the run limits' own: their refusal, as
- * what denies the call (or, watched, what it goes ahead past), or their
- * warning next to the access check's. A refused call holds no slot either
- * way, so what audit mode counts is what enforcement would.
- */
-export function withRunLimits<
-  T extends {
-    accessRefusal?: string;
-    accessDenial?: HostDenial;
-    accessWarning?: string;
-    watchedDenial?: WatchedDenial;
-  },
->(access: T, gate: RunLimitAnswer, watch = false): T {
-  const claims = gate.dispatchClaims
-    ? { dispatchClaims: gate.dispatchClaims }
-    : {};
-  if (gate.refusal && watch)
-    return {
-      ...access,
-      ...claims,
-      watchedDenial:
-        access.watchedDenial ?? pastLimit(gate.refusal, gate.denial),
-    };
-  if (gate.refusal)
-    return {
-      ...access,
-      ...claims,
-      accessRefusal: gate.refusal,
-      ...(gate.denial ? { accessDenial: gate.denial } : {}),
-    };
-  const warning = [access.accessWarning, gate.warning]
-    .filter(Boolean)
-    .join("\n");
-  return warning
-    ? { ...access, ...claims, accessWarning: warning }
-    : { ...access, ...claims };
-}
-
-/** A call a full run limit only warns of: it goes ahead, told so. */
-export const withWarning = (
-  result: HookResult,
-  warning: string | undefined,
-): HookResult =>
-  warning ? { ...result, stderr: `${result.stderr}${warning}\n` } : result;

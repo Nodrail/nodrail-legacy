@@ -39,10 +39,56 @@ export async function installationPerson(
 }
 
 /**
+ * The note's row, refreshed at most every half minute so a busy session
+ * doesn't rewrite it on every call, but at once when its run changed or it
+ * names a key it hadn't (a key keeps its first value). A session's calls come together, and each holds what it
+ * wrote until it is answered: one that only has the time to refresh leaves
+ * it to the call that is at it, and an update that changes nothing isn't
+ * made, as it would hold the row too.
+ */
+async function noteRow(
+  { manager, ...where }: SessionPlace,
+  { runRef, session, keys }: { runRef: string; session: string; keys: object },
+) {
+  const row = [where.workspaceId, where.environmentId, session, runRef];
+  const mine =
+    "s.workspace_id = $1 AND s.environment_id = $2 AND s.session_ref = $3 AND s.run_ref = $4";
+  const changed =
+    "(($5::uuid IS NOT NULL AND s.run_id IS DISTINCT FROM $5::uuid) OR NOT s.keys ?& ARRAY(SELECT jsonb_object_keys($6::jsonb)))";
+  const old = "s.last_seen_at < clock_timestamp() - interval '30 seconds'";
+  const said = [...row, where.runId, keys];
+  const [noted]: { due: boolean }[] = await manager.query(
+    `SELECT ${changed} OR ${old} AS due FROM nodrail.run_sessions s WHERE ${mine}`,
+    said,
+  );
+  if (noted && !noted.due) return;
+  if (!noted) {
+    const made: unknown[] = await manager.query(
+      `INSERT INTO nodrail.run_sessions
+         (workspace_id, environment_id, session_ref, run_ref, run_id, keys,
+          installation_id, user_id, project_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT ON CONSTRAINT run_sessions_once DO NOTHING
+       RETURNING id`,
+      [...said, where.installationId, where.userId, where.projectId],
+    );
+    if (made.length) return;
+  }
+  await manager.query(
+    `UPDATE nodrail.run_sessions s
+     SET last_seen_at = clock_timestamp(),
+         run_id = coalesce($5::uuid, s.run_id),
+         keys = $6::jsonb || s.keys
+     WHERE ${mine} AND (${changed} OR s.id IN (
+       SELECT s.id FROM nodrail.run_sessions s WHERE ${mine} AND ${old}
+       FOR UPDATE SKIP LOCKED))`,
+    said,
+  );
+}
+
+/**
  * Notes that the session worked in the run, with the shared keys it names,
- * refreshing it at most every half minute so a busy session doesn't
- * rewrite its row on every call, but at once when its run changed or it
- * names a key it hadn't (a key keeps its first value); and gives the session's usage still without a run this one.
+ * and gives the session's usage still without a run this one.
  */
 export async function noteSessionRef(
   where: SessionPlace,
@@ -52,30 +98,7 @@ export async function noteSessionRef(
     keys = {},
   }: { runRef: string; session: string; keys?: Record<string, string> },
 ) {
-  await where.manager.query(
-    `INSERT INTO nodrail.run_sessions AS s
-       (workspace_id, environment_id, installation_id, user_id, project_id,
-        run_ref, run_id, session_ref, keys)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-     ON CONFLICT ON CONSTRAINT run_sessions_once DO UPDATE
-     SET last_seen_at = clock_timestamp(),
-         run_id = coalesce(EXCLUDED.run_id, s.run_id),
-         keys = EXCLUDED.keys || s.keys
-     WHERE s.last_seen_at < clock_timestamp() - interval '30 seconds'
-        OR (EXCLUDED.run_id IS NOT NULL AND s.run_id IS DISTINCT FROM EXCLUDED.run_id)
-        OR NOT s.keys ?& ARRAY(SELECT jsonb_object_keys(EXCLUDED.keys))`,
-    [
-      where.workspaceId,
-      where.environmentId,
-      where.installationId,
-      where.userId,
-      where.projectId,
-      runRef,
-      where.runId,
-      session,
-      keys,
-    ],
-  );
+  await noteRow(where, { runRef, session, keys });
   await where.manager.query(
     `UPDATE nodrail.usage_points SET run_ref = $4
      WHERE workspace_id = $1 AND environment_id = $2 AND session_ref = $3

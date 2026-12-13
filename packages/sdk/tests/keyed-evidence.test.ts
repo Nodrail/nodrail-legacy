@@ -13,7 +13,7 @@ import {
   recordEvidence,
   type EvidenceEvent,
 } from "../src/evidence";
-import { evidenceNeed, type EvidenceNeed } from "../src/accountable-document";
+import type { EvidenceNeed } from "../src/accountable-document";
 import { remoteAsks } from "../src/hook-evidence";
 import { evidencePins } from "../src/evidence-pins";
 import { evidenceShortfall, localOnly } from "../src/run-evidence";
@@ -191,7 +191,7 @@ describe("compiling evidence about a key", () => {
     expect(issues(revision.replace("version: 9", "version: 10"))).toEqual([]);
   });
 
-  test("refuses a mismatched subject, an undeclared key and Cloud's authority", () => {
+  test("refuses a mismatched subject, an undeclared key and, below level 13, Cloud's authority", () => {
     expect(
       issues(
         RULES.replace(
@@ -216,7 +216,7 @@ describe("compiling evidence about a key", () => {
     expect(issues(verified)).toEqual(
       expect.arrayContaining([
         expect.stringContaining(
-          "Evidence read by key, age or count is read from this machine's events",
+          "Externally verified evidence by key, age or count needs required_engine_version: 13",
         ),
       ]),
     );
@@ -242,22 +242,6 @@ describe("compiling evidence about a key", () => {
       ]),
     );
     expect(issues(RULES.replace("max_age: 1h", "max_age: 0m"))).not.toEqual([]);
-  });
-
-  test("a compiled document can't read externally verified evidence by key, age or count", () => {
-    const need = needOf(documentOf(RULES));
-    expect(
-      evidenceNeed.safeParse({ ...need, authority: "externally-verified" })
-        .success,
-    ).toBe(false);
-    expect(
-      evidenceNeed.safeParse({
-        ...need,
-        subject: "revision",
-        max_age: undefined,
-        authority: "externally-verified",
-      }).success,
-    ).toBe(true);
   });
 
   test("refuses max_age and count on a receipt requirement", () => {
@@ -419,7 +403,7 @@ describe("count: this many passing results", () => {
     );
   });
 
-  test("the hook never asks Cloud about a need read by key, age or count", () => {
+  test("the hook never asks Cloud about a need this machine's events answer", () => {
     const revision: EvidenceNeed = {
       ...need,
       subject: "revision",
@@ -437,7 +421,7 @@ describe("count: this many passing results", () => {
           ],
         },
       ]),
-    ).toEqual([{ gate: "approved", index: 1 }]);
+    ).toEqual([{ gate: "approved", index: 1, need: revision }]);
   });
 
   test("a check-pinned evidence names the check runner, never evidence run", () => {

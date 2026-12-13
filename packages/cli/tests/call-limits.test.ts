@@ -1,8 +1,8 @@
-// Run limits that count calls (engine level 12) in the CLI: counted by the
-// hook on this machine, so apply installs the outcome and turn hooks that
-// give a call's place back, a connected project can't use one yet, Codex
-// is said to keep the place of some calls, and no control plane is given one
-// it doesn't count.
+// Run limits that count calls (engine level 12) in the CLI: apply installs
+// the outcome and turn hooks that give a call's place back, a connected
+// project uses them too but can't wait for a slot, Codex is said to keep the
+// place of some calls, and no control plane is given one it doesn't count.
+import { spawnSync } from "node:child_process";
 import { describe, expect, test } from "vitest";
 import { COORDINATION_NEEDS_CONNECTION } from "@nodrail/sdk";
 import {
@@ -50,19 +50,58 @@ describe("a run limit that counts calls", () => {
     expect(p.read("nodrail.lock.yaml")).toMatch(/engine: 12\b/);
   });
 
-  test("a connected project can't use one yet; on this machine it is no problem", () => {
-    const problems = (connected?: "cloud" | "local") =>
-      accountablePlan({
-        effective: HEAVY,
-        guard: { active: true, detail: "" },
-        cloud: false,
-        connected,
-      }).problems;
-    expect(problems()).toEqual([]);
-    expect(problems("local")).toEqual([]);
-    expect(problems("cloud")).toEqual([
-      "Run limit heavy counts calls, which only a hook without a control plane counts; a project connected with decide: cloud can't use it yet.",
+  const problems = (effective: string, connected?: "cloud" | "local") =>
+    accountablePlan({
+      effective,
+      guard: { active: true, detail: "" },
+      cloud: false,
+      connected,
+    }).problems;
+  const across = (scope: string, rest = "") =>
+    HEAVY.replace(
+      "  count: calls\n",
+      `  count: calls\n  across: ${scope}\n${rest}`,
+    );
+
+  test("is no problem in a connected project, whatever it counts across", () => {
+    expect(problems(HEAVY)).toEqual([]);
+    expect(problems(HEAVY, "local")).toEqual([]);
+    for (const scope of ["project", "environment", "machine"])
+      expect(problems(across(scope), "cloud")).toEqual([]);
+  });
+
+  test("across an environment needs a control plane, and says it denies only its own calls", () => {
+    expect(problems(across("environment"), "local")).toEqual([
+      `Run limit heavy: ${COORDINATION_NEEDS_CONNECTION}; the hook would deny every call it matches.`,
     ]);
+  });
+
+  test("can't wait for a slot in a connected project yet", () => {
+    const waits = across("project", "  wait: 5\n");
+    expect(problems(waits)).toEqual([]);
+    expect(problems(waits, "cloud")).toEqual([
+      "Run limit heavy waits for a slot (wait), which only a hook without a control plane does; a project connected with decide: cloud can't use wait yet.",
+    ]);
+  });
+
+  test("a key the control plane never sees is a problem only where it counts", () => {
+    const perIssue = (scope: string) =>
+      `${across(scope, "  per: key.issue\n")}- contracts:
+    keys:
+      issue: { from: [env:NODRAIL_ISSUE] }
+`;
+    expect(problems(perIssue("machine"), "cloud")).toEqual([]);
+    expect(problems(perIssue("project"), "cloud")[0]).toContain(
+      "which stays on this machine",
+    );
+  });
+
+  test("releasing a place no lease here holds says where it is, and how it frees", async () => {
+    const p = await locked({ ...RESOURCES, "policies/base.yaml": HEAVY });
+    spawnSync("git", ["init", "-q"], { cwd: p.cwd });
+    const said = await p.run("leases", "release", "one", "--confirm-ended");
+    expect(said.out).toContain("counted by its control plane, not here");
+    expect(said.out).toContain("stop its run in the console");
   });
 
   test("Codex is said to keep the place of a call whose end it doesn't report", () => {

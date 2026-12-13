@@ -35,6 +35,7 @@ import {
   type Unmanaged,
   type UnmanagedKey,
 } from "./inventory.ts";
+import { appliedSameNameNotes } from "./own-servers.ts";
 import { findOnPath } from "./plan.ts";
 import { readState, type HostState, type Runtime } from "./state.ts";
 import {
@@ -66,6 +67,8 @@ export type HostStatus = {
   observing: Observing;
   drift: Drift[];
   unmanaged: Unmanaged[];
+  /** The person's own servers that share a connection's name. */
+  warnings: string[];
 };
 
 type Place = { root: string; home: string; env: Env };
@@ -84,7 +87,10 @@ export async function hostStatuses(place: Place, runtime?: string) {
     (host) => runtime === undefined || host === runtime,
   );
   return Promise.all(
-    hosts.map((host) => hostStatus(place, host, state!.hosts[host]!)),
+    hosts.map(async (host) => ({
+      ...(await hostStatus(place, host, state!.hosts[host]!)),
+      warnings: appliedSameNameNotes(host, place),
+    })),
   );
 }
 
@@ -92,7 +98,7 @@ async function hostStatus(
   place: Place,
   host: Runtime,
   entry: HostState,
-): Promise<HostStatus> {
+): Promise<Omit<HostStatus, "warnings">> {
   const { root } = place;
   const revision = {
     applied: entry.revision?.workspace ?? null,

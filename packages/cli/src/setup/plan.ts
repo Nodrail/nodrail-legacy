@@ -1,3 +1,4 @@
+import { sameNameNotes } from "./own-servers.ts";
 import { agentSources, sourceSteps, type SourcePlan } from "./agent-sources.ts";
 import { hasLegacySetup, LEGACY_HINT } from "./legacy.ts";
 import { nameCollisionNotes } from "./name-collisions.ts";
@@ -30,7 +31,6 @@ import { versionCheck } from "./tools.ts";
 export { atLeast, findOnPath } from "./tools.ts";
 import {
   claudeCodeSetup,
-  EFFECTIVE_FILE,
   MIN_CLAUDE,
   type DesiredFile,
   type DesiredSettings,
@@ -39,10 +39,12 @@ import { claudeSteps } from "./claude-settings.ts";
 import type { UsageOwned } from "./claude-usage-settings.ts";
 import { claudeUsageSettings, type UserUsagePlan } from "./user-usage.ts";
 import { managedChecks } from "./managed.ts";
-import { goneDataNotes, pinChecks, telemetryNote } from "./connections.ts";
+import { pinChecks } from "./connection-pins.ts";
+import { goneDataNotes, telemetryNote } from "./connections.ts";
 import { planProblems } from "./mediated.ts";
 import { keeping } from "./originals.ts";
 import { connectNotes } from "./connect.ts";
+import { workspaceIdFor } from "./workspace-id.ts";
 import { setupFiles } from "./project-files.ts";
 import {
   planFileSteps,
@@ -58,12 +60,7 @@ import {
 } from "./plugins.ts";
 import { accountableHere, type Accountable } from "./accountable.ts";
 import { policyNotes } from "./tiers.ts";
-import {
-  lockedRevision,
-  missingStateNote,
-  otherHostNotes,
-  type Revision,
-} from "./status.ts";
+import { lockedRevision, stateNotes, type Revision } from "./status.ts";
 import {
   hostState,
   readState,
@@ -82,6 +79,8 @@ export type Check = {
   name: string;
   ok: boolean;
   detail: string;
+  /** The detail line by line, when it is meant to have several. */
+  lines?: string[];
   unverified?: boolean;
 };
 
@@ -160,6 +159,8 @@ export type SetupInput = {
   usageUnasked?: boolean;
   /** What a `from` file says that an Agent can't carry stops apply. */
   strict?: boolean;
+  /** The connected workspace's id, once the control plane said it. */
+  workspaceId?: string;
 };
 
 /**
@@ -188,12 +189,10 @@ export function planSetup(input: SetupInput): SetupPlan {
       managed: input.managed,
     }),
   );
-  const files = setupFiles(
-    host.files,
-    setup,
-    base.revision,
-    policy.text !== null,
-  );
+  const files = setupFiles(host.files, setup, base.revision, {
+    locked: policy.text !== null,
+    workspaceId: workspaceIdFor(input, setup, policy.text ?? ""),
+  });
   const level5 = accountableHere(
     { ...input, decide: setup.connect?.decide },
     runtime,
@@ -214,6 +213,7 @@ export function planSetup(input: SetupInput): SetupPlan {
     notes: [
       ...sources.notes,
       ...notesFor(input, { setup, files }, host.skipped),
+      ...sameNameNotes(runtime, setup.connections, input),
       ...losses.notes,
       ...(runtime === "claude-code" ? claudePluginNote(setup) : []),
       ...stateNotes({ ...base, runtime }, reviewed.steps),
@@ -342,27 +342,6 @@ function profileCheck(setup: ProjectSetup, runtime: Runtime, host: Check) {
   const running = runningHere(runtime, host.ok ? host.detail : null);
   const tested = testedCheck(setup.tested, runtime, running);
   return tested ? [tested] : [];
-}
-
-/** What the plan says about the other host here, and a missing state. */
-function stateNotes(
-  base: { runtime: Runtime; state: SetupState | null; revision: Revision },
-  steps: Step[],
-) {
-  return [
-    ...otherHostNotes({
-      ...base,
-      policyChanges: steps.some(
-        (step) => step.path === EFFECTIVE_FILE && step.action === "update",
-      ),
-    }),
-    ...missingStateNote(
-      base.state,
-      steps
-        .filter((step) => step.action === "conflict")
-        .map((step) => step.path),
-    ),
-  ];
 }
 
 /** What the plan says beside its steps: who is left out, and telemetry. */

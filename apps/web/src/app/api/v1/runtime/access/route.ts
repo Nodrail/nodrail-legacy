@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { onlyShared } from "@/server/modules/keys";
 import { z } from "zod";
 import { KEY_NAME, LIMIT_PER } from "@nodrail/sdk";
@@ -9,9 +9,12 @@ import {
   runtimeAgent,
 } from "@/contracts/v1/runtime";
 import {
+  callsEnded,
   heartbeatEvents,
+  matchedCalls,
   runKeyText,
   sessionRef,
+  subagentRef,
 } from "@/contracts/v1/coordination";
 import { AppError, parseInput, type RuntimeContext } from "@/server/db/context";
 import { coordinateRun } from "@/server/modules/coordination";
@@ -26,7 +29,23 @@ import { noteSession } from "@/server/modules/usage/sessions";
 import { runStop } from "@/server/modules/stops";
 import { runtimeRoute } from "@/server/runtime-api";
 
-export const GET = runtimeRoute("policy:read", async (context, { request }) => {
+/**
+ * Only what ended is told, as a call's outcome: no call waits for leave to
+ * start, so it may go on past the calls a minute that others have.
+ */
+const onlyEnds = ({ nextUrl: { searchParams } }: NextRequest) =>
+  searchParams.has("ended") &&
+  !searchParams.has("calls") &&
+  searchParams.get("event") !== "PreToolUse";
+
+export const GET = runtimeRoute("policy:read", answerAccess, {
+  ends: onlyEnds,
+});
+
+async function answerAccess(
+  context: RuntimeContext,
+  { request }: { request: NextRequest },
+) {
   const requested = parseInput(
     runtimeAgent,
     request.nextUrl.searchParams.get("agent") ?? undefined,
@@ -75,7 +94,7 @@ export const GET = runtimeRoute("policy:read", async (context, { request }) => {
       headers: { "cache-control": "private, no-store", vary: "Authorization" },
     },
   );
-});
+}
 
 /**
  * The run's shared keys, sent as `key.<name>=<value>`: each name once, as
@@ -146,21 +165,20 @@ function readPlace(query: URLSearchParams) {
         z.literal("1").optional(),
         query.get("dispatch") ?? undefined,
       ) === "1",
+    /** `calls=<id>,<id>`: the limits that count calls this one matches. */
+    calls: parseInput(matchedCalls.optional(), query.get("calls") ?? undefined),
+    subagent: parseInput(
+      subagentRef.optional(),
+      query.get("subagent") ?? undefined,
+    ),
+    ended: parseInput(callsEnded.optional(), query.get("ended") ?? undefined),
   };
 }
 
 /** What the answer says of the call's run: its stop, and its run limit. */
 async function runAnswer(
   context: RuntimeContext,
-  {
-    run,
-    session,
-    event,
-    keys: sent,
-    brief,
-    dispatch,
-    resume,
-  }: ReturnType<typeof readPlace>,
+  { run, session, keys: sent, ...beat }: ReturnType<typeof readPlace>,
   pinned: {
     call: string | undefined;
     digest: string | null;
@@ -178,9 +196,7 @@ async function runAnswer(
   // A stopped run, like a paused agent, is denied anyway: it takes no slot.
   const coordinated = await coordinateRun(
     context,
-    run && session
-      ? { run, session, event, call, keys, brief, dispatch, resume }
-      : null,
+    run && session ? { ...beat, run, session, call, keys } : null,
     { ...admission, refused: admission.refused || !!stopped },
   );
   return {

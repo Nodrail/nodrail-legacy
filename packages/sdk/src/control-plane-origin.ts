@@ -1,4 +1,6 @@
 const loopback = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** A name, an IPv4 or a bracketed IPv6 address; container names have a `_`. */
+const PLAIN_HOST = /^(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])$/;
 
 /** Canonical origin for sending control-plane credentials and binding local state. */
 export function canonicalOrigin(value: string): string {
@@ -9,6 +11,10 @@ export function canonicalOrigin(value: string): string {
   } catch {
     throw new Error(`"${value}" is not a URL.`);
   }
+  if (!PLAIN_HOST.test(url.hostname))
+    throw new Error(
+      "The control plane's address must be a plain host name: letters, numbers, dots, hyphens and underscores.",
+    );
   if (
     url.username ||
     url.password ||

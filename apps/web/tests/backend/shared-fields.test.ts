@@ -436,6 +436,8 @@ describe("GET /runtime/capabilities", () => {
         "run.inputs",
         "gate.query",
         "step.keys",
+        "limit.calls",
+        "evidence.keyed",
       ],
     });
   });

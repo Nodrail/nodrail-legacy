@@ -534,6 +534,29 @@ describe("matching path globs", () => {
     ).toBe(
       "Nodrail: warning: run limit r: 3 of 2 runs are active in project. This call goes ahead: the limit only warns.",
     );
+    // A holder with no name to show: its page, or its label in the console.
+    const digest = "0123456789abcdef0123456789abcdef";
+    const held = (holder: object) =>
+      runLimitReason({
+        id: "heavy",
+        max: 1,
+        active: 1,
+        across: "project",
+        count: "calls",
+        connected: true,
+        holder: {
+          run: digest,
+          idle_seconds: 5,
+          expires_in_seconds: 60,
+          ...holder,
+        },
+      });
+    const url = "https://nodrail.example/app/acme/dev/activity/runs/1";
+    expect(held({ url })).toContain(
+      `the oldest is the run at ${url}, last active`,
+    );
+    expect(held({ url })).not.toContain(digest);
+    expect(held({})).toContain("the oldest is run 0123456789ab's, last active");
     // Per a value: the oldest holder, its age and its lease; or none known.
     expect(
       runLimitReason({

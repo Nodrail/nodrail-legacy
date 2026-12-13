@@ -2,6 +2,7 @@ import "server-only";
 import {
   ACTIVE_LEASE_SECONDS,
   DISPATCH_LEASE_SECONDS,
+  type CallsEnded,
   type HeartbeatEvent,
 } from "@/contracts/v1/coordination";
 import type { RuntimeContext } from "@/server/db/context";
@@ -24,7 +25,29 @@ export type Beat = {
   dispatch?: boolean;
   /** A SessionStart that resumes the session in a new process. */
   resume?: boolean;
+  /** The ids of the limits that count calls this one matches; none: []. */
+  calls?: string[];
+  /** The subagent the event is of, hashed; none for the main agent. */
+  subagent?: string;
+  /** What the event ends of the calls its session holds. */
+  ended?: CallsEnded;
 };
+
+/**
+ * What a live session's beat extends: its run's path locks and the
+ * dispatches it holds. By the parameters of the statement it opens.
+ */
+const KEPT_WITH_IT = `
+  WITH locks AS (
+    UPDATE nodrail.path_locks SET expires_at = ${leaseEnd(ACTIVE_LEASE_SECONDS)}
+    WHERE workspace_id = $1 AND environment_id = $2 AND run_ref = $7
+      AND expires_at > clock_timestamp()
+  ), dispatches AS (
+    UPDATE nodrail.active_dispatches
+    SET lease_expires_at = ${leaseEnd(DISPATCH_LEASE_SECONDS)}
+    WHERE workspace_id = $1 AND installation_id = $3 AND session_ref = $6
+      AND lease_expires_at > clock_timestamp()
+  )`;
 
 /**
  * One sign of life from a session: it is active for another lease from
@@ -47,8 +70,11 @@ export async function heartbeat(context: RuntimeContext, beat: Beat) {
     beat.event === "PostToolUse" ||
     beat.event === "PostToolUseFailure";
   const ended = beat.event === "SessionEnd";
+  // In one statement: the session's other calls wait for its row until this
+  // call is answered, so each trip to the database is one they wait for.
   await manager.query(
-    `INSERT INTO nodrail.active_sessions AS s
+    `${ended ? "" : KEPT_WITH_IT}
+     INSERT INTO nodrail.active_sessions AS s
        (workspace_id, environment_id, installation_id, agent_id, project_id,
         user_id, session_ref, run_ref, run_id, host, last_call_at,
         lease_expires_at, ended_at, keys)
@@ -90,14 +116,6 @@ export async function heartbeat(context: RuntimeContext, beat: Beat) {
     ],
   );
   if (ended) return releaseIfDone(context, runRef);
-  await extendLocks(context, runRef);
-  await manager.query(
-    `UPDATE nodrail.active_dispatches
-     SET lease_expires_at = ${leaseEnd(DISPATCH_LEASE_SECONDS)}
-     WHERE workspace_id = $1 AND installation_id = $2 AND session_ref = $3
-       AND lease_expires_at > clock_timestamp()`,
-    [workspaceId, installationId, beat.session],
-  );
   // Alive with no tool call: record the flag once that is idle.
   if (!called)
     await flagIdle(manager, {
@@ -106,16 +124,6 @@ export async function heartbeat(context: RuntimeContext, beat: Beat) {
       params: [workspaceId, installationId, beat.session],
       limit: 1,
     });
-}
-
-/** A run's path locks stay held while it is active. */
-async function extendLocks(context: RuntimeContext, runRef: string) {
-  await context.manager.query(
-    `UPDATE nodrail.path_locks SET expires_at = ${leaseEnd(ACTIVE_LEASE_SECONDS)}
-     WHERE workspace_id = $1 AND environment_id = $2 AND run_ref = $3
-       AND expires_at > clock_timestamp()`,
-    [context.workspaceId, context.environmentId, runRef],
-  );
 }
 
 /** With no session left in the run, its path locks are free now. */

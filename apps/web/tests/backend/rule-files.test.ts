@@ -103,30 +103,19 @@ describe("previewing a rules file", () => {
     expect(issues[0]?.line).toBe(1);
   });
 
-  test("refuses a run limit only the local hook counts", async () => {
+  test("takes limits that count calls or across a machine, and refuses one that waits", async () => {
     const w = await createWorkspace();
-    const { issues } = await preview(
-      w,
-      `- required_engine_version: 12
+    const limits = (across: string, wait = "") => `- required_engine_version: 12
 - run_limit: Two heavy suites
   max_active_runs: 2
   count: calls
+  across: ${across}
   command: { prefix: pnpm test }
-`,
-    );
-    expect(issues[0]?.message).toContain("this server doesn't count them yet");
-    const machine = await preview(
-      w,
-      `- required_engine_version: 12
-- run_limit: Two sessions on this machine
-  max_active_runs: 2
-  count: sessions
-  across: machine
-`,
-    );
-    expect(machine.issues[0]?.message).toContain(
-      "this server doesn't count them yet",
-    );
+${wait}`;
+    for (const across of ["project", "environment", "machine"])
+      expect((await preview(w, limits(across))).issues).toEqual([]);
+    const { issues } = await preview(w, limits("project", "  wait: 5\n"));
+    expect(issues[0]?.message).toContain("no limit waits yet");
   });
 
   test.each([

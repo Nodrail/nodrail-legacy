@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { inputParams, ruleKey, type ToolInput } from "./actions.ts";
 import type { ActionDescriptor } from "./protocol.ts";
+import {
+  hostRunProblem,
+  isHttps,
+  remoteUrl,
+  URL_RULE,
+} from "./remote-address.ts";
 
 /**
  * Tool connections: MCP servers the setup declares, which the host starts
@@ -61,34 +67,6 @@ const dataPath = z
     "A project path such as ./memory, with no .. or wildcard",
   );
 
-/**
- * A remote server's address: https only, with no user or password in it (a
- * secret goes in `headers`, by reference) and no `#` part.
- */
-const remoteUrl = z
-  .string()
-  .max(2000)
-  .refine(
-    (value) => {
-      try {
-        const url = new URL(value);
-        return (
-          url.protocol === "https:" &&
-          url.username === "" &&
-          url.password === "" &&
-          url.hash === "" &&
-          !value.includes("#")
-        );
-      } catch {
-        return false;
-      }
-    },
-    {
-      message:
-        "An https:// URL, with no user, password or # in it; put a secret in headers",
-    },
-  );
-
 /** Headers the bridge sets itself, so a connection can't. */
 const OWN_HEADERS = new Set([
   "accept",
@@ -127,6 +105,11 @@ export const connectionSpec = z
       .default({}),
     /** A secret sent to the remote server as `Authorization: Bearer <it>`. */
     bearer: secretRef.optional(),
+    /**
+     * Who signs in to the remote server. `host`: the host connects to the
+     * URL itself and does the sign-in (OAuth), which Nodrail never sees.
+     */
+    sign_in: z.literal("host").optional(),
     /** Every tool an agent may call; any other is refused. */
     operations: z.record(toolName, operationSpec.prefault({})),
     /**
@@ -167,6 +150,16 @@ export const connectionSpec = z
       ),
     { message: "Say bearer or an Authorization header, not both" },
   )
+  .superRefine((spec, context) => {
+    const problem =
+      spec.sign_in === undefined
+        ? spec.url !== undefined && !isHttps(spec.url)
+          ? URL_RULE
+          : null
+        : hostRunProblem(spec);
+    if (problem !== null)
+      context.addIssue({ code: "custom", message: problem });
+  })
   .refine((spec) => Object.keys(spec.operations).length > 0, {
     message: "Declare at least one operation",
   })

@@ -196,3 +196,6 @@ export {
 } from "./query-requirement.ts";
 export { unsharedQueryReads } from "./query-shares.ts";
 export { ownLedgerGates } from "./query-level.ts";
+
+/** A remote server's address as the one checked and called. */
+export { remoteAddress } from "./remote-address.ts";

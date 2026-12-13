@@ -37,6 +37,7 @@ function standIn() {
     denial: null as string | null,
     paused: false,
     takeover: false,
+    signedOut: false,
   };
   let source: { digest: string; text: string } | undefined;
   const published: Record<string, unknown>[] = [];
@@ -84,6 +85,13 @@ function standIn() {
       paused: remote.paused,
     });
   };
+  const me = () =>
+    remote.signedOut
+      ? new Response("{}", { status: 401 })
+      : Response.json({
+          workspace: { id: WORKSPACE_ID, name: "Acme", slug: "acme" },
+          can: { read: true, decide: false, rules_write: true },
+        });
   let intended: unknown = null;
   const applyProject = (
     body: Record<string, unknown> & {
@@ -148,10 +156,7 @@ function standIn() {
       case "/api/v1/verifiers":
         return json({ items: [{ name: "github-actions", revokedAt: null }] });
       case "/api/v1/me":
-        return json({
-          workspace: { id: "w", name: "Acme", slug: "acme" },
-          can: { read: true, decide: false, rules_write: true },
-        });
+        return me();
       case "/api/v1/rules/live":
         return json({
           environment: "development",
@@ -183,6 +188,7 @@ function standIn() {
   return { fetcher, published, previews, requests, remote };
 }
 
+const WORKSPACE_ID = "22222222-2222-4222-8222-222222222222";
 const CONNECT = `id: ${ID}
 connect:
   url: ${URL_}
@@ -355,6 +361,55 @@ describe("connected mode, end to end", () => {
       },
     });
     expect(cloud.previews[0]?.intended).toEqual(cloud.published[0]?.intended);
+  });
+
+  test("apply keeps the workspace's id for the command a deny names, when a gate needs verified evidence", async () => {
+    const { p, cloud } = await applied({ rules: verifiedRules });
+    expect(JSON.parse(p.read(CONNECT_FILE))).toMatchObject({
+      workspace: "acme",
+      workspace_id: WORKSPACE_ID,
+    });
+    // Known from here on: nothing changes, even signed out or offline.
+    const before = p.read(CONNECT_FILE);
+    const again = await p.run("plan", "--json");
+    const steps = (out: string) =>
+      (JSON.parse(out).steps as { path: string; action: string }[]).filter(
+        ({ path }) => path === CONNECT_FILE,
+      );
+    expect(steps(again.out)).toMatchObject([{ action: "keep" }]);
+    cloud.remote.signedOut = true;
+    expect(steps((await p.run("plan", "--json")).out)).toMatchObject([
+      { action: "keep" },
+    ]);
+    expect(p.read(CONNECT_FILE)).toBe(before);
+  });
+
+  test("a file from before the id was kept gains it on the next apply", async () => {
+    const { p } = await applied({ rules: verifiedRules });
+    const { workspace_id: id, ...older } = JSON.parse(p.read(CONNECT_FILE));
+    // As an older nodrail left it, and recorded it.
+    const text = `${JSON.stringify(older, null, 2)}\n`;
+    const hash = (value: string) =>
+      createHash("sha256").update(value).digest("hex");
+    const state = ".nodrail/setup-state.json";
+    p.write(
+      state,
+      p.read(state).replaceAll(hash(p.read(CONNECT_FILE)), hash(text)),
+    );
+    p.write(CONNECT_FILE, text);
+    expect(
+      JSON.parse((await p.run("plan", "--json")).out).steps,
+    ).toContainEqual(
+      expect.objectContaining({ path: CONNECT_FILE, action: "update" }),
+    );
+    const result = await p.run("apply", "--yes");
+    expect(result.code, result.err).toBe(0);
+    expect(JSON.parse(p.read(CONNECT_FILE)).workspace_id).toBe(id);
+  });
+
+  test("without such a gate the connection file is as it was", async () => {
+    const { p } = await applied();
+    expect(JSON.parse(p.read(CONNECT_FILE))).not.toHaveProperty("workspace_id");
   });
 
   test("apply sends Claude Code's usage to the connected Nodrail, with the machine's credential", async () => {
