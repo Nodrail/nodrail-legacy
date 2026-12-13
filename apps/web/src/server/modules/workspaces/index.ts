@@ -21,6 +21,7 @@ import { isReservedWorkspaceSlug } from "@nodrail/web-shared/routes";
 import { AuditEvent, Workspace } from "@/server/db/entities";
 import { provisionWorkspace } from "@/server/db/provisioning";
 import { recordAudit } from "@/server/modules/audit";
+import { retireSigningKeys } from "@/server/modules/signing-keys";
 import {
   AppError,
   inNewWorkspace,
@@ -297,6 +298,7 @@ export async function archiveWorkspace(
     { id: workspaceId },
     { archivedAt: new Date() },
   );
+  await retireSigningKeys(context);
   await recordAudit(context, {
     eventType: "workspace.archived",
     decisionCode: "workspace_archived",

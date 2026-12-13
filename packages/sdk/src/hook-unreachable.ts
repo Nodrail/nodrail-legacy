@@ -18,7 +18,9 @@
 //   cut holds every call once the grace is over. A stored time ahead of
 //   now, or older than the grace, says nothing.
 // These are local files: code the agent runs, outside the hook's sight, can
-// rewrite them during an outage (docs/security-model.md).
+// rewrite them during an outage. A project that pins its workspace's keys
+// takes only the control plane's signed "neither" (signed-reach.ts), so a
+// forged time says nothing there (docs/security-model.md).
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,7 +28,18 @@ import { z } from "zod";
 import { withProcessLock } from "./local-lock.ts";
 import type { PolicyDocument } from "./policies.ts";
 import { replaceFile } from "./replace-file.ts";
+import { STOP_GRACE_MS, type AnswerAbout } from "./signed-answer.ts";
+import {
+  keptAnswer,
+  standingOf,
+  thisMoment,
+  type KeptAnswer,
+  type Moment,
+} from "./signed-reach.ts";
 import { usesUnreachable } from "./unreachable-entries.ts";
+
+/** How long a run's last "neither stopped nor paused" answer stands in for one. */
+export { STOP_GRACE_MS };
 
 /** How long one request that couldn't connect keeps the breaker open. */
 export const BREAKER_MS = 10_000;
@@ -34,8 +47,6 @@ export const BREAKER_MS = 10_000;
 export const OPEN_TIMEOUT_MS = 300;
 /** How long a change to the file waits for another hook's. */
 const LOCK_WAIT_MS = 1_000;
-/** How long a run's last "neither stopped nor paused" answer stands in for one. */
-export const STOP_GRACE_MS = 30_000;
 /** A clear answer this recent isn't written again: one write per second at most. */
 const REWRITE_MS = 1_000;
 
@@ -63,6 +74,8 @@ const stored = z.object({
   clear: z.record(z.string(), z.number()).default({}),
   /** When it last said a run and agent were stopped or paused. */
   stopped: z.record(z.string(), z.number()).default({}),
+  /** With pinned keys, in place of `clear`: the signed answers, by session. */
+  signed: z.record(z.string(), keptAnswer).default({}),
 });
 type Stored = z.infer<typeof stored>;
 
@@ -82,10 +95,19 @@ export type Reach = {
    * nothing is taken as clear for `ref` (a stop that couldn't be kept removes
    * the file, so nothing is for any run).
    */
-  told(ref: string, clear: boolean): boolean;
-  /** Whether it said `ref` goes ahead within the grace. */
-  recentlyClear(ref: string): boolean;
+  told(ref: string, clear: boolean, proof?: Proof): boolean;
+  /**
+   * Whether it said `ref` goes ahead within the grace: `clear`, `none`, or
+   * `apart` when the clocks differ too much to tell. With pinned keys, only
+   * a signed answer about exactly `about` says so.
+   */
+  standing(ref: string, about?: AnswerAbout): "clear" | "apart" | "none";
+  /** The keys the project pins; null for one that pins none. */
+  pins: readonly string[] | null;
 };
+
+/** The signed answer that says a run and agent go ahead. */
+export type Proof = { token: string; session: string; asked: Moment };
 
 /** The file for the control plane at `url`. */
 export const reachFile = (home: string, url: string) =>
@@ -103,7 +125,10 @@ export const reachRef = (run: string | undefined, agent: string) =>
     .digest("hex")
     .slice(0, 32);
 
-const EMPTY: Stored = { clear: {}, stopped: {} };
+const EMPTY: Stored = { clear: {}, stopped: {}, signed: {} };
+
+/** A session of a run and agent, as signed answers are kept by. */
+const sessionRefOf = (ref: string, session: string) => `${ref}:${session}`;
 
 function read(file: string): Stored {
   try {
@@ -162,6 +187,11 @@ const kept = (known: Stored, now: number, until?: number): Stored => ({
   ...(until === undefined ? {} : { until }),
   clear: current(known.clear, now),
   stopped: current(known.stopped, now),
+  signed: Object.fromEntries(
+    Object.entries(known.signed).filter(
+      ([, { at }]) => at <= now && now - at <= STOP_GRACE_MS,
+    ),
+  ),
 });
 
 /** Whether the breaker in `file` holds at `at`: never past BREAKER_MS ahead. */
@@ -188,11 +218,13 @@ export function reachOf(
   document: PolicyDocument,
   where: { home: string; url: string } | null,
   now: () => number = Date.now,
+  pins: readonly string[] | null = null,
 ): Reach | null {
   if (!where || !usesUnreachable(document)) return null;
   const file = reachFile(where.home, where.url);
   return {
     document,
+    pins,
     open: () => holds(file, now()),
     // Each change reads the time under the lock: a time read before it
     // could be older than an answer another hook kept while it waited.
@@ -206,38 +238,65 @@ export function reachOf(
       if (read(file).until === undefined) return;
       change(file, (known) => kept(known, now()));
     },
-    told(ref, clear) {
-      const was = read(file).clear[ref];
-      const time = now();
-      if (clear && was !== undefined && was <= time && time - was < REWRITE_MS)
+    told(ref, clear, proof) {
+      // Unsigned, it says nothing for later where keys are pinned.
+      if (clear && pins && !proof) return true;
+      if (clear && writtenNow(read(file), { ref, proof, now: now() }))
         return true;
       const saved = change(file, (known) => {
         const at = now();
-        const next = kept(known, at, known.until);
-        if (clear) next.clear[ref] = at;
-        else {
-          delete next.clear[ref];
-          next.stopped[ref] = at;
-        }
-        return next;
+        return toldAt(kept(known, at, known.until), { ref, clear, proof, at });
       });
       // A stop or pause that couldn't be kept: nothing is taken as clear.
       if (!saved && !clear) rmSync(file, { force: true });
       return saved;
     },
-    recentlyClear(ref) {
+    standing(ref, about) {
       const known = read(file);
-      const at = known.clear[ref];
       const stopped = known.stopped[ref];
-      const time = now();
-      return (
-        at !== undefined &&
-        at <= time &&
-        time - at <= STOP_GRACE_MS &&
-        (stopped === undefined || stopped < at)
-      );
+      if (!pins) {
+        const at = known.clear[ref];
+        const time = now();
+        const clear =
+          at !== undefined && at <= time && time - at <= STOP_GRACE_MS;
+        return clear && (stopped === undefined || stopped < at)
+          ? "clear"
+          : "none";
+      }
+      if (!about) return "none";
+      const answer = known.signed[sessionRefOf(ref, about.session)];
+      if (answer && stopped !== undefined && stopped >= answer.at)
+        return "none";
+      return standingOf(answer, { pins, about, now: thisMoment(now) });
     },
   };
+}
+
+type Told = { ref: string; proof?: Proof; clear: boolean; at: number };
+
+/** Whether this clear answer was written less than REWRITE_MS ago. */
+function writtenNow(
+  known: Stored,
+  { ref, proof, now }: Pick<Told, "ref" | "proof"> & { now: number },
+) {
+  const was = proof
+    ? known.signed[sessionRefOf(ref, proof.session)]?.at
+    : known.clear[ref];
+  return was !== undefined && was <= now && now - was < REWRITE_MS;
+}
+
+/** What is kept once the control plane has said `clear`, or not, of `ref`. */
+function toldAt(known: Stored, { ref, clear, proof, at }: Told): Stored {
+  if (!clear) {
+    delete known.clear[ref];
+    for (const session of Object.keys(known.signed))
+      if (session.startsWith(`${ref}:`)) delete known.signed[session];
+    known.stopped[ref] = at;
+  } else if (proof) {
+    const answer: KeptAnswer = { token: proof.token, ...proof.asked };
+    known.signed[sessionRefOf(ref, proof.session)] = answer;
+  } else known.clear[ref] = at;
+  return known;
 }
 
 /** Why a request got no answer, or null when it failed some other way. */
@@ -310,6 +369,9 @@ export const unansweredReasons = {
   /** Its run's stop and pause can't be confirmed recently enough. */
   unconfirmed:
     "Nodrail: the control plane can't be reached, and whether this run is stopped or its agent paused wasn't confirmed in the last 30 seconds, so this connected call is blocked. Restore connectivity to the control plane.",
+  /** Its last word can't be dated here: the clocks disagree. */
+  clocksApart:
+    "Nodrail: the control plane can't be reached, and this machine's clock is more than 5 seconds from the control plane's, so how old its last answer is can't be told and this connected call is blocked. Set the clock and restore connectivity to the control plane.",
   /** A run limit that doesn't go ahead without the control plane. */
   runLimit: (id: string) =>
     `Nodrail: the control plane can't be reached, and run limit ${id} can't be counted without it (it doesn't say unreachable: allow), so this connected call is blocked. Restore connectivity to the control plane.`,

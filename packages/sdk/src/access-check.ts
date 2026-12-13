@@ -17,6 +17,7 @@ import type { LimitWait } from "./run-waited.ts";
 import type { WatchedDenial } from "./run-watched.ts";
 import type { SharedCallsSent } from "./shared-calls.ts";
 import type { Tried } from "./shared-wait.ts";
+import { proofOf, provable, type Proving } from "./signed-access.ts";
 
 /**
  * Where a call is: its run, its session's hash, the heartbeat event and the
@@ -74,6 +75,25 @@ type Asking = {
   timeoutMs: number;
 };
 
+/** What the check sends; `signed` asks for an answer that can be kept. */
+function queryOf(
+  settings: Extract<HookConnection, { decide: "cloud" }>,
+  { call, agent, place }: Asking,
+  proving: Proving | null,
+) {
+  const { policy_digest, workspace_revision, project_id } = settings;
+  return new URLSearchParams({
+    call,
+    policy_digest,
+    workspace_revision,
+    ...(agent ? { agent } : {}),
+    ...place,
+    ...(proving
+      ? { signed: "1", ...(project_id ? { project: project_id } : {}) }
+      : {}),
+  });
+}
+
 /**
  * Asks, and reads the answer. `mayHold`: the control plane said it counted
  * the call, or may have before its answer was lost.
@@ -83,14 +103,9 @@ export async function checkAccess(
   settings: Extract<HookConnection, { decide: "cloud" }>,
   asking: Asking,
 ): Promise<Checked> {
-  const { call, agent, place, reach, calls, timeoutMs } = asking;
-  const query = new URLSearchParams({
-    call,
-    policy_digest: settings.policy_digest,
-    workspace_revision: settings.workspace_revision,
-    ...(agent ? { agent } : {}),
-    ...place,
-  });
+  const { agent, place, reach, calls, timeoutMs } = asking;
+  const proving = provable(config, settings, asking);
+  const query = queryOf(settings, asking, proving);
   const lost = calls.limits.length ? { mayHold: true as const } : {};
   const refusing = (accessRefusal: string, held = {}): Checked => ({
     say: () => ({ accessRefusal, ...held }),
@@ -124,7 +139,12 @@ export async function checkAccess(
       ...(error.because === "busy" ? { undecided: "busy" as const } : {}),
       unanswered: true,
       say: () => ({
-        ...unanswered(reach, { agent, run: place.run, calls }),
+        ...unanswered(reach, {
+          agent,
+          run: place.run,
+          calls,
+          about: proving?.about,
+        }),
         ...lost,
       }),
     };
@@ -138,7 +158,7 @@ export async function checkAccess(
   }
   try {
     const reply = accessReply.parse(await response.json());
-    return answered(reply, settings, asking);
+    return answered(reply, settings, { ...asking, proving });
   } catch {
     return refusing(unavailable, lost);
   }
@@ -148,7 +168,15 @@ export async function checkAccess(
 function answered(
   reply: AccessReply,
   settings: Extract<HookConnection, { decide: "cloud" }>,
-  { call, agent, place, reach, watch, calls }: Asking,
+  {
+    call,
+    agent,
+    place,
+    reach,
+    watch,
+    calls,
+    proving,
+  }: Asking & { proving: Proving | null },
 ): Checked {
   const resultAfter = (wait: LimitWait | null) =>
     accessResult(reply, settings, {
@@ -161,11 +189,11 @@ function answered(
   const result = resultAfter(null);
   // A full run limit stops neither the run nor its agent; another
   // project's credential says nothing about either.
-  if (reach && agent)
-    reach.told(
-      reachRef(place.run, agent),
-      !reply.run_stopped && !reply.paused && "caller" in result,
-    );
+  const clear = !reply.run_stopped && !reply.paused && "caller" in result;
+  const proof = "caller" in result ? proofOf(reply, proving, clear) : undefined;
+  if (proof && "refused" in proof)
+    return { say: () => ({ accessRefusal: proof.refused }) };
+  if (reach && agent) reach.told(reachRef(place.run, agent), clear, proof);
   const held = reply.calls_counted?.length ? { mayHold: true as const } : {};
   const full = fullFor(reply, result);
   return {

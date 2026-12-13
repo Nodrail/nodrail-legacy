@@ -1,11 +1,4 @@
-import {
-  Check,
-  Column,
-  Entity,
-  Index,
-  Unique,
-  type Relation,
-} from "typeorm";
+import { Check, Column, Entity, Index, Unique, type Relation } from "typeorm";
 import {
   Clock,
   Fk,

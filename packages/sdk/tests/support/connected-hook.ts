@@ -9,8 +9,11 @@ import { afterEach, vi } from "vitest";
 import { hookCommand } from "../../src/hook-command.ts";
 import { readRun, readWholeRun } from "../../src/ledger.ts";
 import { compilePolicies } from "../../src/yaml.ts";
+import { reachFile } from "../../src/hook-unreachable.ts";
+import { hostRef, signAnswer, signedRunRef } from "../../src/signed-answer.ts";
 import { homeAt } from "../run-cli.ts";
 import { HOOK_DESTINATION, writeHookConnection } from "./hook-connection.ts";
+import type { KeyPair } from "./signing-key.ts";
 
 export const limit = (fields = "", id = "heavy") => `- run_limit: Limit ${id}
   id: ${id}
@@ -49,6 +52,10 @@ export type Server = {
   stopped?: boolean;
   /** How many of the next access checks find another admission in the way. */
   busy?: number;
+  /** Signs its answers, if asked, as a control plane with this key does. */
+  signs?: KeyPair;
+  /** What the signed answer says otherwise than it should. */
+  signsAs?: Partial<Parameters<typeof signAnswer>[0]>;
   /** How long each answer takes, in milliseconds. */
   slow?: number;
   /** When a call's lease ends, as the server says it; null: it doesn't say. */
@@ -135,8 +142,32 @@ async function accessAnswer(
     ...(state.stopped ? { run_stopped: STOP } : {}),
     run_limit: null,
     ...counted,
+    ...signedFor(state, sent),
   });
 }
+
+/** The answer signed, for a check that asks it: about what was sent. */
+function signedFor(state: Server, sent: Record<string, string>) {
+  if (!state.signs || sent.signed !== "1") return {};
+  const said = {
+    workspace: "example",
+    environment: "dev",
+    project: sent.project ?? null,
+    host: hostRef("test-token"),
+    run: signedRunRef(sent.run!),
+    session: sent.session!,
+    agent: sent.agent!,
+    policy: sent.policy_digest!,
+    revision: sent.workspace_revision!,
+    answer: "clear" as const,
+    at: new Date(),
+    ...(state.paused ? { answer: "paused" as const } : {}),
+    ...(state.stopped ? { answer: "stopped" as const } : {}),
+    ...state.signsAs,
+  };
+  return { signed: signAnswer(said, state.signs) };
+}
+
 const STOP = { at: "2026-12-12T00:00:00Z", reason: "enough", by: "person" };
 
 const controlPlane = (state: Server, policy: string) =>
@@ -161,7 +192,15 @@ export type Event = Record<string, unknown>;
 /** A connected clone and its hook, run in-process on `host`'s events. */
 export function connected(
   policy: string,
-  { host, enforce = "on" }: { host?: string; enforce?: "on" | "watch" } = {},
+  {
+    host,
+    enforce = "on",
+    pins,
+  }: {
+    host?: string;
+    enforce?: "on" | "watch";
+    pins?: readonly string[];
+  } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "nodrail-shared-calls-"));
   cleanup.push(() =>
@@ -174,7 +213,7 @@ export function connected(
   spawnSync("git", ["remote", "add", "origin", "git@github.com:acme/app.git"], {
     cwd: repo,
   });
-  const file = writeHookConnection(repo, policy, enforce);
+  const file = writeHookConnection(repo, policy, enforce, pins);
   const rules = join(repo, "rules.yaml");
   writeFileSync(rules, policy);
   const sender = join(root, "detached-sender.test.mjs");
@@ -240,6 +279,8 @@ export function connected(
       if (!applied.ok) throw new Error(JSON.stringify(applied.issues));
       document = applied.document;
     },
+    /** What the hook keeps for when the control plane can't answer. */
+    reach: reachFile(root, HOOK_DESTINATION.url),
     /** The folder of the run's ledger. */
     ledger,
     events: () => readRun(ledger, "shared"),

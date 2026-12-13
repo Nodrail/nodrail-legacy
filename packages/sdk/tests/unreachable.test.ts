@@ -724,10 +724,10 @@ describe("the breaker", () => {
     reach.told(ref, true);
     now += 2_000;
     reach.told(ref, false);
-    expect(reach.recentlyClear(ref)).toBe(false);
+    expect(reach.standing(ref)).toBe("none");
     now += 2_000;
     reach.told(ref, true);
-    expect(reach.recentlyClear(ref)).toBe(true);
+    expect(reach.standing(ref)).toBe("clear");
   });
 
   test("hooks writing side by side lose no answer", async () => {
@@ -776,7 +776,7 @@ process.stdout.write(JSON.stringify({ saved, stop: reach.told("stopped", false) 
     // after it says nothing about overwrites: that run checks nothing more.
     if (!results.every((result) => result.stop)) return;
     const reach = reachOf(document, { home: root, url: "x" })!;
-    for (const ref of saved) expect(reach.recentlyClear(ref)).toBe(true);
+    for (const ref of saved) expect(reach.standing(ref)).toBe("clear");
     const known = JSON.parse(readFileSync(reachFile(root, "x"), "utf8"));
     expect(Object.keys(known.clear)).toHaveLength(saved.length);
     expect(known.stopped.stopped).toBeTypeOf("number");
@@ -806,7 +806,7 @@ process.stdout.write(JSON.stringify({ saved, stop: reach.told("stopped", false) 
       }),
     );
     expect(reach.open()).toBe(false);
-    expect(reach.recentlyClear(ref)).toBe(false);
+    expect(reach.standing(ref)).toBe("none");
   });
 
   test("only a policy with an entry marked unreachable: allow keeps one", () => {

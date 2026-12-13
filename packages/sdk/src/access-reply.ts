@@ -13,6 +13,7 @@ import { stopDenial, type HostDenial } from "./host-denial.ts";
 import { pastLimit } from "./limit-on-access.ts";
 import { combined, type RunLimitAnswer } from "./limit-values.ts";
 import { stopRefusal } from "./run-stop.ts";
+import type { AnswerAbout } from "./signed-answer.ts";
 import { notCounted } from "./shared-calls.ts";
 import { unansweredRunLimits } from "./unreachable-entries.ts";
 
@@ -71,6 +72,8 @@ export const accessReply = z.object({
   run_limit_warning: fullLimit.nullable().optional(),
   /** With `calls`, unless refused: the limits named there it decided. */
   calls_counted: z.array(z.string()).optional(),
+  /** With `signed=1`: the same word on the run and agent, signed. */
+  signed: z.string().optional(),
 });
 export type AccessReply = z.infer<typeof accessReply>;
 
@@ -88,12 +91,23 @@ export type Asked = { limits: RunLimit[]; answer: RunLimitAnswer };
  */
 export function unanswered(
   reach: Reach | null,
-  { agent, run, calls }: { agent?: string; run?: string; calls: Asked },
+  {
+    agent,
+    run,
+    calls,
+    about,
+  }: { agent?: string; run?: string; calls: Asked; about?: AnswerAbout },
 ) {
   // A call in no run leaves no record of going ahead: it never does.
   if (!reach || !agent || !run) return { accessRefusal: unavailable };
-  if (!reach.recentlyClear(reachRef(run, agent)))
-    return { accessRefusal: unansweredReasons.unconfirmed };
+  const standing = reach.standing(reachRef(run, agent), about);
+  if (standing !== "clear")
+    return {
+      accessRefusal:
+        standing === "apart"
+          ? unansweredReasons.clocksApart
+          : unansweredReasons.unconfirmed,
+    };
   // What this machine refuses itself, it refuses without an answer too.
   if (calls.answer.refusal) return refusedHere(calls.answer);
   const limits = unansweredRunLimits(

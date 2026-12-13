@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { onlyShared } from "@/server/modules/keys";
 import { z } from "zod";
 import { KEY_NAME, LIMIT_PER } from "@nodrail/sdk";
+import { hostRef, signedRunRef } from "@nodrail/sdk/protocol";
 import {
   idempotencyKey,
   policyDigest,
@@ -26,7 +27,9 @@ import {
   requirePolicyOwnership,
 } from "@/server/modules/runtime/policy-revision";
 import { noteSession } from "@/server/modules/usage/sessions";
+import { openSigningKey } from "@/server/modules/signing-keys";
 import { runStop } from "@/server/modules/stops";
+import { bearerToken } from "@/server/http/api";
 import { runtimeRoute } from "@/server/runtime-api";
 
 /**
@@ -74,6 +77,9 @@ async function answerAccess(
         "This policy and workspace revision are not published for the enrolled project. Run nodrail plan.",
       );
   }
+  // Before any stop or pause is read: what is signed is never younger.
+  const signing =
+    query.get("signed") === "1" ? await openSigningKey(context) : null;
   const caller = await runtimeCaller(context, requested);
   const { workspace, environment } = await readRuntimeBinding(context);
   const ran = await runAnswer(context, place, {
@@ -81,6 +87,18 @@ async function answerAccess(
     digest,
     workspaceRevision: query.get("workspace_revision"),
     refused: caller.refusal !== null,
+  });
+  const signed = signing?.sign({
+    workspace,
+    environment,
+    project: context.enrollmentProjectId ?? readProject(query),
+    host: hostRef(bearerToken(request)),
+    run: place.run === undefined ? undefined : signedRunRef(place.run),
+    session: place.session,
+    agent: requested,
+    policy: digest,
+    revision: query.get("workspace_revision"),
+    answer: answerOf(caller.refusal, ran.run_stopped),
   });
   return NextResponse.json(
     {
@@ -94,12 +112,21 @@ async function answerAccess(
       environment,
       project_id: context.enrollmentProjectId ?? null,
       ...ran,
+      ...(signed ? { signed } : {}),
     },
     {
       headers: { "cache-control": "private, no-store", vary: "Authorization" },
     },
   );
 }
+
+/** What is signed of the run and agent: whichever holds the call. */
+const answerOf = (refusal: string | null, stopped: unknown) =>
+  stopped ? "stopped" : refusal ? "paused" : "clear";
+
+/** The project of a credential enrolled for none, as its host says it. */
+const readProject = (query: URLSearchParams) =>
+  parseInput(z.uuid().nullable(), query.get("project"));
 
 /**
  * The run's shared keys, sent as `key.<name>=<value>`: each name once, as
