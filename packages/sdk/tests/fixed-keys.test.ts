@@ -233,6 +233,14 @@ describe("through the hook", { timeout: 120_000 }, () => {
     expect(await s.push()).toBe("allow");
   });
 
+  test("a value the environment gives meets the gate on any branch, as a job's does", async () => {
+    process.env.NODRAIL_ISSUE = "ENG-1";
+    const s = scratch("main", `"env:NODRAIL_ISSUE", "brief:issue"`);
+    expect(await s.push()).toContain("shipped for issue ENG-1 has count 0");
+    await s.review();
+    expect(await s.push()).toBe("allow");
+  });
+
   test("a brief listed before the branch doesn't change the run's key", async () => {
     const s = scratch("ENG-1", `"brief:issue", ${BRANCH_YAML}`);
     await s.ls();
