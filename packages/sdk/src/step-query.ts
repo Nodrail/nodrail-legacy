@@ -251,6 +251,10 @@ export type QueryRow = {
 export const uncountedSteps = (count: number, key: string) =>
   `${count} ${count === 1 ? "step" : "steps"} of this ${key}'s runs ${count === 1 ? "isn't" : "aren't"} counted: a step counts for the ${key} its run had when it started, and for none if it had none yet, its brief or its folder's branch or environment named another, only a brief gave the run's, or no dispatch started it`;
 
+/** How many steps have to be done again, since a report of their runs was refused. */
+export const unrecordedSteps = (count: number, key: string) =>
+  `${count} ${count === 1 ? "step isn't" : "steps aren't"} counted because the control plane refused a report of ${key ? `this ${key}'s runs` : "the same run"}: only a step started after that counts, so have the work reviewed again`;
+
 export type QueryAnswer = {
   source: "local" | "cloud";
   since: string;
@@ -264,6 +268,11 @@ export type QueryAnswer = {
    * they count for no value of the key (see `uncountedSteps`).
    */
   uncounted?: number;
+  /**
+   * Steps a gate doesn't count, since the control plane refused a report of
+   * their runs after they started (see `unrecordedSteps`).
+   */
+  unrecorded?: number;
   /** With `list`: the newest matching steps. */
   steps?: ListedStep[];
   /** Why a measure is null or narrower here, when it is. */

@@ -17,6 +17,7 @@ import {
   type QueryAnswer,
   type StepQuery,
   uncountedSteps,
+  unrecordedSteps,
 } from "./step-query.ts";
 
 /** Measures a gate can read: those every step adds to, here and in Cloud. */
@@ -128,7 +129,7 @@ export function fetchedHistory(
 export const countedAnswer = (
   query: StepQuery,
   values: Record<string, number | null>,
-  uncounted = 0,
+  { uncounted, unrecorded }: Pick<QueryAnswer, "uncounted" | "unrecorded"> = {},
 ): QueryAnswer => ({
   source: "cloud",
   since: query.since,
@@ -137,6 +138,7 @@ export const countedAnswer = (
   rows: [{ group: null, values }],
   truncated: false,
   ...(uncounted ? { uncounted } : {}),
+  ...(unrecorded ? { unrecorded } : {}),
 });
 
 /**
@@ -237,11 +239,16 @@ export function queryShortfall(
   return belowMinimum(need, bound.value, answer);
 }
 
-/** Steps of the key's own runs the answer left out, as a deny says it. */
-const leftOut = ({ uncounted }: QueryAnswer, need: QueryNeed) =>
-  uncounted
-    ? `; ${uncountedSteps(uncounted, need.per ?? Object.keys(need.read.keys ?? {}).join(" and "))}`
-    : "";
+/** Steps the answer left out, and why, as a deny says it. */
+function leftOut({ uncounted, unrecorded }: QueryAnswer, need: QueryNeed) {
+  const key = need.per ?? Object.keys(need.read.keys ?? {}).join(" and ");
+  return [
+    ...(uncounted ? [uncountedSteps(uncounted, key)] : []),
+    ...(unrecorded ? [unrecordedSteps(unrecorded, key)] : []),
+  ]
+    .map((words) => `; ${words}`)
+    .join("");
+}
 
 /** The first measure below its minimum, in words, or null. */
 function belowMinimum(

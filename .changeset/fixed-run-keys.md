@@ -12,6 +12,7 @@ A run's key is fixed once set, and a step counts for the key it was made under. 
 - For a key with a `branch:` source, such a gate also asks that the command runs where the key was read: switch branch in a call of its own, before the one that pushes. After a `cd` to a folder of the same repository, the key is read there.
 - `nodrail plan` notes a gate that reads a key and nothing about the code. The recipes now pair the two.
 - When steps of the key's runs don't count, the deny and `nodrail runs query` say how many and why.
+- When the control plane refused a report of a run, reviews have to be repeated: a gate on a query counts only the steps started after it, in every run of the same key value. The deny says how many it left out.
 - Recording evidence about a key is refused while the run's value and the branch disagree.
 - Connected hooks send each finished step with its key values to a control plane that lists `step.keys`, and the gate's count reads those. Upgrade the control plane first: its migration adds nullable columns.
 - `publish_rules` in `nodrail mcp` shows the preview's warnings when it asks the person to confirm.

@@ -493,6 +493,18 @@ describe("with no count the gate holds, and says why", () => {
     );
   });
 
+  test("steps to do again after a refused report are said", async () => {
+    const { run } = setup(
+      answered({ values: { count: 0 }, uncounted: 0, unrecorded: 1 }),
+    );
+    const { denied, reason } = await run("git push");
+    expect(denied).toBe(true);
+    expect(reason).toContain(
+      "1 step isn't counted because the control plane refused a report of this issue's runs",
+    );
+    expect(reason).toContain("have the work reviewed again");
+  });
+
   test("an answer without the measure is no count", async () => {
     const { run } = setup(answered({ values: {} }));
     expect((await run("git push")).denied).toBe(true);

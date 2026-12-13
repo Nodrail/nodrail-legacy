@@ -86,6 +86,25 @@ async function withinTime<T>(
   }
 }
 
+/**
+ * Whether the step started after the last report its runs had refused
+ * (`unrecorded_seq`), as `runEvents` has it for every other gate: a step
+ * whose start the server never saw doesn't count either. Runs of one key
+ * value are about the same work, so a mark in one is a mark in them all;
+ * without a key, only in its own.
+ */
+const wholeSince = (keys: string | null) => {
+  const theirs = keys
+    ? `(SELECT max(g.unrecorded_seq) FROM nodrail.runs g
+        JOIN nodrail.installations gi
+          ON gi.workspace_id = g.workspace_id AND gi.id = g.installation_id
+        WHERE g.workspace_id = $1 AND g.environment_id = $2
+          AND g.unrecorded_seq IS NOT NULL AND g.keys @> ${keys}::jsonb
+          AND gi.enrollment_project_id IS NOT DISTINCT FROM $4::uuid)`
+    : "NULL";
+  return `coalesce(s.started_seq > coalesce(greatest(r.unrecorded_seq, ${theirs}), 0), false)`;
+};
+
 /** The query's measures over the project's steps, or why there are none. */
 export async function countSteps(
   scope: CountScope,
@@ -116,7 +135,8 @@ export async function countSteps(
     (): Promise<Record<string, number | null>[]> =>
       scope.manager.query(
         `WITH steps AS (
-           SELECT s.agent, s.keys, r.keys AS run_keys, ${connectedRecord("s")} AS rec
+           SELECT s.agent, s.keys, r.keys AS run_keys, ${connectedRecord("s")} AS rec,
+                  ${wholeSince(asked)} AS whole
            FROM nodrail.run_steps s
            JOIN nodrail.runs r ON r.workspace_id = s.workspace_id AND r.id = s.run_id
            JOIN nodrail.installations i
@@ -126,12 +146,13 @@ export async function countSteps(
              AND s.undated IS NOT TRUE
              AND i.enrollment_project_id IS NOT DISTINCT FROM $4::uuid),
          matched AS (
-           SELECT rec, ${counted} AS counted FROM steps
+           SELECT rec, whole, ${counted} AS counted FROM steps
            WHERE ${theirs} AND ${where} LIMIT ${most + 1})
          SELECT (SELECT count(*)::int FROM matched) AS steps,
                 (SELECT count(*)::int FROM matched WHERE NOT counted) AS uncounted,
+                (SELECT count(*)::int FROM matched WHERE counted AND NOT whole) AS unrecorded,
                 ${columns.join(", ")}
-         FROM matched WHERE counted`,
+         FROM matched WHERE counted AND whole`,
         params.values,
       ),
   );
@@ -147,6 +168,7 @@ export async function countSteps(
       }),
     ),
     ...(asked ? { uncounted: Number(row.uncounted) } : {}),
+    ...(row.unrecorded ? { unrecorded: Number(row.unrecorded) } : {}),
   };
 }
 
@@ -224,7 +246,7 @@ export async function gateHistory(
       query,
       answer.values === null
         ? uncountedReasons[answer.problem]
-        : countedAnswer(query, answer.values, answer.uncounted),
+        : countedAnswer(query, answer.values, answer),
     ] as const);
   }
   return fetchedHistory(counted, "it wasn't counted for this call");

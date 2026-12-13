@@ -52,6 +52,7 @@ const reply = z.union([
     asked,
     values: z.record(z.string(), z.number().nullable()),
     uncounted: z.number().int().min(0).optional(),
+    unrecorded: z.number().int().min(0).optional(),
   }),
   z.strictObject({ asked, values: z.null(), problem: z.string() }),
 ]);
@@ -140,7 +141,7 @@ async function fetchAnswer(
     const keyed = value !== null || Object.keys(need.read.keys ?? {}).length;
     if (keyed && answer.uncounted === undefined)
       return `this control plane doesn't count steps by their own key (it doesn't list ${STEP_KEYS_FEATURE}); upgrade it`;
-    return countedAnswer(need.read, answer.values, answer.uncounted);
+    return countedAnswer(need.read, answer.values, answer);
   } catch (error) {
     if (error instanceof BodyTimeout)
       return new Unanswered("it timed out").message;

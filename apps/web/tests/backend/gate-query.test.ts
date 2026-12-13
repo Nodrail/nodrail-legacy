@@ -225,6 +225,96 @@ describe("what a project's count holds", () => {
     });
   });
 
+  describe("a run the server refused a report of", () => {
+    /** A finish no row can hold, in the run. */
+    const refused = (token: string, key: string, issue: string | null) =>
+      expect(
+        withRuntime(token, "decisions:write", (context) =>
+          recordStep(context, {
+            policy_digest: POLICY,
+            agent: "reviewer",
+            run: { key, ...(issue ? { keys: { issue } } : {}) },
+            step: { id: "review\0", agent: "reviewer" },
+            event: "finished",
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    test("counts the steps started after it, not the ones before", async () => {
+      const { token } = await enroll(await createWorkspace());
+      const key = "one-run";
+      await reviewed(token, "ENG-1", { key });
+      await reviewed(token, "ENG-1", { key, counts: {} });
+      await refused(token, key, "ENG-1");
+      expect(await status(token)).toEqual({
+        values: { count: 0 },
+        uncounted: 1,
+        unrecorded: 1,
+      });
+      await reviewed(token, "ENG-1", { key });
+      expect(await status(token)).toEqual({
+        values: { count: 1 },
+        uncounted: 1,
+        unrecorded: 1,
+      });
+    });
+
+    test("leaves out the earlier steps of every run of the same value, and of no other", async () => {
+      const w = await createWorkspace();
+      const a = await enroll(w);
+      const b = await enroll(w, a.projectId);
+      await reviewed(a.token, "ENG-1");
+      await reviewed(a.token, "ENG-2");
+      await reviewed(b.token, "ENG-1", { key: "second", verdict: "hold" });
+      await refused(b.token, "second", "ENG-1");
+      expect(await status(a.token)).toEqual({
+        values: { count: 0 },
+        unrecorded: 1,
+      });
+      // Another issue's stand.
+      expect(await status(a.token, { value: "ENG-2" })).toEqual({
+        values: { count: 1 },
+      });
+      await reviewed(a.token, "ENG-1");
+      expect(await status(a.token)).toEqual({
+        values: { count: 1 },
+        unrecorded: 1,
+      });
+      // What another project's run misses says nothing of this one's.
+      await admin.query(
+        `UPDATE nodrail.installations SET enrollment_project_id = $1 WHERE id = $2`,
+        [randomUUID(), b.installationId],
+      );
+      expect(await status(a.token)).toEqual({ values: { count: 2 } });
+    });
+
+    test("without a key, leaves out only its own earlier steps", async () => {
+      const { token } = await enroll(await createWorkspace());
+      const spent = { requirement: "1", value: undefined };
+      await reviewed(token, null, { key: "one", usd: 2 });
+      await reviewed(token, null, { key: "two", usd: 3 });
+      await refused(token, "one", null);
+      expect(await status(token, spent)).toEqual({
+        values: { "sum(usage.usd)": 3 },
+        unrecorded: 1,
+      });
+    });
+
+    test("a step whose start the server never saw doesn't count", async () => {
+      const w = await createWorkspace();
+      const { token } = await enroll(w);
+      await reviewed(token, "ENG-1", { key: "one-run" });
+      await admin.query(
+        `UPDATE nodrail.run_steps SET started_seq = NULL, started_at = NULL WHERE workspace_id = $1`,
+        [w.id],
+      );
+      expect(await status(token)).toEqual({
+        values: { count: 0 },
+        unrecorded: 1,
+      });
+    });
+  });
+
   test("a step for the keys it was started under, not its run's", async () => {
     const w = await createWorkspace();
     const { token } = await enroll(w);
@@ -241,18 +331,23 @@ describe("what a project's count holds", () => {
     const { token } = await enroll(w);
     const run = { key: "one-run", keys: { issue: "ENG-1" } };
     const step = { id: "s1", agent: "reviewer" };
-    const finish = (issue: string) =>
+    const send = (body: object) =>
       withRuntime(token, "decisions:write", (context) =>
         recordStep(context, {
           policy_digest: POLICY,
           agent: step.agent,
           run,
           step,
-          event: "finished",
-          step_keys: { issue },
-          receipt: { text: "```nodrail-receipt\nverdict: ship\n```" },
+          ...body,
         }),
       );
+    const finish = (issue: string) =>
+      send({
+        event: "finished",
+        step_keys: { issue },
+        receipt: { text: "```nodrail-receipt\nverdict: ship\n```" },
+      });
+    await send({ event: "started" });
     await finish("ENG-1");
     await finish("ENG-2");
     expect(await status(token)).toMatchObject({ values: { count: 1 } });

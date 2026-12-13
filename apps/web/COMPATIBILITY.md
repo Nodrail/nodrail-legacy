@@ -152,6 +152,11 @@ the gate, and the hook's own run ledger no longer does.
   requirement and key value, and the hook takes no count that names another.
 - **Revoked machines' steps still count** until they leave the query's window:
   a credential is also revoked when it is rotated.
+- **When this server refused a report of a run, reviews have to be repeated**
+  (`runs.unrecorded_seq`, migration `RunGaps`, which must run before this
+  server). Only steps started after it count, in every run of the same key
+  value in the project. `unrecorded` in the answer says how many were left
+  out.
 - **The key must be `share: cloud`.** The CLI from this revision refuses to
   publish a gate whose query reads a key or a receipt field that stays on
   each machine: the server never has it, so the gate could never be met.

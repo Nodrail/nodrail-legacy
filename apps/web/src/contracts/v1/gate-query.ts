@@ -43,6 +43,11 @@ export type QueryCount =
        * value's runs, which count for no value of the key themselves.
        */
       uncounted?: number;
+      /**
+       * Steps left out because a report of their runs was refused after they
+       * started, or their start was never seen, when there are any.
+       */
+      unrecorded?: number;
     }
   | { values: null; problem: Uncounted };
 
