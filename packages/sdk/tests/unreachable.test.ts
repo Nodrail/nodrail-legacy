@@ -848,20 +848,18 @@ ${limit("  unreachable: allow\n")}`;
   test("a clear answer counts from when the access check was sent, not answered", async () => {
     const state: State = { up: true };
     const answers = server(state, [], ALLOWED);
-    let sent = 0;
+    const sent = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now: sent });
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-      if (!url.includes("/runtime/access")) return answers(url, init);
-      sent = Date.now();
       const response = await answers(url, init);
-      await new Promise((done) => setTimeout(done, 100));
+      // The answer takes 5 s.
+      if (url.includes("/runtime/access")) vi.setSystemTime(sent + 5_000);
       return response;
     });
     const { run, breaker } = setup(ALLOWED);
     expect((await run()).denied).toBe(false);
     const { clear } = JSON.parse(readFileSync(breaker, "utf8"));
-    const [at] = Object.values<number>(clear);
-    expect(at).toBeGreaterThan(sent - 1_000);
-    expect(at).toBeLessThanOrEqual(sent);
+    expect(Object.values(clear)).toEqual([sent]);
   });
 
   test("the hook's own file is out of every command's reach", async () => {
