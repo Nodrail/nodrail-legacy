@@ -80,13 +80,15 @@ export function linesOf(
   { env, folders }: { env: Environment; folders: Folders },
 ): Line[] {
   const real = pathReader();
-  return [command, ...spelledLines(command, folders)].map((line) => {
-    let places: ReturnType<typeof readFrom> | undefined;
-    return {
-      line,
-      read: () => (places ??= readFrom(line, cwd, { env, real })),
-    };
-  });
+  return [...new Set([command, ...spelledLines(command, folders)])].map(
+    (line) => {
+      let places: ReturnType<typeof readFrom> | undefined;
+      return {
+        line,
+        read: () => (places ??= readFrom(line, cwd, { env, real })),
+      };
+    },
+  );
 }
 
 /** The name a command is run by, wrappers such as `env` taken off. */

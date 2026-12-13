@@ -22,8 +22,10 @@ export function namedSetup(
   if (named !== null || liftedCommand(command, cwd, lift)) return named;
   const lines = spelledLines(command, knownFolders(process.env, guard.root));
   for (const line of lines) {
-    const spelled = touchedSetup(line, cwd, guard);
-    if (spelled !== null) return spelled;
+    if (line !== command) {
+      const spelled = touchedSetup(line, cwd, guard);
+      if (spelled !== null) return spelled;
+    }
     const target = unreadableTarget(line, cwd, guard);
     if (target !== null) return `${target}, a path it can't read, which may be`;
   }

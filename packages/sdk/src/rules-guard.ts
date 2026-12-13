@@ -348,7 +348,16 @@ const words = (command: string) => command.split(looseSeparator);
  */
 export function wordPath(word: string, cwd: string, real = canonicalPath) {
   const path = word.replace(/^~(?=$|\/)/, homedir());
-  return real(shellPath(path, cwd) ?? resolve(cwd, path));
+  const resolved = shellPath(path, cwd) ?? resolve(cwd, path);
+  // Windows treats a colon in a path as a stream separator. An HTTP scheme
+  // followed by more path components cannot name such a local stream.
+  if (
+    process.platform === "win32" &&
+    /^https?:\/\//i.test(path) &&
+    /\\https?:\\/i.test(resolved)
+  )
+    return resolved;
+  return real(resolved);
 }
 
 const NODRAIL_PROGRAMS = new Set([

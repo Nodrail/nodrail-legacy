@@ -310,14 +310,19 @@ describe("the server of a declared connection", () => {
 });
 
 describe("a long line", () => {
-  test("is read in a moment, whatever its words", () => {
-    const words = Array.from({ length: 8_000 }, (_, at) => `w${at}/x`);
-    const many = words.map((word) => `true ${word}`).join("; ");
-    const started = Date.now();
-    for (const text of [words.join(" "), many])
+  test.each(["words", "commands"])(
+    "checks 8,000 %s in one hook call",
+    (kind) => {
+      const words = Array.from({ length: 8_000 }, (_, at) => `w${at}/x`);
+      const text =
+        kind === "words"
+          ? words.join(" ")
+          : words.map((word) => `true ${word}`).join("; ");
+      const started = Date.now();
       expect(bash(`echo ${text}; cp a ~/.claude/settings.json`)).toContain(OWN);
-    expect(Date.now() - started).toBeLessThan(5_000);
-  });
+      expect(Date.now() - started).toBeLessThan(5_000);
+    },
+  );
 
   test("names the same paths as each word read by itself", () => {
     const at = join(home, "reader");
