@@ -1,3 +1,13 @@
+// Shapes of the personal API that don't need its client.
+
+export type Scope =
+  | "read"
+  | "rules:write"
+  | "agents:manage"
+  | "members:manage"
+  | "workspace:settings"
+  | "inventory:write";
+
 /** A workspace's signing key: its public half, and whether it signs yet. */
 export type SigningKey = {
   id: string;

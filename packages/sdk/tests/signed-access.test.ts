@@ -205,6 +205,12 @@ describe("how long a kept answer stands", () => {
     ["at once", {}, {}, "clear"],
     ["at 30 s", {}, { at: at + 30_000, up: 80_000 }, "clear"],
     ["past 30 s by the clock", {}, { at: at + 30_001 }, "none"],
+    [
+      "past its end, asked 4 s after it by the file's word",
+      { at: at + 4_000 },
+      { at: at + 30_001 },
+      "none",
+    ],
     ["past 30 s by the uptime alone", {}, { up: 80_001 }, "none"],
     ["after a restart", {}, { up: 10 }, "none"],
     ["with the clock before it was asked", {}, { at: at - 1 }, "none"],

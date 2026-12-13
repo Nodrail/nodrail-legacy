@@ -2,7 +2,7 @@
 // apply ask it for, and what they say of a key that changed.
 import { signingKeyId } from "@nodrail/sdk";
 import { ApiError } from "../api.ts";
-import type { SigningKey } from "../api-signing-keys.ts";
+import type { SigningKey } from "../api-types.ts";
 import type { Command } from "../context.ts";
 import { describeFailure } from "../io.ts";
 import { connectUrl } from "./connect.ts";

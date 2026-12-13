@@ -7,7 +7,7 @@ import { describe, expect, test } from "vitest";
 import { readHookConnection } from "@nodrail/sdk/command-line";
 import { signingKeyId } from "@nodrail/sdk";
 import type { ProjectApply } from "../src/api.ts";
-import type { SigningKeys } from "../src/api-signing-keys.ts";
+import type { SigningKeys } from "../src/api-types.ts";
 import { locked, RESOURCES } from "./support/setup-project.ts";
 
 const ORIGIN = "http://localhost:3100";

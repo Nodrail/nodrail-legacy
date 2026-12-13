@@ -165,16 +165,13 @@ describe("a signed access answer", () => {
   });
 
   test("dates from before the server looked for a stop, however long it then took", async () => {
-    const { w, agent, token } = await workspaceWithToken();
+    const { w, token } = await workspaceWithToken();
     const pins = (await keysOf(w)).keys.map(({ publicKey }) => publicKey);
-    await recordRun(w, agent);
     const other = admin.createQueryRunner();
     await other.startTransaction();
-    // As a person stopping the run does, until it commits.
-    await other.query(
-      `SELECT 1 FROM nodrail.runs WHERE workspace_id = $1 FOR UPDATE`,
-      [w.id],
-    );
+    // The server notes the session right before it looks for a stop: held up
+    // there, its look comes late.
+    await other.query(`LOCK TABLE nodrail.run_sessions IN EXCLUSIVE MODE`);
     const asked = said(token, pins);
     await new Promise((done) => setTimeout(done, 400));
     const [{ now }] = await other.query(`SELECT clock_timestamp() AS now`);

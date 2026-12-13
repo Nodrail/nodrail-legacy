@@ -1,4 +1,4 @@
-import type { SigningKeys } from "./api-signing-keys.ts";
+import type { Scope, SigningKeys } from "./api-types.ts";
 import type { QueryAnswer } from "@nodrail/sdk";
 import { DEFAULT_CONTROL_PLANE_URL } from "@nodrail/sdk/yaml";
 /**
@@ -10,13 +10,7 @@ export const DEFAULT_URL = DEFAULT_CONTROL_PLANE_URL;
 
 export { visible, visibleLines } from "@nodrail/sdk/ledger";
 
-export type Scope =
-  | "read"
-  | "rules:write"
-  | "agents:manage"
-  | "members:manage"
-  | "workspace:settings"
-  | "inventory:write";
+export type { Scope };
 
 export type Me = {
   token: {
