@@ -31,6 +31,22 @@ export function describeError(error: unknown): LoggedError {
   };
 }
 
+/** The request a line is about: its route, and the id its answer carries. */
+export type Asked = { route: string; requestId: string };
+
+/**
+ * Input refused because no row can hold it. The caller is told to change it,
+ * so this line is the only sign when a query of ours casts wrongly.
+ */
+export function logUnstorable({ route, requestId }: Asked, error: unknown) {
+  const cause = error instanceof Error ? (error.cause ?? error) : error;
+  console.error(
+    `${route} refused input the database can't hold`,
+    requestId,
+    describeError(cause),
+  );
+}
+
 /** A URL fit for logs: no query string, and no token in an invite or sign-in path. */
 export function safePath(path: string) {
   const [bare = ""] = path.split("?");
