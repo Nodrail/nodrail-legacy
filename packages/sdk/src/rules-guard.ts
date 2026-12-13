@@ -331,8 +331,15 @@ function namesProtected(path: string, protectedPath: string, root: string) {
   );
 }
 
-const words = (command: string) =>
-  command.split(/[\s;|&<>()`'"=:$]+/).filter(Boolean);
+// Splitting an HTTP URL at its scheme creates a false UNC path on Windows.
+const pathColon = /(?<!\bhttps?):|:(?!\/\/)/.source;
+const looseSeparator = new RegExp(
+  `${/[\s;|&<>()`'"=$]+/.source}|${pathColon}`,
+  "i",
+);
+const pathSeparator = new RegExp(`=|${pathColon}`, "i");
+
+const words = (command: string) => command.split(looseSeparator);
 
 /**
  * The path a shell word names from `cwd`. Git Bash's `/c/x` is drive C on
@@ -354,7 +361,7 @@ const NODRAIL_PROGRAMS = new Set([
 /** Every word a line names: read leniently, and as the shell joins quotes. */
 function namedWords(command: string) {
   const joined = (shellWords(command) ?? [])
-    .flatMap((word) => [word, ...word.split("="), ...word.split(/[=:]/)])
+    .flatMap((word) => [word, ...word.split("="), ...word.split(pathSeparator)])
     .map(homeWord);
   return [...new Set([...words(command), ...joined])].filter(Boolean);
 }
