@@ -367,6 +367,7 @@ const simpleShape = ({ words, via }: Unwrapped): CommandShape => ({
 
 /** The simple commands in a chain, or null if any part isn't simple. */
 function chainParts(text: string) {
+  if (!/[;&|\n]/.test(text)) return null;
   const split = splitChain(text);
   if (!split || split.length < 2 || split.length > MAX_CHAIN_PARTS) return null;
   const shapes = split.map((part) =>

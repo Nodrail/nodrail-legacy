@@ -216,6 +216,7 @@ export function substitutions(word: string): string[] {
  * escapes taken out, `$'…'` read as its text.
  */
 export function unquote(word: string) {
+  if (!/['"\\]/.test(word)) return word;
   return word
     .replace(/\$'((?:[^'\\]|\\.)*)'/g, "$1")
     .replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/g, (_all, one, two, three) =>
@@ -230,6 +231,7 @@ export function unquote(word: string) {
  * a variable, a substitution, an unquoted wildcard, brace or `~user`.
  */
 export function expands(word: string) {
+  if (!/[$`*?[{~]/.test(word)) return false;
   const outside = word
     .replace(/\$'(?:[^'\\]|\\.)*'/g, "")
     .replace(/'[^']*'/g, "")

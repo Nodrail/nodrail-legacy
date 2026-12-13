@@ -37,7 +37,7 @@ function basicValue(found: string, scheme: string, value: string) {
   return found;
 }
 
-const secretPatterns: [RegExp, string | typeof basicValue][] = [
+const secretPatterns: [RegExp, string | typeof basicValue, string?][] = [
   // A whole header value, whatever scheme it uses.
   [
     /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(\s*:\s*)[^'"\n]+/gi,
@@ -52,7 +52,12 @@ const secretPatterns: [RegExp, string | typeof basicValue][] = [
   [/\b(basic)[ \t]+([A-Za-z0-9+/=]+)/gi, basicValue],
   [/([?&](?:key|sig|signature|auth|code)=)[^&\s'"]+/gi, `$1${HIDDEN}`],
   [/(\s-u\s+)[^\s:]+:\S+/g, `$1${HIDDEN}`],
-  [/\b(mysql|mysqldump|mariadb)\b([^|;&\n]*\s-p)[^\s]+/g, `$1$2${HIDDEN}`],
+  // Avoid searching the remaining text after each program name without -p.
+  [
+    /\b(mysql|mysqldump|mariadb)\b([^|;&\n]*\s-p)[^\s]+/g,
+    `$1$2${HIDDEN}`,
+    "-p",
+  ],
   [/(\/\/)[^/\s:@]+:[^/\s@]+@/g, `$1${HIDDEN}@`],
   // Known token shapes, found anywhere: a shell joins 0'ghp_…'_ into one word,
   // and the token must still be found inside it.
@@ -132,8 +137,10 @@ export function bounded(value: string) {
  */
 export const redact = (value: string) =>
   secretPatterns.reduce(
-    (current, [pattern, replacement]) =>
-      current.replace(pattern, replacement as string),
+    (current, [pattern, replacement, requiredText]) =>
+      requiredText && !current.includes(requiredText)
+        ? current
+        : current.replace(pattern, replacement as string),
     redactNamedValues(bounded(value)),
   );
 
