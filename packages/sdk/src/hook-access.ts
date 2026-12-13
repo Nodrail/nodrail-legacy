@@ -288,6 +288,7 @@ async function checkAccess(
     ...(agent ? { agent } : {}),
     ...place,
   });
+  const sent = Date.now();
   const held = { mayHold: true as const };
   const lost = calls.limits.length ? held : {};
   let response: Response;
@@ -331,6 +332,7 @@ async function checkAccess(
       reach.told(
         reachRef(place.run, agent),
         !reply.run_stopped && !reply.paused && "caller" in result,
+        sent,
       );
     return reply.calls_counted?.length ? { ...result, ...held } : result;
   } catch {

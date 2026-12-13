@@ -11,6 +11,7 @@ import type {
 import { parseRows, type WorkspaceContext } from "@/server/db/context";
 import { runExchanges } from "@/server/modules/contracts/read";
 import { runUnansweredCalls } from "@/server/modules/reporting/unanswered";
+import { gapOf } from "./gaps";
 import { allowsUnanswered } from "./policy";
 import { getRunSummary } from "./summary";
 
@@ -212,5 +213,6 @@ export async function getRun(
     ((await allowsUnanswered(context, environmentSlug))
       ? { total: 0, calls: [] }
       : null);
-  return { ...summary, timeline, unanswered };
+  const refused = await gapOf(context, runId);
+  return { ...summary, timeline, unanswered, refused };
 }

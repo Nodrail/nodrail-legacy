@@ -1,6 +1,7 @@
 // Redaction of text an agent wrote: real credentials go, prose stays.
 import { describe, expect, test } from "vitest";
-import { redact } from "../src/redact.ts";
+import { MAX_INLINE_INPUT, redact } from "../src/redact.ts";
+import { expectGrowth } from "./support/growth.ts";
 
 describe("Basic credentials", () => {
   test.each([
@@ -38,13 +39,19 @@ describe("Basic credentials", () => {
     );
   });
 
+  // As long as the text it reads whole: a longer one is cut to that first.
   test.each([
-    `${"Basic ".repeat(20_000)}${"a".repeat(50_000)}`,
-    `${"basic YTpi".repeat(20_000)}`,
-    `Basic ${"A".repeat(16_000)}===`,
-  ])("runs in linear time on a long run of Basic", (text) => {
-    const started = performance.now();
-    redact(text);
-    expect(performance.now() - started).toBeLessThan(1000);
+    [
+      "words",
+      (size: number) => "Basic ".repeat(size / 12) + "a".repeat(size / 2),
+    ],
+    ["values", (size: number) => "basic YTpi".repeat(size / 10)],
+    ["one value", (size: number) => `Basic ${"A".repeat(size)}===`],
+  ])("runs in linear time on a long run of Basic %s", (_label, text) => {
+    expectGrowth({
+      size: MAX_INLINE_INPUT - 50,
+      input: (size, turn) => `${turn} ${text(size)}`,
+      run: (value) => redact(value),
+    });
   });
 });

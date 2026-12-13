@@ -6,7 +6,7 @@ import { type RuntimeContext } from "@/server/db/context";
 import { digestSecret } from "@/server/security/secrets";
 import { changeOf } from "@/server/modules/runs/change";
 import type { Place } from "@/server/modules/runs/history";
-import { nextSeq } from "@/server/modules/runs/steps";
+import { nextSeq } from "@/server/modules/runs/gaps";
 import { holdEvent } from "@/server/notifications/webhook-events";
 import type { InitialEvaluation } from "./decide";
 

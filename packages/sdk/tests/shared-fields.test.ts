@@ -501,6 +501,22 @@ describe("the connected hook's step report", () => {
     expect(text).not.toMatch(/Acme|abc123secret|nodrail-receipt/);
   });
 
+  test("text no database holds is sent as text one does", async () => {
+    const { finish, queued } = sinkFor();
+    finish("verdict: ship\nsummary: broken \ud83d here");
+    const [entry] = await queued();
+    expect(entry).toMatchObject({
+      item: {
+        receipt: {
+          checked: {
+            state: "valid",
+            value: { verdict: "ship", summary: "broken \ufffd here" },
+          },
+        },
+      },
+    });
+  });
+
   test("an invalid receipt sends its issues, never its words", async () => {
     const { finish, queued } = sinkFor();
     finish("verdict: ship\nprivate: Acme\nbudget_for_acme: 5");

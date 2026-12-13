@@ -1,28 +1,44 @@
 // Engine level 10: a gate requirement on a saved query of the runs' steps,
 // "the reviewer said ship for this issue in the last 7 days". From the
 // rule file to the hook's ledger: compile problems, cases with history, a
-// hole in the history, and the read's cost at 1,000 runs.
+// hole in the history, and what is read of 1,000 runs.
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { caseHistory, toRunContext } from "../src/case-runs";
 import { historyReader } from "../src/hook-history";
 import { readRunsSince, record, runFile } from "../src/ledger";
 import { policyDocument } from "../src/policies";
-import type { QueryNeed } from "../src/query-requirement";
+import type { HistoryReader, QueryNeed } from "../src/query-requirement";
 import type { RunEvent } from "../src/runs";
 import { simulate } from "../src/simulator";
+import { queryRuns } from "../src/step-reducer";
 import { compilePolicies } from "../src/yaml";
 import { cli } from "./run-cli.ts";
+import { expectGrowth } from "./support/growth.ts";
 import { hookAnswer } from "./support/hook-answers.ts";
+
+// Counted, not replaced: how often the ledger's files are read.
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readdirSync: vi.fn(fs.readdirSync),
+    readFileSync: vi.fn(fs.readFileSync),
+    statSync: vi.fn(fs.statSync),
+  };
+});
 
 const RULES = `- required_engine_version: 10
 - contracts:
@@ -342,38 +358,72 @@ describe("the hook's read of the ledger", () => {
     expect(held.explanation).toContain("shipped can't be read");
   });
 
-  test("reads 1,000 runs, 100 of them in the window, within the budget", () => {
-    const ledger = mkdtempSync(join(tmpdir(), "nodrail-query-many-"));
-    mkdirSync(ledger, { recursive: true });
-    const recent = new Date(NOW.getTime() - 3_600_000).toISOString();
-    const old = (NOW.getTime() - 30 * 86_400_000) / 1000;
-    for (let index = 0; index < 1000; index += 1) {
-      const run = `repo/ENG-${index}`;
-      for (const event of [
-        pinned(`ENG-${index}`, recent),
-        ...finished("reviewer", index % 2 ? "ship" : "fix-first", recent),
-        ...finished("qa", "pass", recent),
-      ])
-        record(ledger, run, event);
-      if (index >= 100) utimesSync(runFile(ledger, run), old, old);
-    }
-    const document = documentOf(RULES);
-    const reader = historyReader(
-      document as Parameters<typeof historyReader>[0],
-      ledger,
-    );
-    const started = performance.now();
-    const result = simulate({
-      document,
+  /** Both queries' gates: what one reader reads serves them all. */
+  const TWO = `${RULES.replace(
+    "- rule: Push",
+    "    tested: { agent: qa, where: { verdict: pass }, since: 7d }\n- rule: Push",
+  )}- gate: Tested before a push
+  command: { prefix: git push }
+  requires:
+    - { query: tested, per: key.issue, where: { count: { min: 1 } } }
+`;
+  const recent = new Date(NOW.getTime() - 3_600_000).toISOString();
+  const eventsOf = (index: number) => [
+    pinned(`ENG-${index}`, recent),
+    ...finished("reviewer", index % 2 ? "ship" : "fix-first", recent),
+    ...finished("qa", "pass", recent),
+  ];
+  const two = documentOf(TWO);
+  const decide = (history: HistoryReader | null) =>
+    simulate({
+      document: two,
       descriptor: push,
       now: NOW,
       run: toRunContext([], undefined, { keys: { issue: "ENG-1" } }),
-      history: reader,
+      history,
     });
-    const took = performance.now() - started;
-    expect(result.outcome).toBe("allow");
-    // The roadmap's budget is 50 ms; a loaded CI machine gets headroom.
-    expect(took).toBeLessThan(150);
+
+  test("of 1,000 runs, opens the 100 in the window once, for two queries", () => {
+    const ledger = mkdtempSync(join(tmpdir(), "nodrail-query-many-"));
+    mkdirSync(ledger, { recursive: true });
+    const old = (NOW.getTime() - 30 * 86_400_000) / 1000;
+    for (let index = 0; index < 1000; index += 1) {
+      const run = `repo/ENG-${index}`;
+      for (const event of eventsOf(index)) record(ledger, run, event);
+      if (index >= 100) utimesSync(runFile(ledger, run), old, old);
+    }
+    const document = two as Parameters<typeof historyReader>[0];
+    const calls = (step: unknown) =>
+      vi
+        .mocked(step as typeof readFileSync)
+        .mock.calls.filter(([file]) => String(file).startsWith(ledger)).length;
+    vi.mocked(readFileSync).mockClear();
+    vi.mocked(statSync).mockClear();
+    vi.mocked(readdirSync).mockClear();
+    expect(decide(historyReader(document, ledger)).outcome).toBe("allow");
+    expect(calls(readFileSync)).toBe(100);
+    expect(calls(readdirSync)).toBe(1);
+    // Each file's time, and again that of each one opened.
+    expect(calls(statSync)).toBe(1_100);
+  });
+
+  test("judges the runs it read in time that grows no faster than they do", () => {
+    // The query as the gate asks it.
+    let asked: Parameters<HistoryReader["answer"]>[0] | undefined;
+    const answer: HistoryReader["answer"] = (query, now) => {
+      asked = query;
+      return queryRuns([], query, { now });
+    };
+    expect(decide({ answer }).outcome).toBe("deny");
+    expectGrowth({
+      size: 1000,
+      input: (count) =>
+        Array.from({ length: count }, (_, index) => ({
+          run: `repo/ENG-${index}`,
+          events: eventsOf(index),
+        })),
+      run: (runs) => queryRuns(runs, asked!, { now: NOW }),
+    });
   });
 });
 

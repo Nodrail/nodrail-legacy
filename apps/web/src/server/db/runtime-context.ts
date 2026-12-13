@@ -5,12 +5,7 @@ import {
   RUNTIME_ENDS_PER_MINUTE,
 } from "@/contracts/v1/runtime";
 import { matchesDigest } from "@/server/security/secrets";
-import {
-  AppError,
-  RecordedAccessDenial,
-  transaction,
-  workspaceForPrefix,
-} from "./context";
+import { AppError, transaction, workspaceForPrefix } from "./context";
 
 /**
  * The agent side: an installation credential (`ndr_…`) decides workspace,
@@ -208,7 +203,7 @@ export async function withRuntime<T>(
         }),
       };
     } catch (error) {
-      if (error instanceof RecordedAccessDenial) return { error };
+      if (error instanceof AppError && error.commits) return { error };
       throw error;
     }
   });

@@ -7,6 +7,7 @@ import { hasContracts, type PolicyDocument } from "./policies.ts";
 import { withKeys, type KeyValues } from "./keys.ts";
 import { MAX_STEP_AGE } from "./protocol.ts";
 import type { RunEvent } from "./runs.ts";
+import { storable } from "./storable.ts";
 import { checkedReceipt, sharedRoles } from "./shapes/receipt.ts";
 import type { ResolvedShape } from "./shapes/types.ts";
 
@@ -71,15 +72,15 @@ export function stepItem(
 ): Omit<QueuedStep, "type"> | null {
   if (event.type !== "step.started" && event.type !== "step.finished")
     return null;
-  const item = {
+  const item = storable({
     run: withKeys({ key: run }, input.keys),
     agent: event.agent,
     ...(input.policyDigest ? { policy_digest: input.policyDigest } : {}),
     step: { id: event.step, agent: event.agent },
-  };
+  });
   if (event.type === "step.started")
     return { item: { ...item, event: "started" } };
-  const receipt = sentReceipt(event, input.document);
+  const receipt = storable(sentReceipt(event, input.document));
   const shape = hasContracts(input.document)
     ? input.document.receipts[event.agent]?.shape
     : undefined;

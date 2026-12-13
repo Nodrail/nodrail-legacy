@@ -15,17 +15,21 @@
 //   can't be marked `allow`: without an answer, a call goes ahead only
 //   within STOP_GRACE_MS of a "neither" answer, and only when no stop or
 //   pause was said since, so a stop or pause given while the network is
-//   cut holds every call once the grace is over. A stored time ahead of
-//   now, or older than the grace, says nothing.
+//   cut holds every call once the grace is over. The answer counts from
+//   when its request was sent: a stop said meanwhile is later than it. A
+//   stored time ahead of now, or older than the grace, says nothing.
+// - a marker for each stop or pause it said (stop-markers.ts), so one is
+//   never lost when this file can't be changed.
 // These are local files: code the agent runs, outside the hook's sight, can
 // rewrite them during an outage (docs/security-model.md).
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { withProcessLock } from "./local-lock.ts";
 import type { PolicyDocument } from "./policies.ts";
-import { replaceFile } from "./replace-file.ts";
+import { identity, readIfThere, retryWhileOpen } from "./replace-file.ts";
+import { canMark, lastMark, mark, tidy } from "./stop-markers.ts";
 import { usesUnreachable } from "./unreachable-entries.ts";
 
 /** How long one request that couldn't connect keeps the breaker open. */
@@ -34,6 +38,15 @@ export const BREAKER_MS = 10_000;
 export const OPEN_TIMEOUT_MS = 300;
 /** How long a change to the file waits for another hook's. */
 const LOCK_WAIT_MS = 1_000;
+/** How long a look at the file outside its lock waits for a program that has it open. */
+const LOOK_MS = 100;
+/**
+ * How far apart two hooks' clocks may be. On Windows each process keeps its
+ * own, some ms apart, so an answer another hook just kept can have a time
+ * slightly ahead: a change keeps it. And a clear answer counts past a stop
+ * only when its request was sent this much after.
+ */
+const SKEW_MS = 1_000;
 /** How long a run's last "neither stopped nor paused" answer stands in for one. */
 export const STOP_GRACE_MS = 30_000;
 /** A clear answer this recent isn't written again: one write per second at most. */
@@ -67,12 +80,23 @@ export type Reach = {
   answered(): void;
   /**
    * The control plane said the run and agent `ref` names go ahead, or that
-   * they don't. False when that couldn't be kept: the lock stayed busy, so
-   * nothing is taken as clear for `ref` (a stop that couldn't be kept removes
-   * the file, so nothing is for any run).
+   * they don't. `sent` is when its request was sent, which a clear answer
+   * counts from. False when that couldn't be kept: a clear answer then isn't
+   * there, and a stop has removed the file, so nothing is clear for any run
+   * (nor when that fails too, see `recentlyClear`).
    */
-  told(ref: string, clear: boolean): boolean;
-  /** Whether it said `ref` goes ahead within the grace. */
+  told(ref: string, clear: boolean, sent?: number): boolean;
+  /**
+   * A clear answer says `ref` goes ahead only if its request was sent after
+   * this: when the control plane last said it was stopped or paused, plus
+   * what two hooks' clocks may be apart. Undefined when it never did, as far
+   * as is kept; Infinity when that can't be read.
+   */
+  stoppedAt(ref: string): number | undefined;
+  /**
+   * Whether it said `ref` goes ahead within the grace, and no stop since.
+   * Never where a stop's marker couldn't be written, as one may be missing.
+   */
   recentlyClear(ref: string): boolean;
 };
 
@@ -94,20 +118,54 @@ export const reachRef = (run: string | undefined, agent: string) =>
 
 const EMPTY: Stored = { clear: {}, stopped: {} };
 
-function read(file: string): Stored {
+/**
+ * What the file holds. Throws when it is there and can't be read: that isn't
+ * empty. One that isn't what a hook writes is: hooks write it whole, so
+ * something else changed it, and nothing would mend it if it were kept.
+ * Taking it as empty fails closed, as no run is clear in an empty file.
+ */
+function read(file: string, most?: number): Stored {
+  const text = readIfThere(file, most);
+  if (text === null) return EMPTY;
   try {
-    return stored.parse(JSON.parse(readFileSync(file, "utf8")));
+    return stored.parse(JSON.parse(text));
   } catch {
     return EMPTY;
   }
 }
 
-/** Written whole, or not at all: a reader never sees half a file. */
-function write(file: string, value: Stored) {
+/**
+ * What the file says to a hook that changes nothing: unreadable, nothing. A
+ * clear answer stamped too far ahead is dropped from it for good, or it would
+ * count once the clock gets there.
+ */
+function look(file: string, now: () => number): Stored {
+  let known: Stored;
+  try {
+    known = read(file, LOOK_MS);
+  } catch {
+    return EMPTY;
+  }
+  const ahead = now() + SKEW_MS;
+  const dropped =
+    Object.values(known.clear).some((at) => at > ahead) &&
+    change(file, (found) => kept(found, now(), found.until));
+  return dropped ? kept(known, now(), known.until) : known;
+}
+
+/**
+ * Written whole, or not at all: a reader never sees half a file. `readAt` is
+ * the file `value` was made from: one removed since, for a stop that couldn't
+ * be kept, isn't put back.
+ */
+function write(file: string, value: Stored, readAt: string) {
   const temporary = `${file}.${randomUUID()}`;
   writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
   try {
-    replaceFile(temporary, file);
+    retryWhileOpen(() => {
+      if (identity(file) !== readAt) throw new Error(`${file} changed`);
+      renameSync(temporary, file);
+    });
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -115,9 +173,10 @@ function write(file: string, value: Stored) {
 
 /**
  * Changes the file under its lock, so a change another hook makes at the
- * same time is never overwritten. False when it couldn't be made: the lock
- * stayed busy past its wait. A change dropped that way only ever fails
- * closed (an answer not kept is a call blocked in an outage).
+ * same time is never overwritten. False when it couldn't be made, and nothing
+ * was written: the lock stayed busy past its wait, or the file can't be read
+ * or replaced. A change dropped that way only ever fails closed (an answer
+ * not kept is a call blocked in an outage).
  */
 function change(file: string, edit: (known: Stored) => Stored | null) {
   try {
@@ -125,8 +184,9 @@ function change(file: string, edit: (known: Stored) => Stored | null) {
     withProcessLock(
       `${file}.lock`,
       () => {
+        const readAt = retryWhileOpen(() => identity(file));
         const next = edit(read(file));
-        if (next) write(file, next);
+        if (next) write(file, next, readAt);
       },
       undefined,
       { wait: LOCK_WAIT_MS },
@@ -137,11 +197,11 @@ function change(file: string, edit: (known: Stored) => Stored | null) {
   }
 }
 
-/** Only what can still say something: answers within the grace. */
+/** Only what can still say something: answers within the grace, by any hook's clock. */
 function current(answers: Record<string, number>, now: number) {
   return Object.fromEntries(
     Object.entries(answers).filter(
-      ([, at]) => at <= now && now - at <= STOP_GRACE_MS,
+      ([, at]) => at <= now + SKEW_MS && now - at <= STOP_GRACE_MS,
     ),
   );
 }
@@ -155,7 +215,7 @@ const kept = (known: Stored, now: number, until?: number): Stored => ({
 
 /** Whether the breaker in `file` holds at `at`: never past BREAKER_MS ahead. */
 function holds(file: string, at: number) {
-  const { until } = read(file);
+  const { until } = look(file, () => at);
   return until !== undefined && until > at && until - at <= BREAKER_MS;
 }
 
@@ -192,41 +252,72 @@ export function reachOf(
       });
     },
     answered() {
-      if (read(file).until === undefined) return;
+      if (look(file, now).until === undefined) return;
       change(file, (known) => kept(known, now()));
     },
-    told(ref, clear) {
-      const was = read(file).clear[ref];
-      const time = now();
-      if (clear && was !== undefined && was <= time && time - was < REWRITE_MS)
+    told(ref, clear, sent = now()) {
+      const was = look(file, now).clear[ref];
+      if (!clear) return stop(file, ref, now, was);
+      if (was !== undefined && was <= sent && sent - was < REWRITE_MS)
         return true;
       const saved = change(file, (known) => {
-        const at = now();
-        const next = kept(known, at, known.until);
-        if (clear) next.clear[ref] = at;
-        else {
-          delete next.clear[ref];
-          next.stopped[ref] = at;
-        }
+        const next = kept(known, now(), known.until);
+        next.clear[ref] = Math.max(sent, next.clear[ref] ?? sent);
         return next;
       });
-      // A stop or pause that couldn't be kept: nothing is taken as clear.
-      if (!saved && !clear) rmSync(file, { force: true });
+      // So a resumed run whose stop was stamped ahead goes ahead again.
+      if (saved) tidy(file, now(), { skew: SKEW_MS, restamp: true });
       return saved;
     },
+    stoppedAt: (ref) => stoppedAt(file, ref),
     recentlyClear(ref) {
-      const known = read(file);
-      const at = known.clear[ref];
-      const stopped = known.stopped[ref];
+      const at = look(file, now).clear[ref];
       const time = now();
-      return (
-        at !== undefined &&
-        at <= time &&
-        time - at <= STOP_GRACE_MS &&
-        (stopped === undefined || stopped < at)
-      );
+      if (at === undefined || at > time || time - at > STOP_GRACE_MS)
+        return false;
+      // Asked last: a marker written since the file was read counts.
+      return canMark(file, time) && at > (stoppedAt(file, ref) ?? -Infinity);
     },
   };
+}
+
+/**
+ * Keeps a stop or pause: its marker first, which waits for no lock, then in
+ * the file. `was` is the clear answer it ends: the stop is never older, even
+ * after the clock was put back. Where neither could be kept the file goes.
+ */
+function stop(file: string, ref: string, now: () => number, was = 0) {
+  const marked = () => mark(file, ref, Math.max(now(), was));
+  const first = marked();
+  const saved = change(file, (known) => {
+    const at = now();
+    const next = kept(known, at, known.until);
+    delete next.clear[ref];
+    next.stopped[ref] = at;
+    return next;
+  });
+  // A change that was made left no clear answer far ahead in the file.
+  tidy(file, now(), { skew: SKEW_MS, restamp: saved });
+  // The change waited for the lock or the file: what was in the marker's way
+  // may be gone.
+  if (first || saved || marked()) return true;
+  try {
+    retryWhileOpen(() => rmSync(file, { force: true }));
+  } catch {
+    // Nothing can be kept or removed here: `recentlyClear` finds the folder
+    // takes no marker, and says no.
+  }
+  return false;
+}
+
+function stoppedAt(file: string, ref: string) {
+  try {
+    const said = [read(file, LOOK_MS).stopped[ref], lastMark(file, ref)];
+    const times = said.filter((at) => at !== undefined);
+    return times.length ? Math.max(...times) + SKEW_MS : undefined;
+  } catch {
+    return Infinity;
+  }
 }
 
 /** Why a request got no answer, or null when it failed some other way. */
