@@ -362,7 +362,8 @@ const isOf = (ref: string, key: string) =>
 /**
  * Keeps a stop or pause: its marker first, which waits for no lock, then in
  * the file. It ends every clear answer kept for `ref`, whatever the session,
- * and is never older than one, even after the clock was put back. Where neither could be kept the file goes.
+ * and is never older than one, even after the clock was put back. Where
+ * neither could be kept the file goes.
  */
 function stop(file: string, ref: string, now: () => number) {
   const ended = clearedAt(look(file, now)).filter(([key]) => isOf(ref, key));

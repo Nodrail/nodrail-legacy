@@ -361,6 +361,23 @@ describe("a workspace's signing key", () => {
     }
   });
 
+  test("a key asked for while the workspace is being archived isn't made", async () => {
+    const w = await createWorkspace();
+    let asked: Promise<unknown> | undefined;
+    await withWorkspace(w.owner, w.id, async (context) => {
+      await archiveWorkspace(context, "Test");
+      asked = as(w, prepareSigningKey);
+      // Time to make one, if it didn't wait for the archiving to commit.
+      await Promise.race([
+        asked.catch(() => undefined),
+        new Promise((done) => setTimeout(done, 300)),
+      ]);
+    });
+    await rejects(asked!, "NOT_FOUND");
+    for (const row of await stored(w))
+      expect(row.retired_at).toBeInstanceOf(Date);
+  });
+
   test("each change is in Activity, without the key's private half", async () => {
     const w = await createWorkspace();
     const next = (await as(w, prepareSigningKey)).keys[1]!;

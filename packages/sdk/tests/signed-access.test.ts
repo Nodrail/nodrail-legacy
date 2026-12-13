@@ -116,10 +116,12 @@ describe("with the workspace's key pinned, in an outage", () => {
   });
 
   test("a stop said since wins over every session's earlier answer", async () => {
-    const { state, shell } = await pinned();
+    const { state, shell, kept } = await pinned();
     await shell("c2", "ls", { session_id: "s2" });
     state.stopped = true;
     expect((await shell("c3", "ls")).denied).toBe(true);
+    // Nor are they left in the file, for when its marker is gone.
+    expect(kept().signed ?? {}).toEqual({});
     state.down = true;
     expect((await shell("c4", "ls")).denied).toBe(true);
     expect((await shell("c5", "ls", { session_id: "s2" })).denied).toBe(true);
