@@ -13,8 +13,12 @@ import { activation } from "../setup/activation.ts";
 import { applySetup } from "../setup/apply.ts";
 import { EFFECTIVE_FILE } from "../setup/claude-code.ts";
 import { connectionLine, startChecks } from "../setup/connections.ts";
-import { findOnPath, isReady, type SetupPlan } from "../setup/plan.ts";
-import { planPinned } from "../setup/plan-pinned.ts";
+import {
+  findOnPath,
+  isReady,
+  planSetup,
+  type SetupPlan,
+} from "../setup/plan.ts";
 import { enforced, hookStatus, type Activation } from "../setup/status.ts";
 import { reportAppliedHost } from "../setup/host-observation.ts";
 import {
@@ -84,19 +88,15 @@ export async function plan(command: Command, proposed?: ProposedProject) {
   const { root, runtime, again } = target(command, "plan");
   const hint = proposed ? null : noManifestHint(root, io.home, io.env);
   if (hint) throw new CliError(hint);
-  const { result, live, active, revisionPending } = await enforcement(
-    command,
-    {
-      root,
-      home: io.home,
-      env: io.env,
-      runtime,
-      proposed,
-      usageTelemetry: usageFlag(values),
-      strict: values.strict === true,
-    },
+  const { result, live, active, revisionPending } = await enforcement(command, {
+    root,
+    home: io.home,
+    env: io.env,
+    runtime,
     proposed,
-  );
+    usageTelemetry: usageFlag(values),
+    strict: values.strict === true,
+  });
   const { audit, notes } = auditNotes(result, root, io.env);
   result.notes.push(...notes);
   command.print(
@@ -184,7 +184,7 @@ export async function apply(command: Command) {
   const { root, runtime, again } = target(command, "apply");
   if (values.json && !values.yes)
     throw new UsageError("`nodrail apply --json` needs --yes: it can't ask.");
-  const { place, reviewed } = await planAnswered(command, {
+  const planned = await planAnswered(command, {
     root,
     home: io.home,
     env: io.env,
@@ -192,7 +192,8 @@ export async function apply(command: Command) {
     usageTelemetry: usageFlag(values),
     strict: values.strict === true,
   });
-  const policy = await checkSetup(command, root, reviewed);
+  const checked = await checkSetup(command, planned);
+  const { policy, input: place, plan: reviewed } = checked;
   if (!values.json)
     command.say(
       planText(reviewed, {
@@ -242,6 +243,7 @@ type ApplyPlace = Place & {
   usageTelemetry?: boolean;
   usageUnasked?: boolean;
   pins?: readonly string[];
+  workspaceId?: string;
 };
 
 /**
@@ -255,21 +257,21 @@ async function planAnswered(command: Command, start: ApplyPlace) {
   // A write that stopped partway is finished (or another nodrail at work is
   // named) before planning, so the plan shown is of a whole project.
   if (writeInProgress(place)) holdProject(place, () => undefined);
-  const first = await planPinned(command, place);
-  place = first.place;
-  const asking = first.reviewed.userUsage?.step;
-  if (asking?.action !== "ask") return first;
+  let reviewed = planSetup(place);
+  const asking = reviewed.userUsage?.step;
+  if (asking?.action !== "ask") return { input: place, plan: reviewed };
   if (io.interactive && !values.yes && !values.json) {
     const said = await io.ask(usageQuestion(asking.origin!));
     place = { ...place, usageTelemetry: /^y(es)?$/i.test(said.trim()) };
   } else place = { ...place, usageUnasked: true };
-  return planPinned(command, place);
+  reviewed = planSetup(place);
+  return { input: place, plan: reviewed };
 }
 
 async function applyRemotePolicy(
   command: Command,
   place: Place,
-  policy: Awaited<ReturnType<typeof checkSetup>>,
+  policy: Awaited<ReturnType<typeof checkSetup>>["policy"],
 ) {
   if (!policy.publish) {
     if (policy.enrolled)

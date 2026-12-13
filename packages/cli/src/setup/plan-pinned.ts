@@ -1,5 +1,5 @@
-// The plan with the keys the control plane signs with now, which plan and
-// apply ask it for, and what they say of a key that changed.
+// The keys the control plane signs with now, which plan and apply ask it
+// for, and what they say of a key that changed.
 import { signingKeyId } from "@nodrail/sdk";
 import { ApiError } from "../api.ts";
 import type { SigningKey } from "../api-types.ts";
@@ -7,12 +7,7 @@ import type { Command } from "../context.ts";
 import { describeFailure } from "../io.ts";
 import { connectUrl } from "./connect.ts";
 import { connectedApi } from "./connect-policy.ts";
-import {
-  planSetup,
-  type Check,
-  type SetupInput,
-  type SetupPlan,
-} from "./plan.ts";
+import type { Check, SetupPlan } from "./plan.ts";
 import { pinsOnDisk } from "./signing-pins.ts";
 
 const NAME = "signing keys";
@@ -74,11 +69,17 @@ function unsignedCheck(before: readonly string[], origin: string): Check {
   };
 }
 
-async function askedPins(
-  { io }: Command,
-  { connect }: SetupPlan,
-  before: readonly string[],
+/**
+ * The keys the control plane signs with now, and what plan says of them;
+ * null when nothing here pins any, or nobody is signed in to ask.
+ */
+export async function askedPins(
+  { io }: Pick<Command, "io">,
+  { connect, pinsKeys }: SetupPlan,
+  root: string,
 ): Promise<{ check: Check; pins?: string[] } | null> {
+  if (!pinsKeys) return null;
+  const before = pinsOnDisk(root)?.pins ?? [];
   const origin = connectUrl(connect!);
   try {
     const api = await connectedApi(connect!, io);
@@ -97,23 +98,4 @@ async function askedPins(
     const detail = `${origin}'s signing keys couldn't be read: ${describeFailure(error)}`;
     return { check: { name: NAME, ok: false, detail } };
   }
-}
-
-/**
- * The plan, with the keys the control plane signs with now as its pins.
- * `place` names them, so that apply, planning again, plans the same.
- */
-export async function planPinned<Place extends SetupInput>(
-  command: Command,
-  place: Place,
-): Promise<{ place: Place; reviewed: SetupPlan }> {
-  const first = planSetup(place);
-  if (!first.pinsKeys) return { place, reviewed: first };
-  const before = pinsOnDisk(place.root)?.pins ?? [];
-  const asked = await askedPins(command, first, before);
-  if (!asked) return { place, reviewed: first };
-  const pinned = asked.pins ? { ...place, pins: asked.pins } : place;
-  const reviewed = asked.pins ? planSetup(pinned) : first;
-  reviewed.checks.push(asked.check);
-  return { place: pinned, reviewed };
 }

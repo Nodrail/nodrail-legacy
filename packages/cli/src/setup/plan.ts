@@ -44,6 +44,7 @@ import { goneDataNotes, telemetryNote } from "./connections.ts";
 import { planProblems } from "./mediated.ts";
 import { keeping } from "./originals.ts";
 import { connectNotes } from "./connect.ts";
+import { workspaceIdFor } from "./workspace-id.ts";
 import { setupFiles } from "./project-files.ts";
 import { appliedPins, pinsKeys } from "./signing-pins.ts";
 import {
@@ -163,6 +164,8 @@ export type SetupInput = {
   strict?: boolean;
   /** The keys the control plane signs with; without, those applied before. */
   pins?: readonly string[];
+  /** The connected workspace's id, once the control plane said it. */
+  workspaceId?: string;
 };
 
 /**
@@ -194,6 +197,7 @@ export function planSetup(input: SetupInput): SetupPlan {
   const pinning = pinsKeys(setup, policy.text);
   const files = setupFiles(host.files, setup, base.revision, {
     locked: policy.text !== null,
+    workspaceId: workspaceIdFor(input, setup, policy.text ?? ""),
     pins: pinning ? (input.pins ?? appliedPins(root, base.state)) : [],
   });
   const level5 = accountableHere(

@@ -59,24 +59,62 @@ about a key to `contract_events`, `evidence_bindings` and
 `evidence_requirements`. It only adds, so it runs while the server before it
 is still serving, and that server reads and writes as it did afterwards. Of
 it, this server decides only [limits that count calls](#run-limits-that-count-calls),
-from `active_calls`.
+from `active_calls`, and evidence about a key, from the columns.
 
 - **Run the migration before deploying this server.** Its retention and its
   coordination sweep read the new tables, and fail without them.
 - **To roll back, redeploy the server before it and leave the schema.** It
-  works on the new schema as it did on its own.
+  works on the new schema as it did on its own, with one exception: a policy
+  that reads externally verified evidence by key, age or count (below).
 - **Reverting the migration needs a maintenance window.** It runs in one
   transaction, which locks `contract_events`, the evidence tables and, at
   the end, `installations` and `workspaces` until it commits. It removes
   evidence about a key and the pins that read it, and leaves the older check
   on `contract_events` `NOT VALID`: it holds for every new row, and running
   the migration again replaces it.
-- A requirement published with a key, an age or a count is answered as not
-  found, so its gate stays closed: this server doesn't read them yet.
 
 An engine below level 13 refuses a rule file or a lock that asks for it, and
 its hook then blocks every call: update the CLI and the hook on each machine
 before locking a policy that uses the level.
+
+### Verified evidence by key, age and count
+
+This server lists `evidence.keyed`: it takes evidence about a key from a
+verifier, and answers for a gate that requires `externally-verified` evidence
+with `subject: key.<name>`, `max_age` or `count`.
+
+- **Don't roll the server back past the `SharedLimitsAndSignedAnswers`
+  migration while such a policy is live.** The server before it
+  (`@nodrail/sdk` 0.17) doesn't read the columns that hold the key, the age
+  and the count, so anything that asks it about such a requirement as about
+  a revision would be told it is met by the latest evidence alone. Publish a
+  policy without those requirements first. The server in between, with the
+  migration and without the feature, answers none of them, so their gates
+  stay closed.
+- During a rolling deploy, a hook that reaches an older server finds the
+  requirement unmet, and the deny says the control plane doesn't read it.
+- `apply` refuses to publish such a policy to a server that doesn't list the
+  feature.
+- `GET /api/v1/evidence/status` and `GET /api/v1/runtime/evidence/status`
+  take `feature=evidence.keyed` and, for a requirement about a key,
+  `key_value` in place of `subject`. The answer then carries `feature`. Asked
+  without it, such a requirement is `NOT_FOUND`, so a hook that doesn't read
+  them is never told it is met. `reason_code` may be `too_few`, or
+  `key_mismatch` when the latest result is from a job that may not speak for
+  the value as the key is declared now. Questions and answers about any other
+  requirement are as they were.
+- `POST /api/v1/evidence` takes `subject: { key, value, project }` for
+  evidence declared about a key, and may refuse with `key-mismatch`,
+  `project-required` or `policy-unpublished`. The stored answer's `subject`
+  is then `key.<name>`. A CLI from before this revision sends none, and is
+  refused (`subject-mismatch`): update the CLI in CI too.
+- Where a gate needs `externally-verified` evidence, `apply` also writes the
+  workspace's id to `.nodrail/connect.json` (`workspace_id`), for the command
+  a deny names. The hooks of 0.16.1 and 0.17.0 ignore it. A file without it
+  still works, and gains it on the next `apply`.
+- The control plane now runs a key's `branch:` expression, over the branch in
+  a CI token's `ref`, and its `pattern`, over a value a job states. Both are
+  the ones checked against the grammar when the policy was published.
 
 ## Evidence pinned to a local producer
 
@@ -153,9 +191,9 @@ drops `keys`, its check and its index; nothing of the issue key comes back.
 
 The control plane keeps only the key names the environment's live policy
 declares `share: cloud`, and checks each value's length and characters. It
-never runs a `branch:` expression or a `pattern`: it checks them against
-the grammar when a policy is published, and the hook and the CLI run
-them.
+checks a `branch:` expression and a `pattern` against the grammar when a
+policy is published, and the hook and the CLI run them. The control plane
+runs them only for [evidence about a key](#verified-evidence-by-key-age-and-count).
 
 ## One run limit
 

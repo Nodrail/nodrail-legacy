@@ -386,6 +386,7 @@ For each plugin `nodrail.yaml` says comes from git (`from: { git, commit, path }
 nodrail evidence run ci-tests -- npm test
 nodrail evidence show ci-tests
 nodrail evidence submit ci-tests --result result.json --workspace <id> -e production   # in GitHub Actions
+nodrail evidence submit approval --for ENG-1 --result result.json --workspace <id> -e production   # about a key
 nodrail budgets status
 nodrail budgets reconcile claude-code:toolu_01… --released --note "the outbox has no such message"
 ```

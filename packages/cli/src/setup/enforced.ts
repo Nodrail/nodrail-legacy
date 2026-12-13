@@ -2,9 +2,7 @@
 // --require-active` and `job run` refuse to go on without.
 import type { Command } from "../context.ts";
 import { activation, policyRevisionPending } from "./activation.ts";
-import type { ProposedProject } from "../project/project.ts";
-import { planPinned } from "./plan-pinned.ts";
-import { isReady, type SetupInput, type SetupPlan } from "./plan.ts";
+import { isReady, planSetup, type SetupInput, type SetupPlan } from "./plan.ts";
 import { checkSetup } from "./preflight.ts";
 import { enforced, type Activation } from "./status.ts";
 
@@ -36,13 +34,11 @@ export function notEnforced(
  * setup apply would make, the control plane's view of it, the hook's
  * activation, and whether a policy revision is pending.
  */
-export async function enforcement(
-  command: Command,
-  input: SetupInput,
-  proposed?: ProposedProject,
-) {
-  const { reviewed: result } = await planPinned(command, input);
-  const live = await checkSetup(command, input.root, result, proposed);
+export async function enforcement(command: Command, input: SetupInput) {
+  const { plan: result, policy: live } = await checkSetup(command, {
+    input,
+    plan: planSetup(input),
+  });
   const active = await activation(result, input.root, command.io);
   const revisionPending =
     policyRevisionPending(result) || live.changes?.publishes_policy === true;

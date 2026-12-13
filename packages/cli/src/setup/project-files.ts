@@ -16,7 +16,11 @@ export function setupFiles(
   files: DesiredFile[],
   setup: Pick<ProjectSetup, "connect" | "id" | "jobs" | "tested">,
   revision: Revision,
-  { locked, pins }: { locked: boolean; pins: readonly string[] },
+  {
+    locked,
+    workspaceId,
+    pins,
+  }: { locked: boolean; workspaceId?: string; pins: readonly string[] },
 ) {
   // Without a locked policy there is none to write, nor jobs to run.
   if (!locked)
@@ -24,6 +28,7 @@ export function setupFiles(
   const connection = connectFile(setup.connect, revision, {
     projectId: setup.id ?? undefined,
     pins,
+    workspaceId,
   });
   const project = [
     ...(connection ? [connection] : []),

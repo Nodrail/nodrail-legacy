@@ -45,16 +45,7 @@ export const evidenceNeed = z
     /** Engine level 10: at least this many passing events about the subject. */
     count: z.number().int().min(1).max(20).optional(),
   })
-  .strict()
-  // Cloud reads neither keys, ages nor counts: such a need is local only.
-  .refine(
-    (need) =>
-      need.authority !== "externally-verified" ||
-      (need.subject === "revision" &&
-        need.max_age === undefined &&
-        need.count === undefined),
-    "Evidence read by key, age or count is runtime-observed at most",
-  );
+  .strict();
 export type EvidenceNeed = z.infer<typeof evidenceNeed>;
 
 /** The producer id of the check runner (`nodrail mcp --allow-checks`). */

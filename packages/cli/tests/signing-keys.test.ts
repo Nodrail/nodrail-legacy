@@ -12,6 +12,7 @@ import { locked, RESOURCES } from "./support/setup-project.ts";
 
 const ORIGIN = "http://localhost:3100";
 const ID = "6f1c2a8e-5b7d-4e0f-9a6c-1d2e3f405162";
+const WORKSPACE = "11111111-1111-4111-8111-111111111111";
 const FILE = ".nodrail/connect.json";
 
 const publicKey = () =>
@@ -33,6 +34,23 @@ const ALLOWED = `- run_limit: Two runs
   unreachable: allow
 `;
 
+/** A gate on a verifier's evidence, whose deny names the workspace's id. */
+const VERIFIED = `- contracts:
+    shapes:
+      result: { properties: { status: { values: [passed, failed] } } }
+    evidence:
+      tests:
+        shape: result
+        producers: [{ class: externally-verified, verifier: ci }]
+        subject: revision
+- gate: Tested
+  id: tested
+  command: { prefix: git push }
+  requires:
+    - { evidence: tests, authority: externally-verified, subject: revision }
+  otherwise: deny
+`;
+
 /** A project connected to a control plane that answers `signing`. */
 async function connected(limits = ALLOWED) {
   const state = {
@@ -42,7 +60,7 @@ async function connected(limits = ALLOWED) {
   };
   const answers: Record<string, (body: ProjectApply) => unknown> = {
     "/me": () => ({
-      workspace: { slug: "acme", name: "Acme" },
+      workspace: { id: WORKSPACE, slug: "acme", name: "Acme" },
       person: { name: "Test" },
       token: { name: "t", prefix: "t", scopes: ["read"], expires_at: null },
       environments: [{ slug: "development", default: true }],
@@ -141,6 +159,17 @@ describe("the workspace's signing keys in a connected project", () => {
     const after = await plan();
     expect(after).toContain(`Pinned: ${ORIGIN}`);
     expect(after).toContain("Nothing to change");
+  });
+
+  test("the pins and the workspace's id are written together", async () => {
+    const { p, state, pins, apply, plan } = await connected(ALLOWED + VERIFIED);
+    const a = publicKey();
+    state.signing = listed(key(a));
+    expect(await plan()).toContain("Apply pins:");
+    await apply();
+    expect(pins()).toEqual([a]);
+    expect(JSON.parse(p.read(FILE)).workspace_id).toBe(WORKSPACE);
+    expect(await plan()).toContain("0 setup changes on this machine");
   });
 
   test("a key that takes over next is pinned beside the first, then alone", async () => {

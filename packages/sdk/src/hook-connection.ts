@@ -32,6 +32,8 @@ const cloud = destination.extend({
   workspace_revision: digest,
   policy_digest: digest,
   project_id: z.uuid().optional(),
+  /** Only to name the workspace in a deny: an odd one is left out. */
+  workspace_id: z.uuid().optional().catch(undefined),
   report_arguments: z.boolean().optional(),
   /** The workspace's keys that may sign the server's answers, as applied. */
   signing_keys: z.array(signingKey).min(1).max(MAX_SIGNING_KEYS).optional(),

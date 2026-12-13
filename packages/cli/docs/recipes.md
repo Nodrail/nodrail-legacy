@@ -290,8 +290,8 @@ gate never allows on its own: the `Release` rule allows the command, and the
 gate holds it until there is a green result for the current revision; an edit
 closes it again. Only the check runner's own results count: `nodrail evidence
 run` refuses the name, and the setup guard denies an agent's writes to the
-run ledger. For a gate an agent on the machine can't influence at all,
-require `authority: externally-verified` evidence from CI. See
+run ledger. For a result nothing on the machine can write, require
+`authority: externally-verified` evidence from CI. See
 [Evidence](evidence.md).
 
 ## A gate on your own receipt fields
@@ -462,7 +462,11 @@ in [A gate backed by evidence](#a-gate-backed-by-evidence). An approval for
 another ticket, or one older than the hour, doesn't open the gate. The result
 proves what the script saw, so the script is part of what you trust: keep it
 out of the agent's reach with a rule on its path, or call a command the agent
-can't change.
+can't change. For an approval nothing on the agent's machine can write, have CI
+send it and require `authority: externally-verified` (engine level 13): see
+[Evidence about a key](evidence.md#evidence-about-a-key). An agent with the
+developer's git or `gh` access can still start that CI job, so make the job wait
+for a person, with required reviewers on a GitHub environment.
 
 ## A mutex for heavy jobs
 
