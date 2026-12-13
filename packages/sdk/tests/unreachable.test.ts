@@ -555,6 +555,11 @@ describe("a connected call the control plane can't answer", () => {
     for (const command of [
       "cp forged.json ~/.nodrail/reach/x.json",
       "cp forged.json ~/.nodrail/re*/x.json",
+      // Nor the marker of a stop.
+      "rm ~/.nodrail/reach/0123456789abcdef.stop-a-1-b",
+      "rm ~/.nodrail/reach/*.stop-*",
+      "mv ~/.nodrail/reach/0123456789abcdef.stop-a-1-b /tmp/x",
+      "find ~/.nodrail/reach -name '*.stop-*' -delete",
     ])
       expect(
         (await run({ ...call, tool_name: "Bash", tool_input: { command } }))

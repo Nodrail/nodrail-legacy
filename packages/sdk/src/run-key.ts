@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { readIfThere } from "./replace-file.ts";
 import { nonEmptyText } from "./text.ts";
 
 export type Environment = Record<string, string | undefined>;
@@ -274,14 +275,13 @@ function computeKey(cwd: string, sessionId: string | null) {
  * The key pinned to a session. The first event of a session stores it, and
  * every later one reuses it, so switching branch can't move work to a run
  * with no history. The first writer wins: a file created only if missing.
+ * Throws when a pin is there and can't be read: a key found anew could name
+ * another run, and miss this one's stop.
  */
 function pinned(file: string, key: () => string | null, write: boolean) {
-  try {
-    const kept = readFileSync(file, "utf8").trim();
-    if (kept) return kept.slice(0, MAX_KEY);
-  } catch {
-    // Not pinned yet.
-  }
+  const pin = () => readIfThere(file)?.trim().slice(0, MAX_KEY);
+  const kept = pin();
+  if (kept) return kept;
   const computed = key()?.slice(0, MAX_KEY) ?? null;
   if (!computed || !write) return computed;
   try {
@@ -289,11 +289,7 @@ function pinned(file: string, key: () => string | null, write: boolean) {
     return computed;
   } catch {
     // Another event of this session pinned it first, or the folder is read-only.
-    try {
-      return readFileSync(file, "utf8").trim().slice(0, MAX_KEY) || computed;
-    } catch {
-      return computed;
-    }
+    return pin() || computed;
   }
 }
 

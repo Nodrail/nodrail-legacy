@@ -110,6 +110,7 @@ export async function checkAccess(
   const refusing = (accessRefusal: string, held = {}): Checked => ({
     say: () => ({ accessRefusal, ...held }),
   });
+  const sent = Date.now();
   let response: Response;
   try {
     response = await ask(
@@ -158,7 +159,7 @@ export async function checkAccess(
   }
   try {
     const reply = accessReply.parse(await response.json());
-    return answered(reply, settings, { ...asking, proving });
+    return answered(reply, settings, { ...asking, proving, sent });
   } catch {
     return refusing(unavailable, lost);
   }
@@ -176,7 +177,8 @@ function answered(
     watch,
     calls,
     proving,
-  }: Asking & { proving: Proving | null },
+    sent,
+  }: Asking & { proving: Proving | null; sent: number },
 ): Checked {
   const resultAfter = (wait: LimitWait | null) =>
     accessResult(reply, settings, {
@@ -190,10 +192,12 @@ function answered(
   // A full run limit stops neither the run nor its agent; another
   // project's credential says nothing about either.
   const clear = !reply.run_stopped && !reply.paused && "caller" in result;
-  const proof = "caller" in result ? proofOf(reply, proving, clear) : undefined;
+  // A stop or pause is kept whoever signed it: believing one only blocks.
+  const proof = clear ? proofOf(reply, proving) : undefined;
   if (proof && "refused" in proof)
     return { say: () => ({ accessRefusal: proof.refused }) };
-  if (reach && agent) reach.told(reachRef(place.run, agent), clear, proof);
+  if (reach && agent)
+    reach.told(reachRef(place.run, agent), clear, sent, proof);
   const held = reply.calls_counted?.length ? { mayHold: true as const } : {};
   const full = fullFor(reply, result);
   return {

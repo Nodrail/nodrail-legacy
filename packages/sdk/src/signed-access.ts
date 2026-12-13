@@ -12,14 +12,14 @@ import {
   signedRunRef,
   type AnswerAbout,
 } from "./signed-answer.ts";
-import { thisMoment, type Moment } from "./signed-reach.ts";
+import { thisMoment } from "./signed-reach.ts";
 
 /** What a signed answer to this check must be about, and by whom. */
 export type Proving = {
   about: AnswerAbout;
   pins: readonly string[];
-  /** Before the request: an answer is never taken for younger than it is. */
-  asked: Moment;
+  /** The uptime before the request: no answer is taken for younger than it is. */
+  up: number;
 };
 
 /** Null when the check needs no signature: nothing is kept of it, or no key pinned. */
@@ -36,7 +36,7 @@ export function provable(
   if (!reach?.pins || !agent || !run || !session) return null;
   return {
     pins: reach.pins,
-    asked: thisMoment(),
+    up: thisMoment().up,
     about: {
       workspace: settings.workspace,
       environment: settings.environment,
@@ -57,23 +57,23 @@ const unfit =
   "Nodrail: the control plane's signed answer isn't about this call, or its signature is wrong, so this connected call is blocked. Retry; if it stays, run `nodrail plan`.";
 
 /**
- * The signed answer to keep, or why the call is refused: signed by a key
- * nobody pinned, or saying something else than the reply does. Undefined
+ * The signed answer to keep of a reply that says the run and agent go
+ * ahead, or why the call is refused: signed by a key nobody pinned, or
+ * saying something else than the reply does. Undefined
  * when the server signs nothing, as an older one: the call goes by its
  * reply, and nothing is kept for an outage.
  */
 export function proofOf(
   { signed }: AccessReply,
   proving: Proving | null,
-  clear: boolean,
 ): Proof | { refused: string } | undefined {
   if (!proving || signed === undefined) return undefined;
-  const { pins, about, asked } = proving;
+  const { pins, about, up } = proving;
   const said = provenAnswer(signed, pins, about);
   if ("unproven" in said)
     return {
       refused: said.unproven === "unpinned" ? unpinned(said.key) : unfit,
     };
-  if ((said.answer === "clear") !== clear) return { refused: unfit };
-  return { token: signed, session: about.session, asked };
+  if (said.answer !== "clear") return { refused: unfit };
+  return { token: signed, session: about.session, up };
 }

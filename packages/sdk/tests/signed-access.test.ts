@@ -1,11 +1,15 @@
 // A project that pins its workspace's keys: in an outage, a call goes ahead
 // only on an answer the control plane signed for it less than 30 seconds
 // ago, whatever the files on the machine say.
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { reachOf } from "../src/hook-unreachable.ts";
 import { STOP_GRACE_MS, type SignedAnswer } from "../src/signed-answer.ts";
 import { standingOf, thisMoment } from "../src/signed-reach.ts";
 import { signAnswer } from "../src/signed-answer.ts";
+import { compilePolicies } from "../src/yaml.ts";
 import { connected, limit, POLICY } from "./support/connected-hook.ts";
 import { keyPair } from "./support/signing-key.ts";
 
@@ -30,6 +34,18 @@ async function pinned(pins: readonly string[] = [key.publicKey]) {
 function clockBy(ms: number) {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ms });
 }
+
+const ABOUT = {
+  workspace: "example",
+  environment: "dev",
+  project: null,
+  host: "h",
+  run: "r",
+  session: "s",
+  agent: "main",
+  policy: "p",
+  revision: "v",
+};
 
 describe("with the workspace's key pinned, in an outage", () => {
   test("a call goes ahead on the signed answer", async () => {
@@ -109,6 +125,51 @@ describe("with the workspace's key pinned, in an outage", () => {
     expect((await shell("c5", "ls", { session_id: "s2" })).denied).toBe(true);
   });
 
+  test("a stop's marker is enough, with the shared file put back as it was", async () => {
+    const { state, shell, kept, rewrite } = await pinned();
+    const before = kept();
+    state.stopped = true;
+    expect((await shell("c2", "ls")).denied).toBe(true);
+    state.down = true;
+    rewrite(() => before);
+    const { denied, stdout } = await shell("c3", "ls");
+    expect(denied).toBe(true);
+    expect(stdout).toContain(UNCONFIRMED);
+  });
+
+  test("an answer asked for before a stop was said doesn't count, though it came after", () => {
+    const home = mkdtempSync(join(tmpdir(), "nodrail-signed-"));
+    let now = 1_800_000_000_000;
+    const about = { ...ABOUT, session: "s" };
+    const told = (at: number) => {
+      const token = signAnswer(
+        { ...about, answer: "clear", at: new Date(at) },
+        key,
+      );
+      reach.told("run", true, at, { token, session: "s", up: thisMoment().up });
+    };
+    const compiled = compilePolicies([{ name: "rules.yaml", text: ALLOWED }]);
+    if (!compiled.ok) throw new Error("policy");
+    const reach = reachOf(compiled.document, { home, url: "x" }, () => now, [
+      key.publicKey,
+    ])!;
+    told(now);
+    expect(reach.standing("run", about)).toBe("clear");
+    const asked = now + 100;
+    now += 500;
+    reach.told("run", false);
+    now += 100;
+    told(asked);
+    expect(reach.standing("run", about)).toBe("none");
+    now += 1_500;
+    told(now);
+    expect(reach.standing("run", about)).toBe("clear");
+    // Every other change of the file leaves the signed answers in it.
+    reach.unanswered();
+    expect(reach.standing("run", about)).toBe("clear");
+    rmSync(home, { recursive: true, force: true });
+  });
+
   test("a clock set back doesn't make the answer younger", async () => {
     const { state, shell } = await pinned();
     state.down = true;
@@ -179,26 +240,15 @@ describe("what the control plane's own answer must be", () => {
 });
 
 describe("how long a kept answer stands", () => {
-  const about = {
-    workspace: "example",
-    environment: "dev",
-    project: null,
-    host: "h",
-    run: "r",
-    session: "s",
-    agent: "main",
-    policy: "p",
-    revision: "v",
-  };
   const at = 1_800_000_000_000;
   const token = signAnswer(
-    { ...about, answer: "clear", at: new Date(at) },
+    { ...ABOUT, answer: "clear", at: new Date(at) },
     key,
   );
   const standing = (kept: object, now: object) =>
     standingOf(
       { token, at, up: 50_000, ...kept },
-      { pins: [key.publicKey], about, now: { at, up: 50_000, ...now } },
+      { pins: [key.publicKey], about: ABOUT, now: { at, up: 50_000, ...now } },
     );
 
   test.each([
