@@ -46,7 +46,8 @@ export const replaceFile = (temporary: string, file: string) =>
   retryWhileOpen(() => renameSync(temporary, file));
 
 /**
- * The file's text, or null when there is none. Any other failure is thrown:
+ * The file's text, or null when there is none, nor can be, as its folder is a
+ * file (Windows says the same of both). Any other failure is thrown:
  * a file that can't be read isn't empty, and rewriting it as if it were
  * would lose what it holds.
  */
@@ -54,7 +55,8 @@ export function readIfThere(file: string, most = OPEN_MS): string | null {
   try {
     return retryWhileOpen(() => readFileSync(file, "utf8"), most);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw error;
   }
 }
