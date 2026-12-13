@@ -138,7 +138,33 @@ Each call that goes ahead this way is recorded in the run ledger as a `run.unrea
 
 When a request can't connect, or the access check takes longer than its 3 seconds, the hook opens a breaker for 10 seconds. While it is open, every request still goes to the server, with a 300 ms limit instead of its usual one, so calls in an outage aren't each slowed by a full time-out, and a server that answers still reports every stop and pause. Any answer closes the breaker. Other time-outs and 5xx answers block or pass only the call they happen on. The hook keeps the breaker, and when the server last said each run was or wasn't stopped, in `~/.nodrail/reach/`. The setup guard keeps every command an agent runs from writing there, by a wildcard too. A breaker more than 10 seconds ahead, or an answer from the future, is ignored.
 
-The residual risk: an agent that can cut the machine's network gets past exactly the entries marked `allow`, and nothing else. Usually that lasts at most 30 seconds after the server last answered for its run. These are local files, though: while the server can't be reached, code the agent wrote and runs, which the hook doesn't see, can rewrite them, and then its calls pass those entries for as long as the outage lasts, as [running the project's code trusts the agent with it](../../../sdk/docs/security-model.md). While the server answers within the breaker's 300 ms, a rewritten file changes nothing.
+The residual risk: an agent that can cut the machine's network gets past exactly the entries marked `allow`, and nothing else, for at most 30 seconds after the server last answered for its run. While the server answers within the breaker's 300 ms, every call is asked, and nothing on this machine changes its answer.
+
+### Signed answers
+
+The files in `~/.nodrail/reach/` are local, so code the agent wrote and runs, which the hook doesn't see, could rewrite them in an outage. To stop that, the server signs its answers and the project pins the workspace's keys. In an outage the hook then goes by a signed answer only:
+
+- **`nodrail apply` pins the keys** as `signing_keys` in `.nodrail/connect.json`, when the policy uses `unreachable: allow`. `nodrail plan` shows each by its fingerprint, and says `KEY CHANGED` when the server signs with a key the project never pinned. The setup guard keeps agents from writing the file.
+- **A signed answer counts for one thing:** this workspace, environment, project, machine credential, run, session, agent, policy and lock. It says `clear`, `stopped` or `paused`, and ends 30 seconds after the server looked. One for anything else, an altered one and an expired one count for nothing.
+- **A key nobody pinned is refused,** with the server up or not: the call is blocked, and the message says to check the key and run `nodrail apply`.
+- **The clocks must agree within 5 seconds.** The server's time is in the answer. The hook also measures its age by this machine's clock and by its uptime, and goes by the longest. If the two clocks are further apart, or the machine restarted, the age can't be told: the call is blocked in an outage, and the message says to set the clock.
+
+What can still be replayed, always for the same run, session, agent and machine:
+
+- A true `clear` answer, until its 30 seconds end. If someone stops the run in that time and the network is then cut, code that deletes the local note of the stop gets the rest of those seconds.
+- Up to 5 seconds more on a machine whose clock is behind the server's.
+- More than that only for code that may set the machine's clock, which takes an administrator: by holding it back and rewriting the local file, it can keep an old answer fresh.
+
+A server that signs nothing (an older one, or a self-hosted one without `SIGNING_SECRETS_KEY`) leaves two cases. A project that pins no key works as before, and `plan` says that a local file decides. A project that already pins one keeps it, and every connected call waits for the server in an outage.
+
+**Changing the key.** A workspace admin does it over the API, with a token that has `workspace:settings`:
+
+1. `POST /api/v1/signing-keys` makes the next key. It signs nothing yet.
+2. Run `nodrail apply` on each project's machines, which pins both keys.
+3. `POST /api/v1/signing-keys/<id>/activate` signs with the next key from then on, and retires the old one for good. A project that didn't apply in between has its calls blocked until it does.
+4. Run `nodrail apply` again, which unpins the old key.
+
+`DELETE /api/v1/signing-keys/<id>` gives up a next key before it signs, and `GET /api/v1/signing-keys` lists both. Each change is in Activity. If a key may have leaked, do all four steps at once: until a project unpins it, an answer signed with it still counts there. Archiving the workspace retires its keys.
 
 ## Commands
 
