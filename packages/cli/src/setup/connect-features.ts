@@ -5,7 +5,7 @@ import { neededFeatures } from "./server-features/index.ts";
 /**
  * Why this control plane can't be given the effective policy, or null: it
  * uses something the server must decide itself and the server doesn't list
- * in its `features`. Publishing it anyway would leave the hosts the server
+ * in its `features`, or reads something that never reaches a server. Publishing it anyway would leave the hosts the server
  * decides for with a gate it can't read.
  */
 export async function unservedFeature(
@@ -18,7 +18,13 @@ export async function unservedFeature(
   // The server is asked only when the policy needs something of it.
   if (!needed.length) return null;
   const listed = new Set((await live()).features ?? []);
-  return needed.find(({ feature }) => !listed.has(feature))?.refusal ?? null;
+  for (const each of needed) {
+    const said = listed.has(each.feature)
+      ? each.problem?.(compiled.document)
+      : each.refusal;
+    if (said) return said;
+  }
+  return null;
 }
 
 /** Who signs in and the live rules, or why this server can't take the policy. */

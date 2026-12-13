@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { submitContractEventInput } from "@/contracts/v1/contract-events";
 import { evidenceStatusQuery } from "@/contracts/v1/evidence";
+import { queryStatusQuery } from "@/contracts/v1/gate-query";
 import {
   reserveSharedInput,
   settleSharedInput,
@@ -118,6 +119,12 @@ export const runtimeOperations = [
       scope: "evidence:read",
       query: evidenceStatusQuery.omit({ environment: true }),
     },
+  ),
+  runtime(
+    "get",
+    "/queries/status",
+    "Count the steps a gate's requirement on a saved query reads, in the host's project",
+    { scope: "policy:read", query: queryStatusQuery },
   ),
   runtime("post", "/heartbeat", "Record an installation heartbeat", {
     scope: "heartbeat:write",

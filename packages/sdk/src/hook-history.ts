@@ -1,9 +1,14 @@
 // The runs a gate's saved queries read (engine level 10), for one hook
-// call: only the run files written inside the widest window any of them
-// asks for, read once, strictly. Node only.
+// call. Without a control plane: this clone's run files written inside the
+// widest window any of them asks for, read once, strictly. In a connected
+// project the control plane counts instead (hook-history-remote.ts), and
+// this ledger is never read for it. Node only.
 import { nonEmptyText } from "./actions.ts";
+import { remoteHistory } from "./hook-history-remote.ts";
+import type { HookPolicy } from "./hook-policy.ts";
+import type { Reach } from "./hook-unreachable.ts";
 import { ledgerDirectory, readRunsSince, type Environment } from "./ledger.ts";
-import { parseEvent } from "./local-hook.ts";
+import { parseEvent, type LocalHookOptions } from "./local-hook.ts";
 import { isAccountable, type PolicyDocument } from "./policies.ts";
 import { readsQueries, type HistoryReader } from "./query-requirement.ts";
 import { queryRuns } from "./step-reducer.ts";
@@ -41,12 +46,11 @@ export function historyReader(
 }
 
 /** The reader for a hook event, from the ledger of the folder it ran in. */
-export function hookHistory(
+function localHistory(
   stdin: string,
   document: PolicyDocument,
   env: Environment,
 ): HistoryReader | null {
-  if (!readsQueries(document)) return null;
   const cwd = nonEmptyText(parseEvent(stdin)?.cwd) ?? process.cwd();
   let ledger: string | null;
   try {
@@ -55,4 +59,30 @@ export function hookHistory(
     ledger = null;
   }
   return historyReader(document, ledger);
+}
+
+/**
+ * The reader for a hook event: the control plane's count in a connected
+ * project (`decide: cloud`), else this clone's ledger. Null when no gate
+ * reads a query.
+ */
+export async function hookHistory(
+  stdin: string,
+  options: LocalHookOptions,
+  input: {
+    env: Environment;
+    connected: HookPolicy | null;
+    reach: Reach | null;
+  },
+): Promise<HistoryReader | null> {
+  const { env, connected, reach } = input;
+  const { document } = options;
+  if (!readsQueries(document)) return null;
+  // Only `decide: cloud` has somewhere to ask, and then always a digest.
+  if (!connected?.evidence) return localHistory(stdin, document, env);
+  return remoteHistory(stdin, options, {
+    env,
+    config: { ...connected.evidence, policyDigest: connected.digest ?? "" },
+    reach,
+  });
 }

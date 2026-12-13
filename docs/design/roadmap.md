@@ -1,8 +1,6 @@
 # Roadmap: audit mode, failure policy, gates on history, admission
 
-**What is built.** M0 to M4 are built and merged, except the parts listed here. Each is also marked "Not built yet" where it is described.
-
-- The control plane doesn't decide a gate on a saved query (feature `gate.query`). Each machine's hook decides it (M3a).
+This roadmap tracks what shipped in M0 to M4 and the remaining acceptance gaps.
 
 Two performance targets are missed: the hook's time while the control plane can't answer (M2, item 1) and the cost of a run limit (M4, item 4). The measured times are beside each.
 
@@ -254,10 +252,11 @@ Two PRs, either order.
 - Rule file: `requires: [{ query: <name>, per: key.<name>, where: { count: { min: 1 } } }]`. `query` names a declared query. `per` binds the query's key filter to the current run's value of that key. `where` tests the query's measures.
 - Authority is fixed at `agent-reported`: the query reads receipts. The docs and `contracts explain` say so.
 - Engine level 10.
-- Protocol: feature `gate.query`. `apply` refuses to publish to a server without it. **Not built yet:** no server lists it, so each machine's hook decides the gate.
+- Protocol: feature `gate.query`. In a connected project the control plane counts the query over the project's steps, and without its count the gate holds. `apply` refuses to publish to a server without it.
+- Not yet: the impact preview (what a policy would have decided on past calls) doesn't read the count.
 - Declare-anything: Gate gains one more thing it can require, and that thing is the existing Read primitive. No field name or verdict word is built in.
 
-**Files.** `packages/sdk/src/policy-schema.ts`, `compile-runs.ts`, `step-query.ts` (a bounded, indexed read), `simulator.ts`, `run-hook.ts`; `apps/web/src/server/modules/steps` and `runtime` for the server side (not built yet); `packages/cli/src/contracts/explain.ts`.
+**Files.** `packages/sdk/src/policy-schema.ts`, `compile-runs.ts`, `step-query.ts` (a bounded, indexed read), `simulator.ts`, `run-hook.ts`; `hook-history-remote.ts`; `apps/web/src/server/modules/steps/gate-query.ts` for the server side; `packages/cli/src/contracts/explain.ts`.
 
 **Migration and compatibility.** Additive at engine 10.
 
@@ -269,7 +268,7 @@ Two PRs, either order.
 
 **Tests.** `policy test --cases` gains a `history:` list of runs. Cases: met, too old, wrong key, wrong verdict, count below the minimum.
 
-**e2e acceptance.** Scratch repo with a key `issue` from the branch. Session 1 on branch `ENG-1`: the reviewer subagent returns `ship`. Session 2, a new run on the same branch: `git push` is allowed. Session 3 on `ENG-2`: denied, and the reason names the query and the key. Repeat on Codex. Repeat connected, with the server answering (not built yet).
+**e2e acceptance.** Scratch repo with a key `issue` from the branch. Session 1 on branch `ENG-1`: the reviewer subagent returns `ship`. Session 2, a new run on the same branch: `git push` is allowed. Session 3 on `ENG-2`: denied, and the reason names the query and the key. Repeat on Codex. Repeat connected, on two machines, with the server answering.
 
 **Size.** M.
 

@@ -18,6 +18,7 @@ import {
 } from "../src/hook-unreachable.ts";
 import { MAX_MARKERS } from "../src/stop-markers.ts";
 import { compilePolicies } from "../src/yaml.ts";
+import { storeClock } from "./support/store-clock.ts";
 
 const STEPS = [
   "readFileSync",
@@ -55,6 +56,8 @@ function refuse(step: (typeof STEPS)[number], on: (path: string) => boolean) {
 }
 
 beforeEach(() => {
+  // What is tried again is timed by a clock the machine's load doesn't move.
+  storeClock();
   const before = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { ...before, value: "win32" });
   onTestFinished(() => {

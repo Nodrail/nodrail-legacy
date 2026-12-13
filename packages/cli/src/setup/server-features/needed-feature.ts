@@ -8,4 +8,6 @@ export type NeededFeature = {
   feature: string;
   needs(document: PolicyDocument): boolean;
   refusal: string;
+  /** Why even a server that lists `feature` can't do it for this policy, or null. */
+  problem?(document: PolicyDocument): string | null;
 };

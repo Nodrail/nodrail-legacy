@@ -968,6 +968,7 @@
     "GET /api/v1/runtime/evidence/status",
     "GET /api/v1/runtime/identity",
     "GET /api/v1/runtime/policy",
+    "GET /api/v1/runtime/queries/status",
     "GET /api/v1/runtime/receipt-contract",
     "GET /api/v1/session/csrf",
     "GET /api/v1/signing-keys",
