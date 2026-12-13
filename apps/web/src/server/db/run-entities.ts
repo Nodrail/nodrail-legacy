@@ -76,7 +76,7 @@ export class Run {
   /** The refused reports' digests, newest first: each marks the run once. */
   @Column({ type: "bigint", array: true, nullable: true })
   unrecordedItems!: string[] | null;
-  /** Its shared keys (`{"issue": "ENG-123"}`), as its hook last sent them. */
+  /** Its shared keys (`{"issue": "ENG-123"}`), each as its hook first sent it. */
   @Keys() keys!: Record<string, string>;
   @Fk(() => Environment, inWorkspace("environment_id"))
   environment!: Relation<Environment>;
@@ -104,6 +104,14 @@ export class Run {
   "run_steps_revision",
   `"revision" IS NULL OR ("revision" ~ '^sha256:[0-9a-f]{64}$' AND "finished_at" IS NOT NULL)`,
 )
+@Check(
+  "run_steps_keys",
+  `"keys" IS NULL OR ("finished_at" IS NOT NULL AND ${keysCheck})`,
+)
+@Check(
+  "run_steps_arrived",
+  `("arrived_at" IS NULL AND "undated" IS NULL) OR "finished_at" IS NOT NULL`,
+)
 export class RunStep {
   @Id() id!: string;
   @Uuid() workspaceId!: string;
@@ -123,6 +131,16 @@ export class RunStep {
    * what step queries group by as `revision`. Null when the hook sent none.
    */
   @OptionalText() revision!: string | null;
+  /**
+   * The shared keys it counts for (`step.keys`): its run's when it started,
+   * written once. Null when the hook sent none: it counts for no key.
+   */
+  @Column({ type: "jsonb", nullable: true })
+  keys!: Record<string, string> | null;
+  /** When its finish came: what retention counts from. */
+  @OptionalTime() arrivedAt!: Date | null;
+  /** True when nobody knows when it finished: it is in no time window. */
+  @Column({ type: "boolean", nullable: true }) undated!: boolean | null;
   @Fk(() => Run, inWorkspace("run_id")) run!: Relation<Run>;
   @Fk(() => Installation, inWorkspace("installation_id"))
   installation!: Relation<Installation>;

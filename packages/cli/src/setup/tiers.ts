@@ -15,6 +15,7 @@ import {
 import { parse } from "yaml";
 import { readProject, type ProposedProject } from "../project/project.ts";
 import { keyNeedNotes } from "../contracts/check-subjects.ts";
+import { keyOnlyNotes } from "../contracts/key-gates.ts";
 import { effectiveDocument } from "./accountable.ts";
 import { checkGateNotes } from "./check-gates.ts";
 import type { Runtime } from "./state.ts";
@@ -148,6 +149,7 @@ export function policyNotes(
   return [
     ...checkGateNotes(input, policy.text ?? "", runtime),
     ...keyNeedNotes(policy.text),
+    ...keyOnlyNotes(effectiveDocument(policy.text ?? "")),
     ...connectedQueryNotes(policy),
     ...tierNotes({
       manifest: (input.proposed ?? readProject(input.root)).manifest,

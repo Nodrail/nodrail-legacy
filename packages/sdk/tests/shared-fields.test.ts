@@ -464,7 +464,7 @@ function sinkFor(rules = CONTRACT_RULES) {
     sink.step(
       "run-1",
       event,
-      { message: body, via: "stop" },
+      { message: body, via: "stop", counts: {} },
       issue ? { issue } : null,
     );
     return event;

@@ -6,10 +6,7 @@ import {
   KEY_NAME,
   KEY_VALUE,
   MAX_KEY_REGEX,
-  sourceKind,
-  sourceRank,
   type ExtractedKey,
-  type KeyDeclaration,
   type KeyDeclarations,
   type KeyValues,
 } from "./keys.ts";
@@ -17,10 +14,9 @@ import type { RunEvent } from "./runs.ts";
 
 /**
  * A key's value for the run (`issue` = `ENG-123`) and the declared source
- * it came from, as written (`env:NODRAIL_ISSUE`). A source earlier in the
- * key's `from` replaces a value a later one gave; a value from the same or
- * a later source never does. One that differs is kept with `ignored`, as a
- * warning, and never used.
+ * it came from, as written (`env:NODRAIL_ISSUE`). The first one stands for
+ * the whole run, whatever source gives another later. One that differs is
+ * kept with `ignored`, as a warning, and never used.
  */
 export const runKeyEvent = z
   .object({
@@ -37,16 +33,17 @@ export const runKeyEvent = z
   .strict();
 export type RunKey = z.infer<typeof runKeyEvent>;
 
-/** A key's pinned value: its latest pin that wasn't ignored, or null. */
+/**
+ * A key's pinned value: its first pin that wasn't ignored, or null. Hooks
+ * before 0.18.0 could pin another later; that one is read as ignored.
+ */
 export function pinnedKey(
   events: readonly RunEvent[],
   name: string,
 ): ExtractedKey | null {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]!;
+  for (const event of events)
     if (event.type === "run.key" && event.name === name && !event.ignored)
       return { value: event.value, source: event.source };
-  }
   return null;
 }
 
@@ -55,22 +52,21 @@ export function pinnedKeys(events: readonly RunEvent[]): KeyValues {
   const found: KeyValues = {};
   for (const event of events)
     if (event.type === "run.key" && !event.ignored)
-      found[event.name] = event.value;
+      found[event.name] ??= event.value;
   return found;
 }
 
 /**
  * What the run records of a value a call found for a key, if anything. A
- * key with no value is pinned to it. A source ranked earlier in the key's
- * `from` replaces the pin once, even with the same value, so it stands as
- * that source gave it. From the same or a later source, the same value says
- * nothing, and a different one is recorded once as `ignored` (a warning a
- * person can read with `nodrail-policy runs show`), except from a branch:
- * a session that switches branch keeps its run, quietly.
+ * key with no value is pinned to it, for good. The same value then says
+ * nothing, and a different one, from any source, is recorded as `ignored`
+ * (a warning a person can read with `nodrail-policy runs show`): once, or
+ * at every dispatch whose brief gives it, since that dispatch's step counts
+ * for no value of the key (step-keys.ts).
  */
 export function pinKey(
   events: readonly RunEvent[],
-  { name, declaration }: { name: string; declaration: KeyDeclaration },
+  name: string,
   found: ExtractedKey | null,
   at: string,
 ): RunKey | null {
@@ -78,20 +74,16 @@ export function pinKey(
   const pinned = pinnedKey(events, name);
   const entry: RunKey = { type: "run.key", at, name, ...found };
   if (!pinned) return entry;
-  if (
-    sourceRank(declaration, found.source) <
-    sourceRank(declaration, pinned.source)
-  )
-    return entry;
   if (pinned.value === found.value) return null;
-  if (sourceKind(found.source) === "branch") return null;
-  const warned = events.some(
-    (event) =>
-      event.type === "run.key" &&
-      event.ignored &&
-      event.name === name &&
-      event.value === found.value,
-  );
+  const warned =
+    !found.source.startsWith("brief:") &&
+    events.some(
+      (event) =>
+        event.type === "run.key" &&
+        event.ignored &&
+        event.name === name &&
+        event.value === found.value,
+    );
   return warned ? null : { ...entry, ignored: true };
 }
 

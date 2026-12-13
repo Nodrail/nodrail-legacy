@@ -40,6 +40,8 @@ export function fakeApi(options: Options = {}) {
     ruleChanged: false,
     /** The live version is level 5: Cloud refuses to show it as a file. */
     notRenderable: false,
+    /** What a preview warns of. */
+    warnings: [] as { line: number; column: number; message: string }[],
   };
   const can = {
     read: true,
@@ -85,7 +87,7 @@ export function fakeApi(options: Options = {}) {
       status: 200,
       body: {
         issues: bad ? [{ line: 2, column: 3, message: "Unknown field" }] : [],
-        warnings: [],
+        warnings: state.warnings,
         policy_revision: state.revision,
         file_digest: `digest:${yaml.length}`,
         added: yaml === state.yaml ? [] : ["Delete issues"],

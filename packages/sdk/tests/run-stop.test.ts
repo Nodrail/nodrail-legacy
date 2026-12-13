@@ -21,7 +21,7 @@ import {
   record,
   runFile,
 } from "../src/ledger.ts";
-import { callDigest } from "../src/local-hook.ts";
+import { callDigest } from "../src/call-digest.ts";
 import { runEventSpan } from "../src/reporting-spans.ts";
 import { runHook } from "../src/run-hook.ts";
 import type { RunEvent } from "../src/runs.ts";

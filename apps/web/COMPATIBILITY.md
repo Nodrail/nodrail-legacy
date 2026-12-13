@@ -124,8 +124,7 @@ before locking a policy that uses the level.
 This server lists `gate.query` and answers
 `GET /api/v1/runtime/queries/status` for a host's own credential
 (`policy:read`): the count one requirement of the pinned policy reads, over
-the steps the hosts of that project sent in that environment. It needs no
-migration. In a project connected with `decide: cloud`, that count decides
+the steps the hosts of that project sent in that environment. In a project connected with `decide: cloud`, that count decides
 the gate, and the hook's own run ledger no longer does.
 
 | Hook                  | Server               | A gate on a saved query                                                                                                          |
@@ -144,14 +143,20 @@ the gate, and the hook's own run ledger no longer does.
 - **A step that arrives late counts from when it finished.** To a server that
   lists `gate.query`, the hook sends how many seconds ago a step finished
   (`age` on `POST /api/v1/runtime/steps`), as it sends it. The server takes
-  that from its own database's clock, so a step can only become older; an age
-  it can't read puts the step outside every window, and the step is kept. An
-  older hook sends no age: its steps count from when they arrive. Runs and
+  that from its own database's clock, so a step can only become older. When
+  nobody knows the age, the step is kept with the time it arrived, marked
+  `undated`, and is in no window. Findings are kept 90 days from the arrival,
+  whatever the age. An older hook sends no age: its steps count from when they arrive. Runs and
   reports show the same earlier time.
 - **The answer names its question.** It repeats the policy digest, gate,
   requirement and key value, and the hook takes no count that names another.
 - **Revoked machines' steps still count** until they leave the query's window:
   a credential is also revoked when it is rotated.
+- **When this server refused a report of a run, reviews have to be repeated**
+  (`runs.unrecorded_seq`, migration `RunGaps`, which must run before this
+  server). Only steps started after it count, in every run of the same key
+  value in the project. `unrecorded` in the answer says how many were left
+  out.
 - **The key must be `share: cloud`.** The CLI from this revision refuses to
   publish a gate whose query reads a key or a receipt field that stays on
   each machine: the server never has it, so the gate could never be met.
@@ -196,6 +201,48 @@ with `subject: key.<name>`, `max_age` or `count`.
 - The control plane now runs a key's `branch:` expression, over the branch in
   a CI token's `ref`, and its `pattern`, over a value a job states. Both are
   the ones checked against the grammar when the policy was published.
+
+## What a run's key and a step's keys are
+
+A run's key is fixed once set, and a step counts for the key it was made
+under. This server lists `step.keys`, and the migration `StepKeys` adds three
+nullable columns to `run_steps` (`keys`, `arrived_at` and `undated`).
+
+- **This changes how runs are grouped.** A run keeps the first value it was
+  given of each key, where the server before this one kept the latest. Runs,
+  sessions, spend, per-key run limits and steps all read that value. Values
+  already stored stay as they are.
+- **A finished step carries its own values** (`step_keys` on
+  `POST /api/v1/runtime/steps`), written once: when a finish replaces one
+  whose receipt couldn't be used, the step keeps only the values both name. A
+  gate's count reads only those. `uncounted` in the answer says how many steps of that value's runs
+  match the query and count for no value.
+
+| Hook                  | Server              | Steps and gates per key                                                                                                                                     |
+| --------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| This revision         | This revision       | Each step counts for its own values.                                                                                                                        |
+| This revision         | Without `step.keys` | The steps go without their values. If that server counts queries for gates, the hook holds a gate on a query per key and says to upgrade the server.        |
+| `@nodrail/sdk` 0.17.0 | This revision       | The step is kept with no values: it counts for no gate per key. Reports and `runs query --source cloud` group it under its run's value, as they did before. |
+
+- **Runs open during the upgrade whose key had changed** have two values: the
+  machine reads the first, and this server keeps the last one it was sent.
+  The steps such a run finishes after the upgrade count for neither, and
+  neither do its earlier ones, so a gate on the key holds. Start a new
+  session. Per-key run limits, spend and the run's own entry keep the value
+  this server has until the run ends.
+- **Run the migration before you deploy this server.** It only adds nullable
+  columns, then validates two checks while writes go on. The server before
+  this one runs on the new schema. If the migration stops halfway, run it
+  again.
+- **To roll back, deploy the old server and leave the schema.** Steps it
+  records have no values, so they count for no gate per key once you upgrade
+  again. Undoing the migration drops what the columns hold, so do it only
+  with no server running.
+- **An API client that records steps itself** must send `step_keys` for them
+  to count for a key.
+- **For later versions:** a hook refuses an answer with a field it doesn't
+  know. A new field in an answer needs its own feature name, and goes only to
+  hooks that can read it.
 
 ## Evidence pinned to a local producer
 
@@ -485,7 +532,7 @@ agents' account, checked for shape, not as an audit.
 A server from this revision answers `GET /api/v1/runtime/capabilities`
 (under the scopes that record a step) with the request features it reads
 beyond what every server since `@nodrail/sdk` 0.12.0 reads:
-`{ "features": ["run.keys", "receipt.checked", "decision.recorded", "gate.query"] }`.
+`{ "features": ["run.keys", "receipt.checked", "decision.recorded", "gate.query", "step.keys"] }`.
 `gate.query` says what the server counts, not how it reads a request: see
 "Gates on a saved query in a connected project" above. A connected hook's
 decision sender asks once an hour, keeps the answer beside its queue in
@@ -501,6 +548,7 @@ features) says nothing, so the queue waits for the next sender:
 | `decision.recorded` | Decisions without `recorded: false`, which such a server doesn't read.                                           |
 | `run.unanswered`    | No calls that went ahead unanswered. It is asked again first, once a send, so a server upgraded since gets them. |
 | `gate.query`        | Finished steps without how long ago they finished (`age`).                                                       |
+| `step.keys`         | Finished steps without the key values they count for (`step_keys`).                                              |
 
 A request the server refuses for its input (`INVALID_INPUT`) makes the
 sender forget the kept answer and ask again, once a send: when the server

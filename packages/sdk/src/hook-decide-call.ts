@@ -235,7 +235,7 @@ function wouldAllow(
             step: stepOf(parsed, options),
             events: readRun(place.directory, place.run),
           },
-          place.cwd,
+          place,
         )
       : judgeToolCall(event, quiet);
     return told(judged) === "allow";

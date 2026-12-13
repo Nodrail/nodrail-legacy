@@ -1,6 +1,6 @@
 import "server-only";
 import { onlyShared } from "@/server/modules/keys";
-import { fingerprint } from "@nodrail/sdk/protocol";
+import { fingerprint, MAX_STEP_AGE } from "@nodrail/sdk/protocol";
 import { fixedReading } from "@nodrail/sdk/receipts";
 import type { z } from "zod";
 import { runInput, stepInput } from "@/contracts/v1/runtime";
@@ -53,7 +53,7 @@ async function lockRun(context: RuntimeContext, key: string, keys: RunKeys) {
      VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (workspace_id, environment_id, installation_id, key) DO UPDATE
      SET last_activity_at = clock_timestamp(),
-         keys = runs.keys || EXCLUDED.keys
+         keys = EXCLUDED.keys || runs.keys
      RETURNING id`,
     [
       context.workspaceId,
@@ -77,7 +77,8 @@ async function linkRun(context: RuntimeContext, key: string, keys: RunKeys) {
   const scope = [workspaceId, environmentId, installationId, key];
   const find = async () => {
     const [row]: { id: string; known: boolean }[] = await manager.query(
-      `SELECT id, keys @> $5::jsonb AS known FROM nodrail.runs
+      `SELECT id, keys ?& ARRAY(SELECT jsonb_object_keys($5::jsonb)) AS known
+       FROM nodrail.runs
        WHERE workspace_id = $1 AND environment_id = $2 AND installation_id = $3
          AND key = $4`,
       [...scope, keys],
@@ -99,10 +100,11 @@ async function linkRun(context: RuntimeContext, key: string, keys: RunKeys) {
   }
   if (!found) throw new AppError("BUSY");
   const runId = found.id;
-  // A new value is written even if another call holds the row: it waits.
+  // A key keeps its first value. A new one is written even if another call
+  // holds the row: it waits.
   if (!found.known)
     await manager.query(
-      `UPDATE nodrail.runs SET keys = keys || $3::jsonb, last_activity_at = clock_timestamp()
+      `UPDATE nodrail.runs SET keys = $3::jsonb || keys, last_activity_at = clock_timestamp()
        WHERE workspace_id = $1 AND id = $2`,
       [workspaceId, runId, keys],
     );
@@ -311,19 +313,30 @@ const sameFinish = (first: Stored, read: Read) => {
   );
 };
 
-/** What a finish keeps: an older hook sends no age, so it finished just now. */
+/**
+ * What a finish keeps. An older hook sends no age, so it finished just now;
+ * the most there is means nobody knows, which is kept as such.
+ */
 const finishOf = (
-  { revision, age }: { revision?: string; age?: number },
+  { revision, age = 0 }: { revision?: string; age?: number },
   read: Read,
-) => ({ read, revision: revision ?? null, age: age ?? 0 });
+  keys: RunKeys | null,
+) => ({
+  read,
+  keys,
+  revision: revision ?? null,
+  ...(age >= MAX_STEP_AGE ? { age: 0, undated: true } : { age, undated: null }),
+});
 
 /**
  * Writes a finish: the first one, or one replacing a declared receipt that
  * wasn't usable (invalid or missing), so an agent whose hand-back was
  * refused can send it again. A usable finish is final. It finished `age`
  * seconds before now, by this database's clock; a start is stamped when it
- * arrives, so one that came as late is moved back with it. An UPDATE answers
- * with its rows and how many it changed.
+ * arrives, so one that came as late is moved back with it. It counts for the
+ * keys first sent with it, and of those only what a finish replacing it says
+ * too. An UPDATE answers with its rows and
+ * how many it changed.
  */
 async function writeFinish(
   context: RuntimeContext,
@@ -331,13 +344,19 @@ async function writeFinish(
   finish: ReturnType<typeof finishOf>,
   replace: boolean,
 ) {
-  const { read, revision, age } = finish;
+  const { read, keys, revision, age, undated } = finish;
   const [, written]: [unknown, number] = await context.manager.query(
     `UPDATE nodrail.run_steps
      SET finished_at = finish.at, finished_seq = ${nextSeq},
          started_at = CASE WHEN started_at > finish.at THEN finish.at
                            ELSE started_at END,
-         verdict = $4, receipt = $5::jsonb, revision = $6
+         verdict = $4, receipt = $5::jsonb, revision = $6,
+         keys = CASE WHEN keys IS NULL THEN $8::jsonb ELSE (
+           SELECT coalesce(jsonb_object_agg(kept.key, kept.value), '{}')
+           FROM jsonb_each(keys) kept
+           WHERE $8::jsonb -> kept.key = kept.value) END,
+         undated = $9,
+         arrived_at = clock_timestamp()
      FROM (SELECT clock_timestamp() - make_interval(secs => $7) AS at) finish
      WHERE workspace_id = $1 AND run_id = $2 AND step_key = $3
        AND ${
@@ -347,7 +366,15 @@ async function writeFinish(
                    OR receipt->>'stale' = 'true')`
            : "finished_at IS NULL"
        }`,
-    [...where, read.verdict, JSON.stringify(read.receipt), revision, age],
+    [
+      ...where,
+      read.verdict,
+      JSON.stringify(read.receipt),
+      revision,
+      age,
+      keys,
+      undated,
+    ],
   );
   return written > 0;
 }
@@ -425,7 +452,10 @@ async function storeStep(
     input.via ?? "stop",
   );
   // Only the first finish writes; a repeat, even a concurrent one, compares.
-  const finish = finishOf(input, read);
+  const keys = input.step_keys
+    ? await onlyShared(context, input.step_keys)
+    : null;
+  const finish = finishOf(input, read, keys);
   let written =
     !current.finished_at && (await writeFinish(context, where, finish, false));
   if (!written) {

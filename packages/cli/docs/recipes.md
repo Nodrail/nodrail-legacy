@@ -43,7 +43,8 @@ the links.
 Nodrail doesn't know what a ticket is. Declare a key and say where its value
 comes from, in order: here a `TICKET` variable a person sets, then the
 `ticket` field of a subagent's brief, then the branch (`feat/OPS-42-login`
-gives `OPS-42`). Each run pins the value it finds in its ledger.
+gives `OPS-42`). Each run pins the value it finds in its ledger. A value only
+a brief gave groups the run, but [meets no gate](objects/keys.md#how-it-is-enforced).
 
 ```yaml contracts
 nodrail.yaml:
@@ -345,7 +346,8 @@ See [Contracts in a rule file](../../sdk/docs/contracts.md#contracts-in-a-rule-f
 
 A gate can ask a saved query, so it reads every run and not only the current
 one. Here a push waits until the reviewer has said `ship`
-for the branch's ticket in the last week, whichever session asked.
+for the branch's ticket in the last week, whichever session asked, and has
+said it in this session for the code as it is now.
 
 ```yaml contracts
 nodrail.yaml:
@@ -387,13 +389,21 @@ policy:
     command: { prefix: git push }
     requires:
       - { query: shipped, per: key.ticket, where: { count: { min: 1 } } }
+      - { agent: reviewer, verdict: ship, subject: revision }
     otherwise: deny
 ```
 
-The query counts reviews of the ticket, not of the latest change: a `ship`
-from before your last edit still counts. To ask for a review of the work as it
-is now, require `{ agent: reviewer, verdict: ship }` instead, which the next
-change closes again, or require both. A receipt is what the agent reported,
+One session covers one ticket: its key is fixed by the branch it starts on.
+After `git switch` to another ticket's branch the gate holds, and says to start
+a new session there. A lead that works on several tickets needs one session for
+each. See [how a key works](objects/keys.md#how-it-is-enforced).
+
+Keep both requirements. The query counts reviews of the ticket, not of the
+code: a `ship` from before your last edit still counts, and so does one for
+other code of the same ticket. The second requirement closes again at the next
+change. `nodrail plan` notes a gate that reads a key and nothing about the
+code. Switch branches in a call of its own, not in the one that pushes.
+A receipt is what the agent reported,
 and only this machine's runs are read. In a project connected with
 `decide: cloud`, give the key `share: cloud`: the control plane then counts
 the runs of every machine of the project. Put `required_engine_version: 13` in

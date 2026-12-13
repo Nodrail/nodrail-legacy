@@ -5,11 +5,13 @@ import { gateQuery } from "./gate-query";
 import { limitCalls } from "./limit-calls";
 import { limitRetryAfter } from "./limit-retry-after";
 import { runUnanswered } from "./run-unanswered";
+import { stepKeys } from "./step-keys";
 import type { PendingFeature } from "./pending-feature";
 
 /** One file each, so each is implemented and turned on by itself. */
 export const PENDING_FEATURES: readonly PendingFeature[] = [
   gateQuery,
+  stepKeys,
   limitCalls,
   evidenceKeyed,
   limitRetryAfter,

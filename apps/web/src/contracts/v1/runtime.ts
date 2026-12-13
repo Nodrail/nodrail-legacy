@@ -117,8 +117,8 @@ export const stepInput = z
     /**
      * How long ago the step finished, in seconds, when the hook sent it
      * (`gate.query`): it may have waited for a connection. It only makes a
-     * step older. One that can't be read makes it too old for any window,
-     * and the step is still kept.
+     * step older. The most there is says it isn't known, as does one that
+     * can't be read: the step is kept, and is in no time window.
      */
     age: z
       .number()
@@ -127,8 +127,16 @@ export const stepInput = z
       .max(MAX_STEP_AGE)
       .optional()
       .catch(MAX_STEP_AGE),
+    /**
+     * The shared key values the finished step counts for (`step.keys`): its
+     * run's when it started. Not sent, it counts for none.
+     */
+    step_keys: runKeys.optional(),
   })
   .strict()
+  .refine((input) => input.event === "finished" || !input.step_keys, {
+    path: ["step_keys"],
+  })
   .refine((input) => input.event === "finished" || input.age === undefined, {
     path: ["age"],
   })

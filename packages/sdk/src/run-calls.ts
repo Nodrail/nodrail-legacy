@@ -6,10 +6,9 @@ import { nonEmptyText } from "./actions.ts";
 import { reservationsFor } from "./budget-ledger.ts";
 import { record } from "./ledger.ts";
 import { isChange } from "./changes.ts";
+import { callDigest, inputDigest } from "./call-digest.ts";
 import {
-  callDigest,
   callerOf,
-  inputDigest,
   type judgeToolCall,
   type LocalHookOptions,
 } from "./local-hook.ts";

@@ -28,6 +28,13 @@ export type ReportStep = {
   agent: string;
   startedAt: Date | null;
   finishedAt: Date | null;
+  /**
+   * Where it started and finished among its run's events, as recorded: what
+   * came first is read here, since a run that arrived late has its starts
+   * dated by when they came.
+   */
+  startedSeq: number | null;
+  finishedSeq: number | null;
   verdict: string | null;
   /** What the receipt said it spent, when it said. */
   usd?: number | null;
@@ -39,6 +46,8 @@ export type ReportAction = {
   runId: string;
   decidedBy: "server" | "host";
   at: Date;
+  /** Its place among its run's events. */
+  seq: number;
   /** The step's agent, or `main` outside any step. */
   agent: string;
   descriptor: Descriptor;
@@ -59,11 +68,11 @@ export type ReportInput = {
   budgets: PolicyBudget[];
 };
 
-const time = (date: Date | null) => date?.getTime() ?? Number.NaN;
+const place = (seq: number | null) => seq ?? Number.NaN;
 const lower = (value: string | null) => value?.toLowerCase() ?? null;
 
-/** Oldest first; ties keep the order the database gave. */
-const byTime = <T>(items: T[], at: (item: T) => number) =>
+/** Earliest first; ties keep the order the database gave. */
+const inOrder = <T>(items: T[], at: (item: T) => number) =>
   items.toSorted((a, b) => at(a) - at(b));
 
 function groupBy<T>(items: T[], key: (item: T) => string) {
@@ -130,7 +139,7 @@ function gateReport(gate: PolicyGate, actions: ReportAction[]): GateReportDto {
   const covered = actions.filter((action) => covers(gate, action));
   const held = covered.filter((action) => heldBy(action, "gate", gate.id));
   const firsts = [...groupBy(covered, (action) => action.runId).values()].map(
-    (inRun) => byTime(inRun, (action) => time(action.at))[0],
+    (inRun) => inOrder(inRun, (action) => action.seq)[0],
   );
   const clean = firsts.filter(
     (action) => action && !heldBy(action, "gate", gate.id),
@@ -175,7 +184,8 @@ function budgetReport(
   };
 }
 
-const lastWork = (step: ReportStep) => time(step.finishedAt ?? step.startedAt);
+const lastWork = (step: ReportStep) =>
+  place(step.finishedSeq ?? step.startedSeq);
 
 /**
  * Started again after a check sent the work back: since this agent's previous
@@ -187,7 +197,7 @@ function isBackStep(
   inRun: ReportStep[],
   rules: Requirements,
 ) {
-  const start = time(step.startedAt);
+  const start = place(step.startedSeq);
   const previous = inRun
     .filter((other) => other.agent === step.agent && other !== step)
     .map(lastWork)
@@ -198,8 +208,8 @@ function isBackStep(
     (other) =>
       other.agent !== step.agent &&
       rules.accepted.has(other.agent) &&
-      time(other.finishedAt) > from &&
-      time(other.finishedAt) < start &&
+      place(other.finishedSeq) > from &&
+      place(other.finishedSeq) < start &&
       !isAccepted(rules, other.agent, other.verdict),
   );
 }
@@ -208,10 +218,10 @@ function isBackStep(
 function workTimes(steps: ReportStep[], actions: ReportAction[]) {
   return [
     ...steps.flatMap((step) => [
-      { agent: step.agent, at: time(step.startedAt) },
-      { agent: step.agent, at: time(step.finishedAt) },
+      { agent: step.agent, at: place(step.startedSeq) },
+      { agent: step.agent, at: place(step.finishedSeq) },
     ]),
-    ...actions.map((action) => ({ agent: action.agent, at: time(action.at) })),
+    ...actions.map((action) => ({ agent: action.agent, at: action.seq })),
   ].filter(({ at }) => Number.isFinite(at));
 }
 
@@ -223,10 +233,10 @@ type RunRows = { steps: ReportStep[]; work: { agent: string; at: number }[] };
  */
 function isContradicted(pass: ReportStep, run: RunRows, rules: Requirements) {
   if (!isAccepted(rules, pass.agent, pass.verdict)) return false;
-  const from = time(pass.finishedAt);
+  const from = place(pass.finishedSeq);
   const builders = rules.since.get(pass.agent) ?? new Set<string>();
   return run.steps.some((later) => {
-    const to = time(later.finishedAt);
+    const to = place(later.finishedSeq);
     if (later.agent !== pass.agent || !(to > from)) return false;
     if (later.verdict === null || isAccepted(rules, later.agent, later.verdict))
       return false;
@@ -308,11 +318,11 @@ function reworkLoops(inRun: ReportStep[], rules: Requirements) {
         step.verdict !== null &&
         !isAccepted(rules, step.agent, step.verdict),
     )
-    .map((step) => time(step.finishedAt));
-  const starts = byTime(
+    .map((step) => place(step.finishedSeq));
+  const starts = inOrder(
     inRun.filter((step) => builders.has(step.agent) && step.startedAt),
-    (step) => time(step.startedAt),
-  ).map((step) => time(step.startedAt));
+    (step) => place(step.startedSeq),
+  ).map((step) => place(step.startedSeq));
   return starts.filter((start, index) => {
     const from = index ? (starts[index - 1] ?? -Infinity) : -Infinity;
     return failures.some((at) => at > from && at < start);
@@ -332,7 +342,7 @@ function checkReports(
     .map(([agent, own]) => {
       const runs = [...groupBy(own, (step) => step.runId).values()].map(
         (inRun) =>
-          byTime(inRun, (step) => time(step.finishedAt)).map((step) =>
+          inOrder(inRun, (step) => place(step.finishedSeq)).map((step) =>
             isAccepted(rules, agent, step.verdict),
           ),
       );

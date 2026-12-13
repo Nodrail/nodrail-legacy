@@ -40,8 +40,8 @@ export async function installationPerson(
 
 /**
  * The note's row, refreshed at most every half minute so a busy session
- * doesn't rewrite it on every call, but at once when its run or a key's
- * value changed. A session's calls come together, and each holds what it
+ * doesn't rewrite it on every call, but at once when its run changed or it
+ * names a key it hadn't (a key keeps its first value). A session's calls come together, and each holds what it
  * wrote until it is answered: one that only has the time to refresh leaves
  * it to the call that is at it, and an update that changes nothing isn't
  * made, as it would hold the row too.
@@ -54,7 +54,7 @@ async function noteRow(
   const mine =
     "s.workspace_id = $1 AND s.environment_id = $2 AND s.session_ref = $3 AND s.run_ref = $4";
   const changed =
-    "(($5::uuid IS NOT NULL AND s.run_id IS DISTINCT FROM $5::uuid) OR NOT s.keys @> $6::jsonb)";
+    "(($5::uuid IS NOT NULL AND s.run_id IS DISTINCT FROM $5::uuid) OR NOT s.keys ?& ARRAY(SELECT jsonb_object_keys($6::jsonb)))";
   const old = "s.last_seen_at < clock_timestamp() - interval '30 seconds'";
   const said = [...row, where.runId, keys];
   const [noted]: { due: boolean }[] = await manager.query(
@@ -78,7 +78,7 @@ async function noteRow(
     `UPDATE nodrail.run_sessions s
      SET last_seen_at = clock_timestamp(),
          run_id = coalesce($5::uuid, s.run_id),
-         keys = s.keys || $6::jsonb
+         keys = $6::jsonb || s.keys
      WHERE ${mine} AND (${changed} OR s.id IN (
        SELECT s.id FROM nodrail.run_sessions s WHERE ${mine} AND ${old}
        FOR UPDATE SKIP LOCKED))`,
@@ -109,7 +109,9 @@ export async function noteSessionRef(
 
 /**
  * The connected access check's note: the run's raw key (hashed here, never
- * kept) and the session's hash, for this installation's run.
+ * kept) and the session's hash, for this installation's run. Answers the
+ * keys named with the run's values: each is the first one it was given,
+ * which is what limits count by, whatever the hook names now.
  */
 export async function noteSession(
   context: RuntimeContext,
@@ -119,11 +121,30 @@ export async function noteSession(
     keys = {},
   }: { run: string; session: string; keys?: Record<string, string> },
 ) {
-  const [found]: { id: string }[] = await context.manager.query(
-    `SELECT id FROM nodrail.runs
-     WHERE workspace_id = $1 AND environment_id = $2 AND installation_id = $3
-       AND key = $4`,
-    [context.workspaceId, context.environmentId, context.installationId, run],
+  const runRef = runRefOf(run);
+  const scope = [
+    context.workspaceId,
+    context.environmentId,
+    context.installationId,
+  ];
+  const [found]: {
+    id: string | null;
+    run_keys: Record<string, string> | null;
+    session_keys: Record<string, string> | null;
+  }[] = await context.manager.query(
+    `SELECT r.id, r.keys AS run_keys, s.keys AS session_keys
+     FROM (SELECT 1) one
+     LEFT JOIN nodrail.runs r
+       ON r.workspace_id = $1 AND r.environment_id = $2
+      AND r.installation_id = $3 AND r.key = $4
+     LEFT JOIN nodrail.run_sessions s
+       ON s.workspace_id = $1 AND s.environment_id = $2
+      AND s.installation_id = $3 AND s.run_ref = $5 AND s.session_ref = $6`,
+    [...scope, run, runRef, session],
+  );
+  const first = { ...found?.session_keys, ...found?.run_keys };
+  const fixed = Object.fromEntries(
+    Object.entries(keys).map(([name, value]) => [name, first[name] ?? value]),
   );
   await noteSessionRef(
     {
@@ -135,6 +156,7 @@ export async function noteSession(
       projectId: context.enrollmentProjectId ?? null,
       runId: found?.id ?? null,
     },
-    { runRef: runRefOf(run), session, keys },
+    { runRef, session, keys: fixed },
   );
+  return fixed;
 }

@@ -124,26 +124,38 @@ function ledgerOf(recipe: Recipe) {
     value: "SAMPLE-1",
     source: "env:SAMPLE",
   }));
-  const step = (agent: string, extra: object) => ({
-    type: "step.finished",
-    step: `s${agent}`,
-    agent,
-    at,
-    verdict: null,
-    findings: [],
-    usage: { tokens: 10, usd: 0.5 },
-    ...extra,
-  });
+  const step = (agent: string, extra: object) => [
+    {
+      type: "action",
+      step: null,
+      agent: "main",
+      at,
+      tool: "claude-code",
+      operation: "agent",
+      outcome: "allow",
+    },
+    { type: "step.started", step: `s${agent}`, agent, at },
+    {
+      type: "step.finished",
+      step: `s${agent}`,
+      agent,
+      at,
+      verdict: null,
+      findings: [],
+      usage: { tokens: 10, usd: 0.5 },
+      ...extra,
+    },
+  ];
   const events = (recipe.resources ?? [])
     .filter((resource) => resource.kind === "Agent")
     .flatMap(({ metadata: { name }, spec = {} }) => {
       const receipt = spec.receipt && manifest.receipts?.[spec.receipt];
-      if (!receipt) return [step(name, {})];
+      if (!receipt) return step(name, {});
       const { properties } = manifest.shapes![receipt.shape]!;
       const said = Object.keys(properties).find(
         (each) => properties[each]!.role === "verdict",
       );
-      return valuesOf(properties).map((value) =>
+      return valuesOf(properties).flatMap((value) =>
         step(name, {
           verdict: said ? value[said] : null,
           receipt: {
@@ -362,6 +374,11 @@ test.each(gated)(
           });
         } else {
           const child = { agent_id: `a-${++calls}`, agent_type: need.agent };
+          await event({
+            hook_event_name: "PreToolUse",
+            tool_name: "Agent",
+            tool_input: { subagent_type: need.agent, prompt: "Review." },
+          });
           await event({ hook_event_name: "SubagentStart", ...child });
           await event({
             hook_event_name: "SubagentStop",

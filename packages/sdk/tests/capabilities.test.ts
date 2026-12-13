@@ -28,9 +28,11 @@ import {
   decisionFolder,
 } from "../src/decision-destination";
 import { sendDecisionQueue } from "../src/decision-sender";
+import { stepAge } from "../src/decision-steps";
 import {
   CONTROL_PLANE_FEATURES,
   GATE_QUERY_FEATURE,
+  STEP_KEYS_FEATURE,
   MAX_STEP_AGE,
 } from "../src/protocol";
 import { enqueue, readStatus } from "../src/telemetry";
@@ -98,17 +100,21 @@ function setup() {
     decide();
   };
   /** A step that finished at a time, and has waited in the queue since. */
-  const finish = (at: Date) => {
+  const finish = (at: Date, counts: Record<string, string> = {}) => {
     next += 1;
-    sink.step("acme/feat/ENG-7", {
-      type: "step.finished",
-      step: `s${next}`,
-      agent: "qa",
-      at: at.toISOString(),
-      verdict: "pass",
-      findings: [],
-      usage: {},
-    });
+    sink.step(
+      "acme/feat/ENG-7",
+      {
+        type: "step.finished",
+        step: `s${next}`,
+        agent: "qa",
+        at: at.toISOString(),
+        verdict: "pass",
+        findings: [],
+        usage: {},
+      },
+      { message: null, via: "stop", counts },
+    );
   };
   const decide = () => {
     next += 1;
@@ -157,6 +163,7 @@ type Seen = {
   issue: unknown;
   recorded?: unknown;
   age?: unknown;
+  counts?: unknown;
 };
 
 type Run = { keys?: { issue?: string } };
@@ -201,11 +208,9 @@ function controlPlane(features: string[] | null, status = 200) {
         path,
         issue: (body.run as Run | undefined)?.keys?.issue,
         ...("age" in body ? { age: body.age } : {}),
+        ...("step_keys" in body ? { counts: body.step_keys } : {}),
       });
-      if (
-        (!keys && body.run?.keys) ||
-        (!features?.includes("gate.query") && "age" in body)
-      )
+      if ((!keys && body.run?.keys) || unread(body, features))
         return Response.json(
           { error: { code: "INVALID_INPUT", message: "Unrecognized key" } },
           { status: 422 },
@@ -215,6 +220,15 @@ function controlPlane(features: string[] | null, status = 200) {
   }) as unknown as typeof fetch;
   return { seen, send, asked: () => asked };
 }
+
+/** A step's field for a feature the control plane doesn't list. */
+const unread = (body: object, features: string[] | null) =>
+  (
+    [
+      ["gate.query", "age"],
+      ["step.keys", "step_keys"],
+    ] as const
+  ).some(([feature, field]) => !features?.includes(feature) && field in body);
 
 describe("how long ago a step finished", () => {
   const HOUR = 60 * 60 * 1000;
@@ -263,6 +277,45 @@ describe("how long ago a step finished", () => {
     expect(finished).toBeTypeOf("string");
     writeFileSync(queue, `${JSON.stringify(older)}\n`);
     expect(await ages(project)).toEqual([MAX_STEP_AGE]);
+  });
+});
+
+test("a step's age is rounded up to whole seconds, so it never reads newer", () => {
+  const now = Date.parse("2026-12-12T10:00:00.000Z");
+  const aged = (ms: number) =>
+    stepAge(
+      { type: "step", item: {}, finished: new Date(now - ms).toISOString() },
+      now,
+    );
+  expect([0, 1, 1_000, 1_001].map(aged)).toEqual([0, 1, 1, 2]);
+});
+
+describe("the keys a finished step counts for", () => {
+  const counts = async (features: string[]) => {
+    const { file, folder, work, finish } = setup();
+    const plane = controlPlane(features);
+    work();
+    finish(new Date(), { issue: "ENG-7" });
+    finish(new Date());
+    await sendDecisionQueue(folder, file, env, plane.send);
+    expect(readStatus(folder)).toMatchObject({ rejected: 0 });
+    return plane.seen
+      .filter(({ path }) => path.endsWith("/steps"))
+      .map((s) => ("counts" in s ? s.counts : "none said"));
+  };
+
+  test("are said with its finish, none of them too", async () => {
+    expect(
+      await counts([...CONTROL_PLANE_FEATURES, STEP_KEYS_FEATURE]),
+    ).toEqual(["none said", { issue: "ENG-7" }, {}]);
+  });
+
+  test("are never said to a control plane without step.keys", async () => {
+    expect(await counts([...CONTROL_PLANE_FEATURES])).toEqual([
+      "none said",
+      "none said",
+      "none said",
+    ]);
   });
 });
 

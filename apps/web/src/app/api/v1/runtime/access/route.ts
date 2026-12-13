@@ -238,9 +238,12 @@ async function runAnswer(
   },
 ) {
   const { call, ...admission } = pinned;
-  const keys = await onlyShared(context, sent);
+  const named = await onlyShared(context, sent);
   await context.time?.bound(context.manager);
-  if (run && session) await noteSession(context, { run, session, keys });
+  const keys =
+    run && session
+      ? await noteSession(context, { run, session, keys: named })
+      : named;
   const stopped = run === undefined ? undefined : await runStop(context, run);
   // A stopped run, like a paused agent, is denied anyway: it takes no slot.
   const coordinated = await coordinateRun(

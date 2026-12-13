@@ -188,7 +188,7 @@ async function runRetention() {
          WHERE id IN (
            SELECT id FROM nodrail.run_steps
            WHERE receipt ? 'findings'
-             AND ${olderThan("coalesce(finished_at, started_at)", CONTENT_DAYS)}
+             AND ${olderThan("coalesce(arrived_at, finished_at, started_at)", CONTENT_DAYS)}
            LIMIT ${BATCH})`,
       ),
       runs: await expireRuns(manager),

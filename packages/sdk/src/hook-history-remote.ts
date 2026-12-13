@@ -16,7 +16,7 @@ import {
   type LocalHookOptions,
 } from "./local-hook.ts";
 import { isAccountable, keysOf } from "./policies.ts";
-import { GATE_QUERY_FEATURE } from "./protocol.ts";
+import { GATE_QUERY_FEATURE, STEP_KEYS_FEATURE } from "./protocol.ts";
 import {
   bindQuery,
   countedAnswer,
@@ -30,7 +30,7 @@ import {
 import { runPlacement, type Environment } from "./run-key.ts";
 import type { RunEvent } from "./runs.ts";
 import type { QueryAnswer, StepQuery } from "./step-query.ts";
-import { BodyTimeout, jsonWithin } from "./timed-body.ts";
+import { BodyTimeout, timeLimit } from "./timed-body.ts";
 
 /** With evidence, which is asked at the same time, inside the hook's deadline. */
 export const QUERY_TIMEOUT_MS = 3_000;
@@ -51,6 +51,8 @@ const reply = z.union([
   z.strictObject({
     asked,
     values: z.record(z.string(), z.number().nullable()),
+    uncounted: z.number().int().min(0).optional(),
+    unrecorded: z.number().int().min(0).optional(),
   }),
   z.strictObject({ asked, values: z.null(), problem: z.string() }),
 ]);
@@ -75,9 +77,13 @@ type Asked = {
 type Config = RemoteConfig & { policyDigest: string };
 
 /** Why a refusal isn't an answer, in words for the agent. */
-async function refused(response: Response, left: number) {
+async function refused(
+  response: Response,
+  within: ReturnType<typeof timeLimit>,
+) {
   const parsed = refusal.safeParse(
-    await jsonWithin(response, left).catch(() => null),
+    // Refused whatever its body says: one that can't be read only says less.
+    await within.json(response).catch(() => null),
   );
   if (response.status === 401 || response.status === 403)
     return "the control plane refused this machine's credential; run nodrail apply";
@@ -105,9 +111,7 @@ async function fetchAnswer(
     workspace_revision: config.workspaceRevision,
     ...(value === null ? {} : { value }),
   });
-  const timeoutMs = config.timeoutMs ?? QUERY_TIMEOUT_MS;
-  const until = performance.now() + timeoutMs;
-  const left = () => until - performance.now();
+  const within = timeLimit(config.timeoutMs ?? QUERY_TIMEOUT_MS);
   try {
     const response = await ask(
       reach,
@@ -121,10 +125,10 @@ async function fetchAnswer(
             signal,
           },
         ),
-      { timeoutMs },
+      { timeoutMs: within.left() },
     );
-    if (!response.ok) return await refused(response, left());
-    const answer = reply.parse(await jsonWithin(response, left()));
+    if (!response.ok) return await refused(response, within);
+    const answer = reply.parse(await within.json(response));
     if (!isDeepStrictEqual(answer.asked, { ...of, value }))
       return "the control plane answered another question; retry";
     if (answer.values === null)
@@ -132,7 +136,12 @@ async function fetchAnswer(
         uncountedReasons[answer.problem as Uncounted] ??
         "the control plane couldn't count it"
       );
-    return countedAnswer(need.read, answer.values);
+    // Without `step.keys` it counts a step for its run's value, whatever the
+    // step was started under.
+    const keyed = value !== null || Object.keys(need.read.keys ?? {}).length;
+    if (keyed && answer.uncounted === undefined)
+      return `this control plane doesn't count steps by their own key (it doesn't list ${STEP_KEYS_FEATURE}); upgrade it`;
+    return countedAnswer(need.read, answer.values, answer);
   } catch (error) {
     if (error instanceof BodyTimeout)
       return new Unanswered("it timed out").message;

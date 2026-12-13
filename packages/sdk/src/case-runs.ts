@@ -72,6 +72,28 @@ type CaseHistory = NonNullable<
   z.output<z.ZodObject<typeof caseRun>>["history"]
 >;
 
+/**
+ * Each step as a run records one: its dispatch first, without which a step
+ * counts for no key (step-keys.ts). The case writes only the steps.
+ */
+const dispatched = (events: readonly RunEvent[]): RunEvent[] =>
+  events.flatMap((event): RunEvent[] =>
+    event.type === "step.started"
+      ? [
+          {
+            type: "action",
+            step: null,
+            agent: "main",
+            at: event.at,
+            tool: "claude-code",
+            operation: "agent",
+            outcome: "allow",
+          },
+          event,
+        ]
+      : [event],
+  );
+
 /** The earlier runs as a reader of saved queries, as the hook's ledger would answer. */
 export function caseHistory(
   history: CaseHistory | undefined,
@@ -81,8 +103,9 @@ export function caseHistory(
     const at = new Date(now.getTime() - sinceMs(item.ago)).toISOString();
     return {
       run: `history-${index + 1}`,
-      events: toRunContext(item.run, undefined, { keys: item.keys, at })!
-        .events,
+      events: dispatched(
+        toRunContext(item.run, undefined, { keys: item.keys, at })!.events,
+      ),
     };
   });
   return { answer: (query, at) => queryRuns(runs, query, { now: at }) };

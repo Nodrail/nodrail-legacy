@@ -284,37 +284,25 @@ describe("extracting a value: the first source in order that yields one", () => 
 
 describe("pinning a value in the run", () => {
   const pin = (events: RunEvent[], value: string, source: string) =>
-    pinKey(
-      events,
-      { name: "issue", declaration: ISSUE },
-      { value, source },
-      AT,
-    );
+    pinKey(events, "issue", { value, source }, AT);
 
   test("the first value pins; the same one again records nothing", () => {
     const first = pin([], "ENG-1", "branch:([A-Z][A-Z0-9]+-\\d+)")!;
     expect(first).toMatchObject({ type: "run.key", name: "issue" });
     expect(pin([first], "ENG-1", "branch:([A-Z][A-Z0-9]+-\\d+)")).toBeNull();
-    expect(
-      pinKey([], { name: "issue", declaration: ISSUE }, null, AT),
-    ).toBeNull();
+    expect(pinKey([], "issue", null, AT)).toBeNull();
   });
 
-  test("an earlier source replaces once; the same or a later one is ignored once", () => {
+  test("the first value stands; another is ignored, once or at each dispatch", () => {
     const branch = pin([], "ENG-1", "branch:([A-Z][A-Z0-9]+-\\d+)")!;
-    const brief = pin([branch], "ENG-2", "brief:issue")!;
-    expect(brief.ignored).toBeUndefined();
-    expect(pinnedKey([branch, brief], "issue")?.value).toBe("ENG-2");
-    const later = pin([branch, brief], "ENG-3", "brief:issue")!;
-    expect(later.ignored).toBe(true);
-    expect(pin([branch, brief, later], "ENG-3", "brief:issue")).toBeNull();
-    expect(pinnedKey([branch, brief, later], "issue")?.value).toBe("ENG-2");
-    // A branch that changed says nothing: the session keeps its run.
-    expect(pin([branch], "ENG-9", "branch:([A-Z][A-Z0-9]+-\\d+)")).toBeNull();
-    // An env value outranks a brief one.
-    const env = pin([branch, brief], "OPS-1", "env:NODRAIL_ISSUE")!;
-    expect(env.ignored).toBeUndefined();
-    expect(pinnedKeys([branch, brief, env])).toEqual({ issue: "OPS-1" });
+    const env = pin([branch], "OPS-1", "env:NODRAIL_ISSUE")!;
+    expect(env.ignored).toBe(true);
+    expect(pin([branch, env], "OPS-1", "env:NODRAIL_ISSUE")).toBeNull();
+    const brief = pin([branch, env], "ENG-2", "brief:issue")!;
+    expect(brief.ignored).toBe(true);
+    // Each dispatch that names another value says so for its own step.
+    expect(pin([branch, env, brief], "ENG-2", "brief:issue")).toEqual(brief);
+    expect(pinnedKeys([branch, env, brief])).toEqual({ issue: "ENG-1" });
   });
 
   test("the ledger takes only valid names and values", () => {
@@ -517,7 +505,7 @@ describe("through the hook", { timeout: 60_000 }, () => {
     expect(s.keys()).toEqual([]);
   });
 
-  test("the branch pins the run, the first brief replaces it, a later one is ignored", async () => {
+  test("the branch pins the run, and each brief that names another value is ignored", async () => {
     const s = scratch("feat/ENG-1-login");
     await s.ls();
     await s.ls();
@@ -525,45 +513,45 @@ describe("through the hook", { timeout: 60_000 }, () => {
     expect(s.keys()).toMatchObject([
       { name: "issue", value: "ENG-1", source: branch },
     ]);
-    expect((await s.dispatch("ENG-2")).stderr).toBe("");
     const later = await s.dispatch("ENG-3");
     expect(later.stdout).toBe("");
     expect(later.stderr).toContain(
-      "this run's key issue is ENG-2 (from brief:issue), so ENG-3 from brief:issue is ignored",
+      `this run's key issue is ENG-1 (from ${branch}), so ENG-3 from brief:issue is ignored`,
     );
     await s.dispatch("ENG-3");
     expect(s.keys()).toMatchObject([
       { value: "ENG-1", source: branch },
-      { value: "ENG-2", source: "brief:issue" },
+      { value: "ENG-3", source: "brief:issue", ignored: true },
       { value: "ENG-3", source: "brief:issue", ignored: true },
     ]);
-    expect(pinnedKey(readRun(s.ledger, s.run), "issue")?.value).toBe("ENG-2");
+    expect(pinnedKey(readRun(s.ledger, s.run), "issue")?.value).toBe("ENG-1");
     const document = compilePolicies([{ name: "r", text: RULES }]);
     if (!document.ok) throw new Error("rules");
     expect(currentKeys(s.repo, s.run, {}, keysOf(document.document))).toEqual({
-      issue: "ENG-2",
+      issue: "ENG-1",
     });
     const lines: string[] = [];
     const out = { log: (text: string) => lines.push(text), error: () => {} };
     runsCommand(["show", s.run], out, { NODRAIL_LEDGER: s.ledger });
-    expect(lines.join("\n")).toContain("key issue is ENG-2 (from brief:issue)");
+    expect(lines.join("\n")).toContain(`key issue is ENG-1 (from ${branch})`);
     expect(lines.join("\n")).toContain(
       "key issue ENG-3 from brief:issue ignored: the run has another",
     );
     lines.length = 0;
     runsCommand(["list"], out, { NODRAIL_LEDGER: s.ledger });
-    expect(lines.join("\n")).toContain(`${s.run}  issue ENG-2, 0 steps`);
+    expect(lines.join("\n")).toContain(`${s.run}  issue ENG-1, 0 steps`);
   });
 
   test("an environment source listed first wins over the brief and the branch", async () => {
     process.env.NODRAIL_ISSUE = "OPS-4";
     const s = scratch("feat/ENG-1-login");
     await s.dispatch("ENG-2");
-    // The brief comes after it in `from`, so it is never the value.
+    // The brief names another: never the value, and its step counts for none.
     expect(s.keys()).toMatchObject([
       { value: "OPS-4", source: "env:NODRAIL_ISSUE" },
+      { value: "ENG-2", source: "brief:issue", ignored: true },
     ]);
-    expect(s.keys()).toHaveLength(1);
+    expect(s.keys()).toHaveLength(2);
   });
 
   test("an environment value that changes once pinned is ignored, with a warning once", async () => {

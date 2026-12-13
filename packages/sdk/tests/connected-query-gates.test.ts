@@ -14,7 +14,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { hookCommand } from "../src/hook-command.ts";
 import { QUERY_TIMEOUT_MS } from "../src/hook-history-remote.ts";
 import { record } from "../src/ledger.ts";
-import { GATE_QUERY_FEATURE } from "../src/protocol.ts";
+import { GATE_QUERY_FEATURE, STEP_KEYS_FEATURE } from "../src/protocol.ts";
 import { compilePolicies } from "../src/yaml.ts";
 import { homeAt } from "./run-cli.ts";
 import { hookAnswer } from "./support/hook-answers.ts";
@@ -66,7 +66,8 @@ const askedOf = (url: URL) => ({
 });
 const answered = (body: object) => (url: URL) =>
   Response.json({ asked: askedOf(url), ...body });
-const counted = (count: number) => answered({ values: { count } });
+const counted = (count: number, uncounted = 0) =>
+  answered({ values: { count }, uncounted });
 const apiError = (status: number, code: string, message?: string) => () =>
   Response.json(
     { error: { code, request_id: "r", ...(message ? { message } : {}) } },
@@ -380,6 +381,19 @@ describe("how the count is asked", () => {
 });
 
 describe("with no count the gate holds, and says why", () => {
+  test("a query on a fixed value of a key, where steps have none of their own", async () => {
+    const policy = RULES.replace(
+      "agent: reviewer, where",
+      "agent: reviewer, keys: { issue: ENG-1 }, where",
+    ).replace(", per: key.issue", "");
+    const older = setup(answered({ values: { count: 5 } }), { policy });
+    expect((await older.run("git push")).reason).toContain(
+      `it doesn't list ${STEP_KEYS_FEATURE}`,
+    );
+    const { run } = setup(counted(1), { policy });
+    expect((await run("git push")).denied).toBe(false);
+  });
+
   test.each([
     ["no connection", refused, "didn't answer (no connection)"],
     [
@@ -391,6 +405,11 @@ describe("with no count the gate holds, and says why", () => {
       "a server without the feature",
       () => new Response("<html>not found</html>", { status: 404 }),
       `it doesn't list ${GATE_QUERY_FEATURE}`,
+    ],
+    [
+      "a server that counts a step for its run's key",
+      answered({ values: { count: 5 } }),
+      `it doesn't list ${STEP_KEYS_FEATURE}`,
     ],
     [
       "a requirement it doesn't have",
@@ -465,6 +484,25 @@ describe("with no count the gate holds, and says why", () => {
     expect(denied).toBe(true);
     expect(reason).toContain("shipped can't be read");
     expect(reason).toContain(words);
+  });
+
+  test("steps of the key's runs that count for none are said", async () => {
+    const { run } = setup(counted(0, 2));
+    expect((await run("git push")).reason).toContain(
+      "2 steps of this issue's runs aren't counted",
+    );
+  });
+
+  test("steps to do again after a refused report are said", async () => {
+    const { run } = setup(
+      answered({ values: { count: 0 }, uncounted: 0, unrecorded: 1 }),
+    );
+    const { denied, reason } = await run("git push");
+    expect(denied).toBe(true);
+    expect(reason).toContain(
+      "1 step isn't counted because the control plane refused a report of this issue's runs",
+    );
+    expect(reason).toContain("have the work reviewed again");
   });
 
   test("an answer without the measure is no count", async () => {

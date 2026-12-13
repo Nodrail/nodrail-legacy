@@ -35,6 +35,29 @@ const finished = (
   ...extra,
 });
 
+/** The same step with its start, which says the key it counts for. */
+/** The dispatch a step starts for: without one it counts for no key. */
+const dispatch = (at: string): RunEvent => ({
+  type: "action",
+  step: null,
+  agent: "main",
+  at,
+  tool: "claude-code",
+  operation: "agent",
+  outcome: "allow",
+});
+
+const whole = (...of: Parameters<typeof finished>): RunEvent[] => {
+  const end = finished(...of);
+  return end.type === "step.finished"
+    ? [
+        dispatch(end.at),
+        { type: "step.started", step: end.step, agent: end.agent, at: end.at },
+        end,
+      ]
+    : [end];
+};
+
 const action = (
   agent: string,
   step: string | null,
@@ -88,11 +111,11 @@ describe("the query", () => {
         run: "a",
         events: [
           pinned("ENG-1"),
-          finished("dev", "done", { usage: { usd: 0.25, tokens: 900 } }),
-          finished("qa", "pass", { usage: { usd: 0.1 } }),
+          ...whole("dev", "done", { usage: { usd: 0.25, tokens: 900 } }),
+          ...whole("qa", "pass", { usage: { usd: 0.1 } }),
         ],
       },
-      { run: "b", events: [finished("dev", "done", { usage: { usd: 1 } })] },
+      { run: "b", events: whole("dev", "done", { usage: { usd: 1 } }) },
     ];
     expect(
       ask(runs, { group_by: "agent", measures: ["count", "sum(usage.usd)"] }),

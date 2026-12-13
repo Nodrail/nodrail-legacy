@@ -115,7 +115,8 @@ export function reporterOf(
           // A call that went ahead unanswered is told to the control plane
           // that didn't answer it, and to no other receiver.
           if (event.type !== "run.unreachable")
-            reporter?.report(run, event, session, keys);
+            // A finished step is reported under the keys it counts for.
+            reporter?.report(run, event, session, step?.counts ?? keys);
           sink?.step(run, event, step, keys);
         }
       : null;
