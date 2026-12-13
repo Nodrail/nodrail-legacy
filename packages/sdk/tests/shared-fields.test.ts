@@ -749,14 +749,14 @@ describe("roles a contract keeps local", () => {
       },
     };
     const body =
-      "verdict: ship\nfindings: { blocker: 1, minor: 5 }\nusage: { tokens: 42, usd: 0.5 }";
+      "verdict: ship\nfindings: { blocker: 1, minor: 5 }\nusage: { tokens: 4242424242, usd: 0.5 }";
     const contract = reviewerContract(NESTED);
     const local = readContractReceipt(
       `\`\`\`nodrail-receipt\n${body}\n\`\`\``,
       contract,
       "reviewer",
     );
-    expect(local).toMatchObject({ findings: 6, usage: { tokens: 42 } });
+    expect(local).toMatchObject({ findings: 6, usage: { tokens: 4242424242 } });
     if (local.state !== "valid") throw new Error("valid");
 
     // Cloud: read again from what was sent, or from a block as written.
@@ -793,7 +793,8 @@ describe("roles a contract keeps local", () => {
     expect(step).toMatchObject({
       reading: { verdict: "ship", findings: [], usage: { usd: 0.5 } },
     });
-    expect(JSON.stringify(step)).not.toContain("42");
+    // Long enough that no time in the step can hold it.
+    expect(JSON.stringify(step)).not.toContain("4242424242");
 
     // The step's span.
     const span = runEventSpan({

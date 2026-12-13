@@ -1,6 +1,6 @@
 import "server-only";
 import { hasContracts, isAccountable, type PolicyDocument } from "@nodrail/sdk";
-import { renderPolicies } from "@nodrail/sdk/yaml";
+import { ownLedgerGates, renderPolicies } from "@nodrail/sdk/yaml";
 import { isMap, isSeq, parseDocument } from "yaml";
 import { VERSION_NOT_RENDERABLE_MESSAGE } from "@/contracts/v1/policies";
 import { AppError } from "@/server/db/context";
@@ -23,7 +23,8 @@ export function fileOf(document: PolicyDocument) {
 
 /**
  * What a preview says about contracts Cloud can't fully honour: `where` on
- * unreported paths, and evidence requirements it doesn't check yet. At the
+ * unreported paths, and evidence requirements it doesn't check yet; and the
+ * gates it counts a saved query for that an older hook decides alone. At the
  * entry's line: rules carry theirs (`ruleLines`), gates are found by name.
  */
 export function contractWarnings(
@@ -36,6 +37,11 @@ export function contractWarnings(
   return [
     ...unreportedWhere(document, lineOf),
     ...uncheckedEvidence(document, lineOf),
+    ...ownLedgerGates(text, document).map(({ gate, message }) => ({
+      line: lineOf(gate),
+      column: 1,
+      message,
+    })),
   ];
 }
 

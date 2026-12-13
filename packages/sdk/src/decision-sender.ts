@@ -4,7 +4,7 @@
 // in or refused, so a failure retries it whole, with the same keys: the
 // control plane answers a retried key with the same row. Each item goes in
 // the form the control plane reads, as it says itself (capabilities.ts).
-import { REDACTED_RESOURCE, RUN_UNANSWERED_FEATURE } from "./protocol.ts";
+import { RUN_UNANSWERED_FEATURE } from "./protocol.ts";
 import { readHookConnection } from "./hook-connection.ts";
 import { hookCredential } from "./hook-credential.ts";
 import { readFileSync, rmSync } from "node:fs";
@@ -24,6 +24,12 @@ import {
 } from "./capabilities.ts";
 import { decisionDestination } from "./decision-destination.ts";
 import {
+  chunks,
+  redactDecision,
+  REQUEST_LIMITS,
+  sentStep,
+} from "./decision-forms.ts";
+import {
   finish,
   putAside,
   readBatch,
@@ -34,9 +40,6 @@ import {
 import { batches, countsOf, statusToKeep, type Counts } from "./telemetry.ts";
 import { sendUnanswered } from "./unanswered-report.ts";
 
-/** What one request carries at most: the control plane's limits, with room. */
-const MAX_ITEMS = 100;
-const MAX_BODY = 60 * 1024;
 const SEND_FOR = 20_000;
 const SEND_TIMEOUT = 5_000;
 
@@ -123,29 +126,6 @@ async function post(
   };
 }
 
-/** Decisions in requests under the control plane's limits, in order. */
-function chunks(decisions: QueuedDecision[], features: Features) {
-  const out: Record<string, unknown>[][] = [];
-  let current: Record<string, unknown>[] = [];
-  let size = 0;
-  for (const decision of decisions) {
-    const item = forServer(decision.item, features);
-    const bytes = Buffer.byteLength(JSON.stringify(item)) + 1;
-    if (
-      current.length &&
-      (current.length >= MAX_ITEMS || size + bytes > MAX_BODY)
-    ) {
-      out.push(current);
-      current = [];
-      size = 0;
-    }
-    current.push(item);
-    size += bytes;
-  }
-  if (current.length) out.push(current);
-  return out;
-}
-
 type Result = {
   key?: unknown;
   action_id?: unknown;
@@ -208,13 +188,6 @@ async function sendDecisions(
   }
 }
 
-/** A decision as it is sent without call arguments: no resource, parameters or reason. */
-export function redactDecision(item: QueuedDecision["item"]) {
-  const { params: _params, resource, reason: _reason, ...safe } = item;
-  const kind = (resource as { kind?: unknown } | null)?.kind;
-  return { ...safe, params: {}, resource: { kind, id: REDACTED_RESOURCE } };
-}
-
 /**
  * A step, or a job attempt's start or end, in the form the server reads.
  * A lifecycle item it doesn't read (`run.lifecycle`) is left unsent.
@@ -223,15 +196,12 @@ async function sendRunEvent(
   sender: Sender,
   entry: QueuedStep | QueuedLifecycle,
 ) {
-  const lifecycle = entry.type === "lifecycle";
   const send = async () => {
-    const item = forServer(
-      entry.item,
-      sender.server.features,
-      lifecycle ? undefined : entry.reading,
-    );
-    if (lifecycle && !("lifecycle" in item)) return null;
-    return post(sender, lifecycle ? "/runs/lifecycle" : "/steps", item);
+    const { features } = sender.server;
+    if (entry.type === "step")
+      return post(sender, "/steps", sentStep(entry, features, Date.now()));
+    const item = forServer(entry.item, features);
+    return "lifecycle" in item ? post(sender, "/runs/lifecycle", item) : null;
   };
   let answer = await send();
   if (answer && !answer.ok && (await renewed(sender.server, answer.code)))
@@ -348,7 +318,7 @@ async function sendBatch(sender: Sender, path: string) {
       takes: () => takesUnanswered(tally.server),
       send: (body) => post(tally, "/runs/unanswered", body, () => false),
       counts: tally.counts,
-      limits: { items: MAX_ITEMS, bytes: MAX_BODY },
+      limits: REQUEST_LIMITS,
     },
   );
   const observation = entries
