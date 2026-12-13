@@ -39,6 +39,7 @@ import {
   type Evaluation,
 } from "./evaluator.ts";
 import { isPlainJson } from "./json.ts";
+import { keyReferenced } from "./keys.ts";
 import { pinnedKeys } from "./run-keys.ts";
 import {
   describeQueryNeed,
@@ -224,30 +225,38 @@ type Checked = ReturnType<typeof checkInput> & {
 const queriesOf = (gate: PolicyGate): QueryNeed[] =>
   "queries" in gate && gate.queries ? gate.queries : [];
 
-/** The parts of a chain this gate covers, or null when it covers the call whole. */
-const partsOf = (gate: PolicyGate, { descriptor, now, values }: Checked) =>
-  coveredParts(descriptor, toEvaluated(gate), now, values);
+/**
+ * Why a key can't be relied on for this call, as this gate covers it: the
+ * parts of a chain, or the whole. Null when nothing here can say.
+ */
+function problemsFor(gate: PolicyGate, checked: Checked): KeyProblem | null {
+  const { keyProblem, descriptor, now, values } = checked;
+  if (!keyProblem) return null;
+  const covered = coveredParts(descriptor, toEvaluated(gate), now, values);
+  return (name) => keyProblem(name, covered);
+}
 
 /** The requirements on saved queries of a gate that covers the action, unmet. */
 function unmetQueries(gate: PolicyGate, checked: Checked, applies: boolean) {
   // A gate that doesn't cover the action never costs a read of the ledger.
   if (!applies) return [];
-  const { keyProblem } = checked;
-  const reading = {
-    ...checked,
-    keyProblem:
-      keyProblem &&
-      ((name: string) => keyProblem(name, partsOf(gate, checked))),
-  };
+  const reading = { ...checked, keyProblem: problemsFor(gate, checked) };
   return queriesOf(gate).flatMap((need, index) => {
     const reason = queryShortfall(need, reading);
     return reason === null ? [] : [{ need, index, reason }];
   });
 }
 
-/** The evidence requirements of a gate the run hasn't met. */
+/**
+ * The evidence requirements of a gate the run hasn't met. One about a key
+ * asks first whether the run's value can be relied on for this call.
+ */
 function unmetEvidence(gate: PolicyGate, checked: Checked, applies: boolean) {
+  const keyProblem = applies ? problemsFor(gate, checked) : null;
   return evidenceOf(gate).flatMap((need, index) => {
+    const key = keyReferenced(need.subject);
+    const problem = key && keyProblem?.(key);
+    if (problem) return [{ need, index, reason: problem }];
     const reason = evidenceShortfall(
       need,
       { gate: gate.id, index },

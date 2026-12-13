@@ -120,6 +120,36 @@ function decide(events: EvidenceEvent[], keys: Record<string, string>) {
   });
 }
 
+test("a gate on evidence about a key asks whether the key still holds", () => {
+  const decided = (problem: string | null, resourceId = "git push") => {
+    const asked: unknown[] = [];
+    const { outcome, explanation } = simulate({
+      document: documentOf(RULES),
+      descriptor: { ...push, resourceId },
+      now: NOW,
+      run: toRunContext([], undefined, { keys: { issue: "ENG-1" } }),
+      evidence: {
+        local: () => [event(needOf(documentOf(RULES)))],
+        remote: () => null,
+      },
+      keyProblem: (name, covered) => {
+        asked.push([name, covered]);
+        return problem;
+      },
+    });
+    return { outcome, explanation, asked };
+  };
+  expect(decided(null)).toMatchObject({
+    outcome: "allow",
+    asked: [["issue", null]],
+  });
+  const held = decided("the branch gives ENG-2");
+  expect(held.outcome).toBe("deny");
+  expect(held.explanation).toContain("the branch gives ENG-2");
+  // A call the gate doesn't cover asks nothing of the branch.
+  expect(decided("the branch gives ENG-2", "ls").asked).toEqual([]);
+});
+
 describe("compiling evidence about a key", () => {
   test("carries the key subject, max_age and count into the gate", () => {
     const document = documentOf(
