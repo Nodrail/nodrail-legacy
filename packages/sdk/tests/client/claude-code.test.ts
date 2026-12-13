@@ -643,6 +643,25 @@ describe("a call that runs away from its session's project", () => {
     }
   });
 
+  test.each(["/access?", "/capabilities"])(
+    "an unreadable %s response refuses the call before reservations",
+    async (endpoint) => {
+      const { cloud, send } = withAccess(() =>
+        Response.json({ run_stopped: null }),
+      );
+      const unreadable: typeof fetch = (url, init) =>
+        String(url).split("/api/v1/runtime")[1]?.startsWith(endpoint)
+          ? Promise.resolve(
+              endpoint === "/access?" ? Response.json([]) : new Response(""),
+            )
+          : send(url, init);
+      expect(denial((await away(unreadable)).stdout).permissionDecision).toBe(
+        "deny",
+      );
+      expect(submitted(cloud)).toEqual([]);
+    },
+  );
+
   test("in its project, it is asked about once", async () => {
     const project = folder("app");
     const { server, asked } = gone(project, project);

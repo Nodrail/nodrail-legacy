@@ -26,6 +26,7 @@ beforeAll(() => {
   project = join(base, "project");
   env = { PATH: process.env.PATH, HOME: join(base, "home") };
   vi.stubEnv("HOME", env.HOME);
+  vi.stubEnv("USERPROFILE", env.HOME);
   for (const folder of ["home/.nodrail/leases", "home/.nodrail/reach"])
     mkdirSync(join(base, folder), { recursive: true });
   for (const name of ["project", "other"]) {

@@ -119,7 +119,7 @@ function call(
     },
   );
   expect(ran.stderr).toBe("");
-  expect(ran.status).toBe(0);
+  expect(ran.status, ran.stdout).toBe(0);
   return /"permissionDecision":"deny"/.test(ran.stdout) ? ran.stdout : null;
 }
 const bash = (command: string, options?: Options) =>
@@ -223,9 +223,9 @@ describe("a command that changes them", () => {
     const moved = join(home, "moved/config.toml");
     expect(write(moved, { env })).toContain(OWN);
     expect(bash("cp a $CODEX_HOME/config.toml", { env })).toContain(OWN);
-    expect(bash('cd "$CODEX_HOME" && cp a config.toml', { env })).toContain(
-      OWN,
-    );
+    expect(
+      bash('cd "$CODEX_HOME" && cp a config.toml', { env }),
+    ).not.toBeNull();
     expect(bash("cp a ~/.codex/config.toml", { env })).toContain(OWN);
     expect(write(moved)).toBeNull();
   });

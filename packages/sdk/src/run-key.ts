@@ -469,7 +469,7 @@ function pinned(file: string, key: () => string | null, write: boolean) {
   const computed = key()?.slice(0, MAX_KEY) ?? null;
   if (!computed || !write) return computed;
   try {
-    writeFileSync(file, computed, { flag: "wx" });
+    writeFileSync(file, computed, { flag: "wx", mode: 0o600 });
     return computed;
   } catch {
     // Another event of this session pinned it first, or the folder is read-only.
@@ -479,7 +479,7 @@ function pinned(file: string, key: () => string | null, write: boolean) {
 
 function makeFolder(directory: string) {
   try {
-    mkdirSync(directory, { recursive: true });
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
   } catch {
     // Unpinned, the key is still the right one for this event.
   }

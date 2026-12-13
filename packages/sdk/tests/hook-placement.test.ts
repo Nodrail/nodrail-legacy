@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { accessChecks } from "../src/hook-access.ts";
 import type { HookConnection } from "../src/hook-connection.ts";
@@ -631,7 +631,7 @@ describe("what is placed where the call runs", () => {
 describe("whose policy judges the call", () => {
   const seat = { env: {}, home: "/home/me", cwd: "/work/session" };
   const of = (values: object, paths: string[] = [], more = {}) =>
-    hookProject({ values, paths }, { ...seat, ...more });
+    hookProject({ values, paths }, { ...seat, ...more }, posix);
 
   test("a home reached through a link is the person's still", () => {
     const base = realpathSync.native(mkdtempSync(join(tmpdir(), "home-")));

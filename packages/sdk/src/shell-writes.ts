@@ -3,7 +3,7 @@
 // extracted where it would create or overwrite one. Best effort, like every
 // read of a shell line: a control, not a sandbox.
 import { readdirSync, statSync } from "node:fs";
-import { basename, dirname, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, sep } from "node:path";
 import { makesLink, plainCommand, programWords } from "./commands.ts";
 import { isWithin } from "./paths.ts";
 import {
@@ -102,7 +102,9 @@ const TREE_COPIES = new Map<string, Destination>([
     (args) => {
       const copy = recursive(args, /[ra]/) ? copyOf(args, true) : null;
       // A remote destination (`host:path`) isn't this machine's.
-      return copy && /^[^/]*:/.test(copy.to) ? null : copy;
+      return copy && !isAbsolute(copy.to) && /^[^/]*:/.test(copy.to)
+        ? null
+        : copy;
     },
   ],
   [

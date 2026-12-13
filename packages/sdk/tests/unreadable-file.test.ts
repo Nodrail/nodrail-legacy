@@ -6,13 +6,14 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { sendDecisionQueue } from "../src/decision-sender.ts";
 import { reachFile, reachOf } from "../src/hook-unreachable.ts";
@@ -496,6 +497,15 @@ describe("the run pinned to a session", () => {
     const [name] = real.readdirSync(join(ledger, "sessions"));
     return { root, env, key, first, file: join(ledger, "sessions", `${name}`) };
   }
+
+  test.skipIf(process.platform === "win32")(
+    "new session pins are private to the owner",
+    () => {
+      const { file } = pinned();
+      expect(statSync(file).mode & 0o077).toBe(0);
+      expect(statSync(dirname(file)).mode & 0o077).toBe(0);
+    },
+  );
 
   test.each([true, false])(
     "outlasts a read Windows refuses for a moment (pin: %s)",

@@ -21,10 +21,10 @@ const STARTERS = new Set(
 const AMOUNT = /^[\d.]+[smhd]?$/;
 
 /** The text a shell is told to run, or null. */
-function shellText(words: string[]) {
-  const name = basename(words[0] ?? "");
-  if (name === "eval") return words.slice(1).join(" ");
+function shellText(written: string[], name: string) {
+  if (name === "eval") return written.slice(1).map(unquote).join(" ");
   if (!SHELL.test(name)) return null;
+  const words = written.map(unquote);
   const at = words.findIndex((word) => /^-\w*c$/.test(word));
   const text = words.slice(at + 1).find((word) => !/^[-+]/.test(word));
   return at > 0 && text !== undefined ? text : null;
@@ -34,9 +34,9 @@ function shellText(words: string[]) {
  * What a starter starts. An option may take the word after it or not, so
  * both readings count: `sudo -u me git push` starts `me` or `git`.
  */
-function started(written: string[]) {
+function started(written: string[], name: string) {
   const found: string[][] = [];
-  if (!STARTERS.has(basename(unquote(written[0] ?? "")))) return found;
+  if (!STARTERS.has(name)) return found;
   let option = false;
   for (let at = 1; at < written.length && at <= MAX_TAKEN; at += 1) {
     const word = unquote(written[at]!);
@@ -60,11 +60,12 @@ export function innerCommands(written: string[], depth = 0): string[][] {
       ...innerCommands(words, depth + 1),
     ]);
   const first = written.findIndex((word) => !assignment.test(word));
-  const own = first < 0 ? [] : written.slice(first);
-  const text = shellText(own.map(unquote));
+  const own = first === 0 ? written : first < 0 ? [] : written.slice(first);
+  const name = basename(unquote(own[0] ?? ""));
+  const text = shellText(own, name);
   return [
     ...(text === null ? [] : line(text)),
-    ...started(own).flatMap((words) => [
+    ...started(own, name).flatMap((words) => [
       words,
       ...innerCommands(words, depth + 1),
     ]),
