@@ -21,6 +21,7 @@ import { runHook } from "../src/run-hook.ts";
 import { runKey } from "../src/run-key.ts";
 import { sendSpool } from "../src/telemetry.ts";
 import { compilePolicies } from "../src/yaml.ts";
+import { storeClock } from "./support/store-clock.ts";
 
 const real = await vi.hoisted(async () => {
   const fs = await import("node:fs");
@@ -83,7 +84,10 @@ function folder() {
   return root;
 }
 
+// What is tried again is timed by a clock the machine's load doesn't move.
+let clock: { now: number };
 beforeEach(() => {
+  clock = storeClock();
   const before = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { ...before, value: "win32" });
   onTestFinished(() => {
@@ -155,9 +159,10 @@ describe("what the control plane last said", () => {
     const { file, reach } = reaching();
     reach.told("run-a", true);
     refuse(file, "EBUSY", { times: Infinity });
-    const started = performance.now();
+    const started = clock.now;
     reach.open();
-    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(clock.now - started).toBeGreaterThanOrEqual(100);
+    expect(clock.now - started).toBeLessThan(150);
   });
 
   test.each(CODES)("a look that fails once with %s is tried again", (code) => {
