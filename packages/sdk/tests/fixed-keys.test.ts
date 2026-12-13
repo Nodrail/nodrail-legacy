@@ -216,7 +216,8 @@ describe("through the hook", { timeout: 120_000 }, () => {
       "git push origin ENG-1",
       "git push && git switch ENG-2",
       "git status; git push",
-      `cd ${s.repo} && git push`,
+      // With slashes on Windows too: a backslash is the shell's own.
+      `cd ${s.repo.replaceAll("\\", "/")} && git push`,
     ])
       expect(await run(fine), fine).toBe("allow");
   });
