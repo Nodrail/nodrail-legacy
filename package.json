@@ -23,7 +23,7 @@
     "lint:tools": "oxlint -c .oxlintrc.json scripts packages/agent-plugins/scripts packages/agent-plugins/tools/fuzz-hook.js packages/cli/scripts"
   },
   "devDependencies": {
-    "@changesets/cli": "^3.1.0",
+    "@changesets/cli": "^3.2.0",
     "oxlint": "^1.97.0",
     "prettier": "^3.10.2"
   }
